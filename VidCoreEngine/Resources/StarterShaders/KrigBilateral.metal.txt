@@ -1,0 +1,27 @@
+//!HOOK CHROMA
+//!SCALE 2
+//!DESC Luma-guided bilateral chroma reconstruction (KrigBilateral-style)
+
+float4 hook(texture2d<float> HOOKED, texture2d<float> LUMA, sampler smp,
+            float2 pos, constant VideoHookContext &ctx) {
+    float2 cpx = 1.0 / ctx.inputSize;
+    float lumaCenter = LUMA.sample(smp, pos).r;
+    float2 base = (floor(pos * ctx.inputSize - 0.5) + 0.5) * cpx;
+    float2 sum = float2(0.0);
+    float wSum = 0.0;
+    constexpr float sigmaS2 = 2.0 * 0.75 * 0.75;
+    constexpr float sigmaR2 = 2.0 * 0.035 * 0.035;
+    for (int dy = -1; dy <= 2; dy++) {
+        for (int dx = -1; dx <= 2; dx++) {
+            float2 sp = base + float2(float(dx), float(dy)) * cpx;
+            float2 d = (sp - pos) * ctx.inputSize;
+            float lumaSample = LUMA.sample(smp, sp).r;
+            float dl = lumaSample - lumaCenter;
+            float w = exp(-dot(d, d) / sigmaS2 - (dl * dl) / sigmaR2);
+            sum += HOOKED.sample(smp, sp).rg * w;
+            wSum += w;
+        }
+    }
+    float2 chroma = wSum > 1e-6 ? sum / wSum : HOOKED.sample(smp, pos).rg;
+    return float4(chroma, 0.0, 1.0);
+}

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schema version="1.0" xmlns="http://www.apple.com/metadata"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.apple.com/metadata file:///System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Resources/MetadataSchema.xsd">
+    <note>Custom attributes the VidCore importer adds. Keep in step with SpotlightImporter.swift.</note>
+    <attributes>
+        <attribute name="uk_tarun_vidcore_dynamicRange" type="CFString"/>
+        <attribute name="uk_tarun_vidcore_dolbyVisionProfile" type="CFNumber"/>
+        <attribute name="uk_tarun_vidcore_frameRate" type="CFNumber"/>
+        <attribute name="uk_tarun_vidcore_bitDepth" type="CFNumber"/>
+        <attribute name="uk_tarun_vidcore_audioTrackCount" type="CFNumber"/>
+        <attribute name="uk_tarun_vidcore_subtitleTrackCount" type="CFNumber"/>
+        <attribute name="uk_tarun_vidcore_subtitleCodecs" type="CFString" multivalued="true"/>
+        <attribute name="uk_tarun_vidcore_chapterCount" type="CFNumber"/>
+    </attributes>
+    <types>
+        <type name="public.movie">
+            <allattrs>
+                uk_tarun_vidcore_dynamicRange
+                uk_tarun_vidcore_dolbyVisionProfile
+                uk_tarun_vidcore_frameRate
+                uk_tarun_vidcore_bitDepth
+                uk_tarun_vidcore_audioTrackCount
+                uk_tarun_vidcore_subtitleTrackCount
+                uk_tarun_vidcore_subtitleCodecs
+                uk_tarun_vidcore_chapterCount
+            </allattrs>
+            <displayattrs>
+                kMDItemDurationSeconds
+                kMDItemPixelWidth
+                kMDItemPixelHeight
+                kMDItemCodecs
+                kMDItemLanguages
+                uk_tarun_vidcore_dynamicRange
+            </displayattrs>
+        </type>
+    </types>
+</schema>

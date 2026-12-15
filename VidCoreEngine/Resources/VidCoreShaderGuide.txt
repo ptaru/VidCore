@@ -1,0 +1,177 @@
+VidCore user shader reference
+============================
+
+File and directives
+-------------------
+
+VidCore reads UTF-8 .metal files directly inside its Shaders folder. A file
+defines either a single compute pass through a function named hook, or multiple
+passes through //!PASS directives. VidCore generates the kernels, imports
+metal_stdlib, and supplies VideoHookContext and the transfer constants. A file
+can define shared helper functions alongside its pass functions. The interface
+exposes no previous frames or custom uniforms. mpv/libplacebo GLSL hooks use a
+different interface.
+
+Place file-level directives in the leading comment block, before ordinary
+comments, includes, or code. Blank lines are allowed within the block.
+
+    //!HOOK       LUMA, CHROMA, MAIN, or SCALED. Defaults to MAIN.
+    //!DESC       Description shown under the shader name.
+    //!SCALE      Optional multiplier for both output dimensions, 0.25 to 4.
+                  Defaults to 1. SCALED always preserves the input dimensions.
+    //!WIDTH      Optional RPN expression for output width (e.g. HOOKED.w 2 *).
+    //!HEIGHT     Optional RPN expression for output height (e.g. HOOKED.h 2 *).
+    //!WHEN       Optional condition: UPSCALING, DOWNSCALING, or an mpv-style
+                  RPN expression using HOOKED.w/h, OUTPUT.w/h, LUMA.w/h and
+                  operators (+ - * / > < >= <= == != ! && || min max floor ceil).
+
+Multi-pass and compute shaders
+------------------------------
+
+To run a sequence of passes (such as a multi-layer neural upscaler like FSRCNNX
+or ArtCNN), declare each pass with //!PASS followed by its MSL function name:
+
+    //!PASS <functionName>
+    //!SAVE <name>          Write output to a named intermediate texture instead
+                            of the hook's final output. In //!COMPUTE passes,
+                            //!SAVE can be repeated to write multiple outputs
+                            in one pass: the first binds at [[texture(1)]],
+                            and additional outputs bind after //!BINDs at
+                            [[texture(3 + bindCount + i)]].
+    //!BIND <name>          Bind a previously saved intermediate texture (can be
+                            repeated; passed as extra texture2d<float> arguments
+                            in the order declared).
+    //!BUFFER <name> <ch>   Allocate/bind a private flat FP16 buffer sized to
+                            inputWidth * inputHeight * ch * 2 bytes at
+                            [[buffer(1 + i)]] for //!COMPUTE passes (useful for
+                            simdgroup_matrix kernels).
+    //!SCALE <factor>       Scale multiplier for this pass relative to HOOKED.
+    //!WIDTH <rpn>          RPN output width for this pass.
+    //!HEIGHT <rpn>         RPN output height for this pass.
+    //!WHEN <rpn>           Optional per-pass condition.
+    //!COMPUTE <bw> <bh> [<tw> <th>]
+                            Direct compute kernel dispatch: bw/bh is the output
+                            block size per threadgroup, tw/th is threads per
+                            threadgroup (defaults to bw/bh). The function must
+                            be declared as `kernel void <functionName>(...)`
+                            using [[texture(0)]] HOOKED, [[texture(1)]] OUTPUT,
+                            [[texture(2)]] LUMA, [[texture(3+i)]] BINDs, and
+                            [[buffer(0)]] constant VideoHookContext &ctx.
+    //!COMPONENTS <1|2|4>   Channel count for //!SAVE textures (default 4,
+                            RGBA16Float; 1 = R16Float, 2 = RG16Float).
+
+All passes in a file compile into one Metal library and execute in declaration
+order. Intermediate textures are reused across frames. The pass without //!SAVE
+writes the hook's output.
+
+Width and height are each multiplied, rounded to the nearest integer, and
+bounded below by one pixel. The intermediate textures are limited to 16,384
+pixels per dimension. A resize applies to the current input of that pass.
+Several resizing hooks can therefore compound.
+
+Hooks and their order
+---------------------
+
+    Decoded planes after any deinterlacing
+      -> LUMA and CHROMA hooks, in enabled file-name order
+      -> Built-in deblocking, chroma reconstruction and debanding
+      -> Conversion to R'G'B' (including Dolby Vision reshape where applicable)
+      -> Optional PQ peak measurement
+      -> MAIN hooks, in enabled file-name order
+      -> Image scaling
+      -> SCALED hooks, in enabled file-name order
+      -> Built-in sharpening
+      -> Picture controls, 3D LUT, output tone mapping and dithering
+
+File names determine order within a stage. A SCALED file still runs after a
+MAIN file when its name sorts first.
+
+LUMA
+    HOOKED and LUMA both contain the current luma plane. Read and return Y
+    in .r. The new luma plane sets the dimensions of RGB conversion. A later
+    CHROMA hook sees the new luma plane, and the conversion samples chroma at
+    the effective luma size. Resizing luma disables 8x8 deblocking because
+    the original block grid no longer lines up.
+
+CHROMA
+    HOOKED contains Cb and Cr in .r and .g. Return the new chroma in those
+    channels. LUMA is the current Y plane in .r, with its own dimensions.
+    VidCore combines separate Cb and Cr planes before CHROMA runs. On 4:2:0
+    input, SCALE 2 can bring both chroma dimensions up to the decoded luma
+    dimensions. On 4:2:2, only the width is subsampled, so scaling both
+    dimensions by two also increases the chroma height. Built-in chroma
+    reconstruction may still run if luma and chroma sizes differ.
+
+For both plane hooks, samples are normalised values from the decoded
+textures. Video-range samples retain their video-range offsets. Keep your
+result in the same range and encoding. VidCore applies the decoded range,
+matrix and chroma siting during conversion. Luma and chroma can have
+different resolutions, so use each texture's own size for texel offsets.
+LUMA results are stored as one half-float channel (R16Float). CHROMA
+results are stored as two half-float channels (RG16Float).
+
+MAIN
+    HOOKED contains RGB after conversion at the effective luma dimensions
+    or the dimensions left by a preceding MAIN pass. Return RGB in .rgb.
+    A size change here affects what the built-in image scaler receives.
+
+SCALED
+    HOOKED contains RGB after image scaling. It normally has the drawn
+    picture's pixel dimensions. An extremely zoomed view or an unavailable
+    scaling pass can leave the texture smaller than the draw. Use the
+    context sizes to determine the actual dimensions.
+
+For RGB hooks, the samples are encoded R'G'B' in the current signal's colour
+space. SDR uses gamma-coded values, PQ uses PQ-coded values, and HLG uses
+HLG-coded values. The inputs have not been tone mapped or processed through
+a LUT. Return values in the same encoding. RGB hook results are stored in
+RGBA16Float. The alpha channel does not control video opacity.
+
+Function signatures
+-------------------
+
+MAIN and SCALED use this signature.
+
+    float4 hook(texture2d<float> HOOKED, sampler smp, float2 pos,
+                constant VideoHookContext &ctx)
+
+LUMA and CHROMA receive the additional luma texture.
+
+    float4 hook(texture2d<float> HOOKED, texture2d<float> LUMA,
+                sampler smp, float2 pos, constant VideoHookContext &ctx)
+
+The function runs once per output texel. pos is the integer output coordinate
+plus half a texel, divided by outputSize. It addresses the output grid with
+the origin at the top left. Use the supplied sampler for normalised texture
+sampling with linear filtering and edge clamping.
+
+VideoHookContext
+----------------
+
+    inputSize   float2   Width and height of HOOKED, in texels.
+    outputSize  float2   Width and height of this pass's output, in texels.
+    frameIndex  uint     Processing draw counter. It can advance when VidCore
+                        redraws the same decoded frame.
+    transfer    uint     VIDEO_TRANSFER_GAMMA (0), VIDEO_TRANSFER_PQ (1), or
+                        VIDEO_TRANSFER_HLG (2). This describes the video
+                        signal. Plane samples still contain Y or Cb/Cr.
+    padding     float2   Reserved.
+
+The context has no source timestamp, display peak, colour primaries, or
+chroma-location fields. LUMA dimensions are available through the texture.
+
+Availability and diagnostics
+----------------------------
+
+Hooks run in VidCore's Metal draw path. Native Dolby Vision presentation
+uses the system renderer and bypasses these hooks. A frame that reaches Metal
+conversion as Dolby Vision Profile 5 IPT bypasses LUMA and CHROMA. RGB hooks
+can run on the PQ RGB signal after reshape. Packed RGB and the Core Image
+fallback bypass the picture-processing chain.
+
+VidCore compiles shaders asynchronously. Reload refreshes discovery and
+validation in the shader list. The renderer checks enabled files for changes
+while drawing. The Processing row in Debug Info shows the passes in use,
+and Shader Errors shows enabled shaders that failed to compile. Each hook
+adds a GPU pass. A SCALE of 2 on both axes produces four times as many
+output texels.

@@ -1,0 +1,34 @@
+{
+  "configurations": [
+    {
+      "id": "16F8541B-7233-5F5C-94C5-3CB6C604CF27",
+      "name": "Default",
+      "options": {}
+    }
+  ],
+  "defaultOptions": {
+    "testTimeoutsEnabled": true,
+    "defaultTestExecutionTimeAllowance": 300,
+    "threadSanitizerEnabled": true
+  },
+  "testTargets": [
+    {
+      "target": {
+        "containerPath": "container:VidCore.xcodeproj",
+        "identifier": "815A9099EF8D4BF5835A46D4",
+        "name": "VidCoreRenderingTests"
+      },
+      "selectedTests": [
+        "AirPlayHTTPServerTests",
+        "AirPlaySubtitleTests",
+        "NeuralInfrastructureTests",
+        "PlaybackIntegrationTests",
+        "PlaybackRendererTests",
+        "ScrubPreviewTests",
+        "TrueHDSpatialAudioTests",
+        "WatermarkMatteEstimatorTests"
+      ]
+    }
+  ],
+  "version": 1
+}

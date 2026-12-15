@@ -1,0 +1,16 @@
+[package]
+name = "vidcore_truehd"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+truehd = "=0.9.0"
+dca = { git = "https://github.com/harletty/harletty-bridge", rev = "f3972a7cd19fbfc7ed615a27a9f64ff94e6fffbd" }
+
+[profile.release]
+lto = true
+codegen-units = 1

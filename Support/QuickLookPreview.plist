@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<key>QLIsDataBasedPreview</key>
+			<false/>
+			<key>QLSupportedContentTypes</key>
+			<array>
+				<string>public.movie</string>
+				<string>uk.tarun.vidcore.mkv</string>
+				<string>org.matroska.mkv</string>
+				<string>org.perian.matroska</string>
+				<string>org.videolan.mkv</string>
+				<string>io.mpv.mkv</string>
+				<string>io.iina.mkv</string>
+				<string>org.webmproject.webm</string>
+				<string>uk.tarun.vidcore.webm</string>
+				<string>com.google.webm</string>
+				<string>org.videolan.webm</string>
+				<string>io.mpv.webm</string>
+				<string>io.iina.webm</string>
+				<string>public.avi</string>
+				<string>public.mpeg</string>
+				<string>public.mpeg-2-video</string>
+				<string>public.3gpp</string>
+				<string>public.3gpp2</string>
+				<string>org.xiph.ogv</string>
+				<string>public.mpeg-2-transport-stream</string>
+				<string>uk.tarun.vidcore.m2ts</string>
+				<string>uk.tarun.vidcore.vob</string>
+				<string>com.microsoft.windows-media-wmv</string>
+				<string>com.adobe.flash.video</string>
+				<string>org.smpte.mxf</string>
+				<string>public.iso-image</string>
+				<string>public.avchd-collection</string>
+				<string>uk.tarun.vidcore.ql-probe</string>
+			</array>
+		</dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.quicklook.preview</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>$(PRODUCT_MODULE_NAME).PreviewViewController</string>
+	</dict>
+</dict>
+</plist>

@@ -1,0 +1,64 @@
+[
+  {
+    "metadataOutputVersion" : "3.0",
+    "storagePrecision" : "Float32",
+    "outputSchema" : [
+      {
+        "shortDescription" : "",
+        "dataType" : "Float16",
+        "hasShapeFlexibility" : "1",
+        "isOptional" : "0",
+        "shapeFlexibility" : "4 × 32 × 32 | 4 × 360 × 640 | 4 × 480 × 854 | 4 × 720 × 1280 | 4 × 1080 × 1920 | 4 × 480 × 720 | 4 × 576 × 720",
+        "formattedType" : "MultiArray (Float16 4 × 1080 × 1920)",
+        "type" : "MultiArray",
+        "shape" : "[4, 1080, 1920]",
+        "name" : "output",
+        "enumeratedShapes" : "[[4, 32, 32], [4, 360, 640], [4, 480, 854], [4, 720, 1280], [4, 1080, 1920], [4, 480, 720], [4, 576, 720]]"
+      }
+    ],
+    "modelParameters" : [
+
+    ],
+    "specificationVersion" : 7,
+    "computePrecision" : "Float16",
+    "isUpdatable" : "0",
+    "stateSchema" : [
+
+    ],
+    "availability" : {
+      "macOS" : "13.0",
+      "tvOS" : "16.0",
+      "visionOS" : "1.0",
+      "watchOS" : "9.0",
+      "iOS" : "16.0",
+      "macCatalyst" : "16.0"
+    },
+    "modelType" : {
+      "name" : "MLModelType_neuralNetwork"
+    },
+    "userDefinedMetadata" : {
+
+    },
+    "inputSchema" : [
+      {
+        "shortDescription" : "",
+        "dataType" : "Float16",
+        "hasShapeFlexibility" : "1",
+        "isOptional" : "0",
+        "shapeFlexibility" : "1 × 32 × 32 | 1 × 360 × 640 | 1 × 480 × 854 | 1 × 720 × 1280 | 1 × 1080 × 1920 | 1 × 480 × 720 | 1 × 576 × 720",
+        "formattedType" : "MultiArray (Float16 1 × 1080 × 1920)",
+        "type" : "MultiArray",
+        "shape" : "[1, 1080, 1920]",
+        "name" : "input",
+        "enumeratedShapes" : "[[1, 32, 32], [1, 360, 640], [1, 480, 854], [1, 720, 1280], [1, 1080, 1920], [1, 480, 720], [1, 576, 720]]"
+      }
+    ],
+    "generatedClassName" : "ArtCNN_C4F32",
+    "neuralNetworkLayerTypeHistogram" : {
+      "ActivationReLU" : 4,
+      "Add" : 1,
+      "Convolution" : 7
+    },
+    "method" : "predict"
+  }
+]

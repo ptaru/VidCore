@@ -1,0 +1,43 @@
+<!doctype html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light dark; }
+  html, body {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    touch-action: none;
+    box-sizing: border-box;
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    margin: 0; padding: 20px;
+    background: #f2f2f7; color: #1c1c1e;
+  }
+  .card { background: #fff; border-radius: 14px; overflow: hidden; }
+  .row {
+    display: flex; justify-content: space-between; gap: 12px;
+    padding: 12px 16px; border-bottom: 0.5px solid #e5e5ea; font-size: 15px;
+  }
+  .row:last-child { border-bottom: none; }
+  .label { color: #8e8e93; }
+  .value { text-align: right; }
+  .hint { color: #8e8e93; font-size: 13px; margin-top: 16px; text-align: center; }
+  /* Keep after the light rules: same specificity, so order decides. */
+  @media (prefers-color-scheme: dark) {
+    body { background: #000; color: #f2f2f7; }
+    .card { background: #1c1c1e; }
+    .row { border-color: #38383a; }
+    .label, .hint { color: #98989d; }
+  }
+</style>
+</head>
+<body>
+  <div class="card">{{ROWS}}</div>
+  <p class="hint">Open in VidCore for full playback.</p>
+</body>
+</html>

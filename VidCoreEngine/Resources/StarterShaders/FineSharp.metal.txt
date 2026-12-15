@@ -1,0 +1,23 @@
+//!HOOK SCALED
+//!DESC FineSharp-style micro-contrast & detail enhancer with halo clamping
+
+float4 hook(texture2d<float> HOOKED, sampler smp, float2 pos, constant VideoHookContext &ctx) {
+    float2 px = 1.0 / ctx.inputSize;
+    const float3 lumaW = float3(0.2627, 0.6780, 0.0593);
+    float3 c = HOOKED.sample(smp, pos).rgb;
+    float3 n = HOOKED.sample(smp, pos + float2(0.0, -px.y)).rgb;
+    float3 s = HOOKED.sample(smp, pos + float2(0.0,  px.y)).rgb;
+    float3 w = HOOKED.sample(smp, pos + float2(-px.x, 0.0)).rgb;
+    float3 e = HOOKED.sample(smp, pos + float2( px.x, 0.0)).rgb;
+    float lc = dot(c, lumaW);
+    float ln = dot(n, lumaW), ls = dot(s, lumaW), lw = dot(w, lumaW), le = dot(e, lumaW);
+    float avg = 0.25 * (ln + ls + lw + le);
+    float diff = lc - avg;
+    // Nonlinear boost favoring fine detail while suppressing noise and hard edges.
+    float mag = abs(diff);
+    float boost = sign(diff) * pow(mag, 0.75) * 0.45 * smoothstep(0.004, 0.02, mag);
+    float lo = min(lc, min(min(ln, ls), min(lw, le)));
+    float hi = max(lc, max(max(ln, ls), max(lw, le)));
+    float clamped = clamp(boost, (lo - lc) * 0.5, (hi - lc) * 0.5);
+    return float4(saturate(c + clamped), 1.0);
+}

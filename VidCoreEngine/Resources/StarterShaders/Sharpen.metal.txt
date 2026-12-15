@@ -1,0 +1,13 @@
+//!HOOK SCALED
+//!DESC Light unsharp mask on the scaled picture
+
+float4 hook(texture2d<float> HOOKED, sampler smp, float2 pos, constant VideoHookContext &ctx) {
+    float2 px = 1.0 / ctx.inputSize;
+    float3 centre = HOOKED.sample(smp, pos).rgb;
+    float3 blur = 0.25 * (HOOKED.sample(smp, pos + float2(px.x, 0)).rgb
+                        + HOOKED.sample(smp, pos - float2(px.x, 0)).rgb
+                        + HOOKED.sample(smp, pos + float2(0, px.y)).rgb
+                        + HOOKED.sample(smp, pos - float2(0, px.y)).rgb);
+    float strength = 0.4;
+    return float4(centre + strength * (centre - blur), 1.0);
+}

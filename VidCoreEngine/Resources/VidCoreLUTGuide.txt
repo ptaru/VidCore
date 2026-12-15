@@ -1,0 +1,92 @@
+VidCore 3D LUT reference
+=======================
+
+Signal contract
+---------------
+
+SDR LUT
+    Input and output are gamma-encoded R'G'B' in the video's source
+    primaries. VidCore has already converted YCbCr to RGB and applied any
+    picture controls. Use a LUT authored for the source encoding and
+    primaries. BT.709 is common for HD, and SD can use other primaries.
+
+HDR LUT
+    Input and output are PQ-encoded BT.2020 R'G'B' on the Metal path. This
+    slot applies to PQ HDR10 and Dolby Vision content drawn as PQ, including
+    content reshaped from Profile 5. It runs before VidCore's tone mapping
+    or handoff of the PQ signal to the system display path.
+
+HLG bypasses both LUT slots, including when the final output converts HLG
+to another transfer function. Native Dolby Vision presentation bypasses
+VidCore's Metal LUT lookup. Packed RGB and the Core Image fallback also
+bypass it.
+
+Treat a LUT as a transform within its slot's signal space. VidCore keeps
+using the original signal's transfer and primaries after the lookup. A LUT
+that outputs linear RGB, log, another gamut, or an SDR conversion from PQ
+would leave the renderer interpreting the result in the slot's encoding.
+Choose a PQ-to-PQ BT.2020 transform for the HDR slot. SDR and HDR monitor
+calibration generally need separate LUTs.
+
+Processing order
+----------------
+
+The draw samples the processed picture or decoded planes, applies the
+brightness, contrast, saturation, and gamma controls, then samples the
+selected 3D LUT. The result goes through the remainder of the output path,
+including tone mapping and gamut conversion where applicable, then
+dithering on integer output formats.
+
+Optional PQ peak detection measures the picture earlier in the chain,
+before user RGB hooks, picture controls, and LUT lookup. Its measurement
+describes the source signal, so the measured peak can differ from the peak
+after a LUT.
+
+File format
+-----------
+
+The loader accepts UTF-8 .cube files with a single 3D grid in the
+Adobe/DaVinci Resolve text format. The extension is case-insensitive.
+
+    LUT_3D_SIZE    Integer grid size N per axis, from 2 through 129.
+    DOMAIN_MIN     Optional. The supported value is 0 0 0.
+    DOMAIN_MAX     Optional. The supported value is 1 1 1.
+    TITLE          Optional metadata. VidCore uses the file name in the UI.
+
+Supply exactly N cubed output RGB triples. Each row contains three
+space- or tab-separated numbers in R G B order. Blank lines and comments
+beginning with # are allowed, including comments at the end of a row.
+Use a decimal point and finite values representable as half floats.
+
+Grid entry order and column order are independent. Red is the fastest
+changing input axis across successive rows, then green, then blue. Each
+row gives the output red, green, and blue for its input grid point.
+
+VidCore supports the unit input domain. Export a standalone 3D grid with
+that domain. A 1D LUT or a combined 1D shaper and 3D cube is unsupported.
+Other range header conventions do not change the lookup domain.
+
+Sampling and precision
+----------------------
+
+VidCore clamps incoming RGB independently to 0 through 1, maps the ends
+of the domain to the first and last texel centres, and interpolates
+trilinearly between the eight neighboring grid entries. LUT outputs are
+stored in a half-float 3D texture. The loader permits finite outputs
+outside 0 through 1. Later output stages may clamp or tone map those
+values. HDR values in the volume are PQ code values, rather than nits or
+extended-linear EDR values.
+
+Selection and diagnostics
+-------------------------
+
+VidCore selects one slot from the frame's signal type. Per-display
+calibration can override the SDR and HDR LUT choices independently when
+the player moves to a display with saved overrides. Each lookup uses a
+single cube. Hold-to-bypass and the Original side of split comparison
+show the fast path with the LUT bypassed.
+
+An active LUT appears by file name in the Metal render path in Debug Info.
+The renderer loads LUTs in the background and checks selected files for
+changes while drawing. A file can appear in a picker before its cube
+has passed parsing and texture creation.

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Only containers the system importer does not read; MP4, MOV, AVI, MPEG and 3GP stay with Apple's. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>MDImporter</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>uk.tarun.vidcore.mkv</string>
+				<string>org.matroska.mkv</string>
+				<string>org.perian.matroska</string>
+				<string>org.videolan.mkv</string>
+				<string>io.mpv.mkv</string>
+				<string>io.iina.mkv</string>
+				<string>org.webmproject.webm</string>
+				<string>uk.tarun.vidcore.webm</string>
+				<string>com.google.webm</string>
+				<string>org.videolan.webm</string>
+				<string>io.mpv.webm</string>
+				<string>io.iina.webm</string>
+				<string>uk.tarun.vidcore.m2ts</string>
+				<string>uk.tarun.vidcore.vob</string>
+				<string>org.xiph.ogv</string>
+				<string>com.microsoft.windows-media-wmv</string>
+				<string>com.adobe.flash.video</string>
+				<string>org.smpte.mxf</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFPlugInDynamicRegistration</key>
+	<string>NO</string>
+	<key>CFPlugInFactories</key>
+	<dict>
+		<key>B7D5C0E2-6A1F-4E37-9C8B-2F4E5A6D7C81</key>
+		<string>VidCoreSpotlightImporterFactory</string>
+	</dict>
+	<key>CFPlugInTypes</key>
+	<dict>
+		<key>8B08C4BF-415B-11D8-B3F9-0003936726FC</key>
+		<array>
+			<string>B7D5C0E2-6A1F-4E37-9C8B-2F4E5A6D7C81</string>
+		</array>
+	</dict>
+	<key>CFPlugInUnloadFunction</key>
+	<string></string>
+</dict>
+</plist>
