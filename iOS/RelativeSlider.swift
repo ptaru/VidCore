@@ -3,6 +3,8 @@ import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
 /// A slider moved by relative drags: a drag anywhere moves the value by drag distance.
+/// A mouse or trackpad click instead sets the value under the pointer and drags absolutely, as on
+/// the Mac; fingers never jump the value.
 /// The timeline adds vertical slow-down (half/quarter/eighth speed, re-anchored so the picture
 /// doesn't jump) and fling coasting like a scroll view, where touching again catches it.
 /// The view owns only gesture state; the caller owns the value and receives `begin`, `change`,
@@ -11,6 +13,8 @@ import UIKit.UIGestureRecognizerSubclass
 struct TimelineHover: Equatable {
     /// Pointer position along the track (0...1).
     let fraction: Double
+    /// Pointer position in the slider's coordinates.
+    let x: CGFloat
     let chapterTime: Double?
 }
 
@@ -42,6 +46,12 @@ struct RelativeSlider: View {
     /// Whether a finger is down. The drag outlives it while a fling coasts.
     @State private var touching = false
     @State private var coast: Task<Void, Never>?
+    /// The current press is a mouse or trackpad click.
+    @State private var pointerPress = false
+    /// Where the click is now, in the bar's coordinates.
+    @State private var pointerLocation: CGPoint?
+    /// A pointer is over the bar; it looks as it does while touched.
+    @State private var hovering = false
 
     private struct Drag {
         var anchorX: CGFloat
@@ -74,8 +84,8 @@ struct RelativeSlider: View {
             let width = max(1, proxy.size.width)
             let shown = drag?.value ?? value
             let fraction = min(1, max(0, (shown - range.lowerBound) / span))
-            // Idle, the bar is slim and translucent; a touch brings it forward at once.
-            let active = drag != nil
+            // Idle, the bar is slim and translucent; a touch or the pointer brings it forward at once.
+            let active = drag != nil || hovering
             let trackView = track(width: width, fraction: fraction, active: active)
             .frame(height: active ? 10 : 6)
             .frame(maxHeight: .infinity)
@@ -86,23 +96,27 @@ struct RelativeSlider: View {
             .overlay {
                 // UIKit, not a SwiftUI drag: begins on contact instead of waiting for the video surface's recognisers.
                 ImmediateDrag(
-                    changed: { moved(location: $0, width: width) },
+                    changed: { location, isPointer in
+                        isPointer ? pointed(at: location, width: width) : moved(location: location, width: width)
+                    },
                     ended: { released(velocity: $0, width: width) }
                 )
             }
-            if let hoverChanged {
-                trackView.onContinuousHover(coordinateSpace: .local) { phase in
-                    switch phase {
-                    case .active(let point):
-                        hoverChanged(TimelineHover(
-                            fraction: Double(min(max(point.x / width, 0), 1)),
-                            chapterTime: nearestChapter(to: point.x, width: width)))
-                    case .ended:
-                        hoverChanged(nil)
-                    }
+            trackView.onContinuousHover(coordinateSpace: .local) { phase in
+                switch phase {
+                case .active(let point):
+                    if !hovering { hovering = true }
+                    // As on the Mac, the preview hides while the button is down on the bar.
+                    guard let hoverChanged, !pointerPress else { return }
+                    hoverChanged(TimelineHover(
+                        fraction: Double(min(max(point.x / width, 0), 1)),
+                        x: min(max(point.x, 0), width),
+                        chapterTime: nearestChapter(to: point.x, width: width)))
+                case .ended:
+                    // A click ends hover too; the press keeps the bar active meanwhile.
+                    hovering = false
+                    hoverChanged?(nil)
                 }
-            } else {
-                trackView
             }
         }
         .frame(height: Self.touchHeight)
@@ -126,6 +140,25 @@ struct RelativeSlider: View {
             }
             if let adjust { adjust(delta) } else { change(min(range.upperBound, max(range.lowerBound, value + delta))) }
         }
+    }
+
+    /// A click sets the value under the pointer; dragging keeps it there, without slow-down or flings.
+    private func pointed(at location: CGPoint, width: CGFloat) {
+        guard isEnabled else { return }
+        let target = range.lowerBound + Double(min(max(location.x / width, 0), 1)) * span
+        pointerLocation = location
+        if !touching {
+            touching = true
+            pointerPress = true
+            hoverChanged?(nil)
+            coast?.cancel()
+            coast = nil
+            if drag == nil { begin() }
+            drag = Drag(anchorX: location.x, anchorValue: target, rate: 1, value: drag?.value ?? value)
+        }
+        guard var current = drag else { return }
+        current.value = apply(target, from: current.value)
+        drag = current
     }
 
     private func moved(location: CGPoint, width: CGFloat) {
@@ -170,6 +203,19 @@ struct RelativeSlider: View {
 
     private func released(velocity: CGFloat, width: CGFloat) {
         touching = false
+        if pointerPress {
+            pointerPress = false
+            // Hover doesn't resume until the pointer moves; show the preview where the button
+            // came up, as the Mac does on mouse-up.
+            if let point = pointerLocation, point.y >= 0, point.y <= Self.touchHeight,
+               point.x >= 0, point.x <= width {
+                hovering = true
+                hoverChanged?(TimelineHover(fraction: Double(point.x / width), x: point.x,
+                                           chapterTime: nearestChapter(to: point.x, width: width)))
+            }
+            pointerLocation = nil
+            return finished()
+        }
         guard let current = drag else { return }
         guard isEnabled, scrubbing, !reduceMotion, abs(velocity) >= Self.flingThreshold else { return finished() }
         // Seconds of film per point at the speed the finger was using.
@@ -257,7 +303,8 @@ struct RelativeSlider: View {
 /// Reports a single touch from touchdown: location on every change, then horizontal release
 /// velocity in points per second (0 when cancelled).
 private struct ImmediateDrag: UIViewRepresentable {
-    let changed: (CGPoint) -> Void
+    /// Location, and whether the touch is a mouse or trackpad click.
+    let changed: (CGPoint, Bool) -> Void
     let ended: (CGFloat) -> Void
 
     func makeUIView(context: Context) -> UIView {
@@ -298,15 +345,18 @@ private struct ImmediateDrag: UIViewRepresentable {
                 held = nil
                 reportedMove = false
                 lastInput = now
-                parent.changed(recognizer.stableLocation)
+                parent.changed(recognizer.isPointer ? recognizer.rawLocation : recognizer.stableLocation,
+                               recognizer.isPointer)
             case .changed:
+                // A pointer doesn't roll as it lifts; follow it exactly.
+                if recognizer.isPointer { return parent.changed(recognizer.rawLocation, true) }
                 let location = recognizer.stableLocation
                 defer { lastInput = now }
                 if held != nil { held = location; return }
                 // The first movement starts the drag; only later pauses can precede a lift.
                 guard reportedMove, now - lastInput >= Self.rest else {
                     reportedMove = true
-                    return parent.changed(location)
+                    return parent.changed(location, false)
                 }
                 held = location
                 heldGeneration &+= 1
@@ -315,7 +365,7 @@ private struct ImmediateDrag: UIViewRepresentable {
                     MainActor.assumeIsolated {
                         guard let self, self.heldGeneration == generation, let location = self.held else { return }
                         self.held = nil
-                        self.parent.changed(location)
+                        self.parent.changed(location, false)
                     }
                 }
             case .ended, .cancelled, .failed:
@@ -340,6 +390,10 @@ private struct ImmediateDrag: UIViewRepresentable {
 @MainActor
 private final class ContactPan: UIGestureRecognizer {
     private(set) var velocity: CGFloat = 0
+    /// The touch is a mouse or trackpad click (`UIApplicationSupportsIndirectInputEvents`).
+    private(set) var isPointer = false
+    /// The touch exactly where it is in the view. A pointer has no slop or glass press to correct for.
+    private(set) var rawLocation = CGPoint.zero
     private var startLocal = CGPoint.zero
     private var startWindow = CGPoint.zero
     private var current = CGPoint.zero
@@ -364,7 +418,9 @@ private final class ContactPan: UIGestureRecognizer {
             if state == .possible { state = .failed }
             return
         }
+        isPointer = touch.type == .indirectPointer
         startLocal = touch.location(in: view)
+        rawLocation = startLocal
         startWindow = touch.location(in: nil)
         current = startWindow
         hasMoved = false
@@ -380,6 +436,7 @@ private final class ContactPan: UIGestureRecognizer {
         guard let touch = touches.first else { return }
         let previous = current
         current = touch.location(in: nil)
+        rawLocation = touch.location(in: view)
         if !hasMoved {
             // UIKit reports no movement until the finger has passed its touch slop, then reports
             // the whole few points at once. Start from here so the bar moves smoothly instead of jumping.

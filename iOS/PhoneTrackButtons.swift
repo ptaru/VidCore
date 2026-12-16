@@ -24,7 +24,10 @@ struct PhoneTrackButtons: View {
         compact ? PlayerControlsMetrics.portraitToolButtonWidth : PlayerControlsMetrics.toolButtonSize
     }
     private var buttonSpacing: CGFloat { compact ? 0 : PlayerControlsMetrics.toolSpacing }
-    private var usesPopover: Bool { horizontalSizeClass == .regular }
+    @Environment(\.prefersSheets) private var prefersSheets
+    /// Regular width that is too short for the popover.
+    private var usesSheet: Bool { horizontalSizeClass == .regular && prefersSheets }
+    private var usesPopover: Bool { horizontalSizeClass == .regular && !prefersSheets }
 
     var body: some View {
         HStack(spacing: buttonSpacing) {
@@ -81,9 +84,12 @@ struct PhoneTrackButtons: View {
     }
 
     private func button(_ item: PhoneMenu, _ tool: PlaybackTool, symbol: String) -> some View {
-        icon(tool.accessibilityLabel, symbol: symbol) { menu = menu == item ? nil : item }
+        let shown = Binding(get: { menu == item }, set: { if !$0, menu == item { menu = nil } })
+        return icon(tool.accessibilityLabel, symbol: symbol) { menu = menu == item ? nil : item }
+            // A popover in regular width adapts to a sheet only in compact width, so a short player asks for one.
+            .sheet(isPresented: usesSheet ? shown : .constant(false)) { menuContent(item) }
             .popover(
-                isPresented: Binding(get: { menu == item }, set: { if !$0, menu == item { menu = nil } }),
+                isPresented: usesSheet ? .constant(false) : shown,
                 attachmentAnchor: .rect(.bounds),
                 arrowEdge: usesPopover ? .bottom : .top
             ) {

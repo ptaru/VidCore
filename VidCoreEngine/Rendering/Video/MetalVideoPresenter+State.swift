@@ -116,6 +116,8 @@ extension MetalVideoPresenter {
         var picture = VideoPictureAdjustments()
         /// Drawable pixels per view point.
         var pointScale = 1.0
+        /// Placement of the picture in the drawable, from the view (iOS pinch zoom).
+        var framing = VideoViewFraming.fit
         var audioDelay: Double = 0
         var isHDR = false
         var isDoViProfile5 = false

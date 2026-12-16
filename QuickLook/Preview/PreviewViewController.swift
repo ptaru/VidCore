@@ -361,6 +361,29 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
     }
 }
 
+/// Volume and mute shared by every Quick Look preview. All previews run in this extension,
+/// so its own defaults (in its sandbox container) are global across preview windows.
+@MainActor
+enum PreviewVolume {
+    private static let levelKey = "previewVolume"
+    private static let mutedKey = "previewMuted"
+
+    static func restore(to player: MediaPlayer) {
+        let defaults = UserDefaults.standard
+        if let level = defaults.object(forKey: levelKey) as? Double, level > 0 {
+            player.volume = min(level, 1)
+        }
+        if defaults.bool(forKey: mutedKey) { player.isMuted = true }
+    }
+
+    static func save(from player: MediaPlayer) {
+        let defaults = UserDefaults.standard
+        // Muting sets the volume to 0, so keep the last audible level for unmuting.
+        if player.volume > 0 { defaults.set(player.volume, forKey: levelKey) }
+        defaults.set(player.isMuted, forKey: mutedKey)
+    }
+}
+
 @MainActor
 private final class PreviewSession {
     let player = MediaPlayer()
@@ -374,6 +397,7 @@ private final class PreviewSession {
     init(url: URL) {
         self.url = url
         hasSecurityScope = url.startAccessingSecurityScopedResource()
+        PreviewVolume.restore(to: player)
     }
 
     func pause() {

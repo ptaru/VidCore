@@ -84,9 +84,10 @@ private struct PlayerPanelPresentation: ViewModifier {
     let session: PhoneSession
     let panel: PhonePanel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.prefersSheets) private var prefersSheets
 
     @ViewBuilder func body(content: Content) -> some View {
-        if horizontalSizeClass == .regular {
+        if horizontalSizeClass == .regular && !prefersSheets {
             content
                 .presentationSizing(.page)
         } else {

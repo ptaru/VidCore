@@ -102,6 +102,34 @@ public struct VideoGeometryOverrides: Equatable, Sendable {
     }
 }
 
+/// How the picture sits in its view: a scale of the fitted picture, which first grows into the
+/// letterbox or pillarbox bars, then past the view's edges, where it is clipped.
+public struct VideoViewFraming: Equatable, Sendable {
+    /// Multiple of the aspect-fit size; 1 is fit.
+    public var scale: Double
+    /// Which part of the overflow is in view on each axis, -1...1; +1 shows the right/bottom edge.
+    /// Ignored on an axis the picture does not overflow, where it stays centred.
+    public var panX: Double
+    public var panY: Double
+
+    public static let fit = VideoViewFraming()
+
+    public init(scale: Double = 1, panX: Double = 0, panY: Double = 0) {
+        self.scale = scale
+        self.panX = panX
+        self.panY = panY
+    }
+
+    public var isFit: Bool { !(scale > 1) }
+
+    /// Scale at which the fitted picture just covers the view, so neither axis has bars.
+    public static func fillScale(aspect: Double, in size: CGSize) -> Double {
+        guard aspect.isFinite, aspect > 0, size.width > 0, size.height > 0 else { return 1 }
+        let viewAspect = Double(size.width / size.height)
+        return max(aspect / viewAspect, viewAspect / aspect)
+    }
+}
+
 public struct VideoDisplayGeometry: Equatable, Sendable {
     public let aspectRatio: Double
     let vertexTransform: SIMD4<Float>
@@ -194,6 +222,30 @@ public struct VideoDisplayGeometry: Equatable, Sendable {
             y: ((size.height - height) / 2).rounded(.down),
             width: width, height: height
         )
+    }
+
+    /// The fitted rect scaled by `framing` about the centre of `size`, on whole points, then moved
+    /// within its overflow by the framing's pan. `flipped` is true for a top-left origin (UIKit layers).
+    public static func framedRect(
+        aspect: Double, in size: CGSize, framing: VideoViewFraming, flipped: Bool = false
+    ) -> CGRect {
+        let fitted = fittedRect(aspect: aspect, in: size)
+        let scale = framing.scale.isFinite ? max(1, framing.scale) : 1
+        guard scale > 1 else { return fitted }
+        // From the exact fit, rounded up, so the fill scale covers the view with no hairline bar.
+        let exactWidth = size.width / size.height > aspect ? size.height * aspect : size.width
+        let width = (exactWidth * scale - 0.01).rounded(.up)
+        let height = (exactWidth / aspect * scale - 0.01).rounded(.up)
+        func origin(length: CGFloat, extent: CGFloat, pan: Double) -> CGFloat {
+            let overflow = length - extent
+            guard overflow > 0 else { return ((extent - length) / 2).rounded(.down) }
+            let pan = pan.isFinite ? min(1, max(-1, pan)) : 0
+            return (-overflow * (1 + pan) / 2).rounded()
+        }
+        let x = origin(length: width, extent: size.width, pan: framing.panX)
+        // Positive pan shows the bottom: a lower origin with top-left coordinates, a higher one otherwise.
+        let y = origin(length: height, extent: size.height, pan: flipped ? framing.panY : -framing.panY)
+        return CGRect(x: x, y: y, width: width, height: height)
     }
 
     /// Smallest rect of `aspect` filling `size` (aspect-fill); used while animating an uncrop window resize.

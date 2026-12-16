@@ -7,6 +7,12 @@ struct PlayerControlButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .opacity(configuration.isPressed ? Self.pressedOpacity : 1)
+        #if os(iOS)
+            // The iPadOS pointer morphs into a platter behind the control and follows the pointer.
+            // Fingers never see it.
+            .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .hoverEffect(.highlight)
+        #endif
     }
 }
 

@@ -138,6 +138,16 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
     }
 
     @MainActor
+    func setViewFraming(_ framing: VideoViewFraming) {
+        state.withLockUnchecked {
+            guard $0.framing != framing else { return }
+            $0.framing = framing
+            $0.needsRedraw = true
+        }
+        scheduleDisplayLinkUpdate()
+    }
+
+    @MainActor
     func setGeometry(_ geometry: VideoDisplayGeometry) {
         state.withLockUnchecked {
             $0.geometry = geometry
@@ -985,6 +995,7 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
             work.queueGeneration = state.queueGeneration
             work.isCovered = state.isCovered
             work.pointScale = state.pointScale
+            work.framing = state.framing
             work.frameBudget = state.refreshInterval
             if frame?.reconstruction == nil { work.blend = blend }
             if state.surfaceWindow == nil {
@@ -1016,6 +1027,7 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
         var clearGeneration = 0
         var queueGeneration = 0
         var pointScale = 1.0
+        var framing = VideoViewFraming.fit
         /// The display's refresh interval, which the frame's GPU work must fit in.
         var frameBudget: Double?
         /// The next frame and its weight, for smooth motion.
@@ -1056,11 +1068,12 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
                     }
                 }
             }
-            let target = RenderTarget(
+            var target = RenderTarget(
                 texture: drawable.texture, displayPeakNits: work.peakNits,
                 colorSpace: work.colorSpace, pointScale: work.pointScale,
                 frameBudget: work.frameBudget
             )
+            target.framing = work.framing
             engine.isPaused = state.withLockUnchecked {
                 ($0.clock?.mediaTime(atHostTime: CACurrentMediaTime()).rate ?? 0) == 0
             }

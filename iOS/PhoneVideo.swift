@@ -127,6 +127,11 @@ struct PhoneVideo: UIViewRepresentable {
     var onScrollBegan: (TimeInterval) -> Bool = { _ in false }
     var onScrollChanged: (Double, TimeInterval) -> Void = { _, _ in }
     var onScrollEnded: (Double?) -> Void = { _ in }
+    /// Pinch or two-finger drag on the picture: returns false to ignore it.
+    var onZoomBegan: (CGPoint) -> Bool = { _ in false }
+    /// The fingers' centroid in the view and the pinch scale since the gesture began.
+    var onZoomChanged: (CGPoint, Double) -> Void = { _, _ in }
+    var onZoomEnded: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -143,6 +148,17 @@ struct PhoneVideo: UIViewRepresentable {
         scroll.delegate = coordinator
         screen.addGestureRecognizer(scroll)
         coordinator.scrollRecognizer = scroll
+        let pinch = UIPinchGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleZoom(_:)))
+        pinch.delegate = coordinator
+        screen.addGestureRecognizer(pinch)
+        coordinator.pinchRecognizer = pinch
+        let drag = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleZoom(_:)))
+        drag.minimumNumberOfTouches = 2
+        drag.maximumNumberOfTouches = 2
+        drag.allowedScrollTypesMask = []
+        drag.delegate = coordinator
+        screen.addGestureRecognizer(drag)
+        coordinator.twoFingerRecognizer = drag
         return screen
     }
 
@@ -159,6 +175,13 @@ struct PhoneVideo: UIViewRepresentable {
             uiView.removeGestureRecognizer(scroll)
             coordinator.scrollRecognizer = nil
         }
+        for recognizer in [coordinator.pinchRecognizer, coordinator.twoFingerRecognizer].compactMap({ $0 }) {
+            uiView.removeGestureRecognizer(recognizer)
+        }
+        if coordinator.isZooming {
+            coordinator.isZooming = false
+            coordinator.parent.onZoomEnded()
+        }
         if coordinator.isScrubbing || coordinator.parent.isCoasting() {
             coordinator.isScrubbing = false
             coordinator.parent.onScrubEnded(nil)
@@ -170,7 +193,10 @@ struct PhoneVideo: UIViewRepresentable {
         var parent: PhoneVideo
         weak var panRecognizer: UIGestureRecognizer?
         weak var scrollRecognizer: UIPanGestureRecognizer?
+        weak var pinchRecognizer: UIPinchGestureRecognizer?
+        weak var twoFingerRecognizer: UIPanGestureRecognizer?
         var isScrubbing = false
+        var isZooming = false
         private var consumed = 0.0
         private var scrollCandidate = false
         private var scrollScrubbing = false
@@ -181,15 +207,20 @@ struct PhoneVideo: UIViewRepresentable {
             self.parent = parent
         }
 
+        private var isZoomRecognizer: (UIGestureRecognizer) -> Bool {
+            { [weak self] in $0 === self?.pinchRecognizer || $0 === self?.twoFingerRecognizer }
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            parent.canBeginScrub()
+            if isZoomRecognizer(gestureRecognizer) { return !isScrubbing }
+            return parent.canBeginScrub()
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldReceive touch: UITouch) -> Bool {
             if gestureRecognizer === scrollRecognizer {
-                // Scroll events have no touches; a direct finger or pencil belongs to SurfacePan.
-                return touch.type != .direct && touch.type != .pencil
+                // Scroll events have no touches; a finger, pencil or mouse click-drag belongs to SurfacePan.
+                return touch.type != .direct && touch.type != .pencil && touch.type != .indirectPointer
             }
             return true
         }
@@ -198,6 +229,46 @@ struct PhoneVideo: UIViewRepresentable {
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
             // Pointer drags still reach SurfacePan while the scroll recognizer observes indirect input.
             gestureRecognizer === scrollRecognizer || other === scrollRecognizer
+                || (isZoomRecognizer(gestureRecognizer) && isZoomRecognizer(other))
+        }
+
+        private static func isActive(_ recognizer: UIGestureRecognizer) -> Bool {
+            recognizer.state == .began || recognizer.state == .changed
+        }
+
+        /// Pinch and two-finger drag form one zoom: it starts with whichever begins first and
+        /// ends once both have; the drag alone keeps a scale of 1.
+        @objc func handleZoom(_ recognizer: UIGestureRecognizer) {
+            guard let view = recognizer.view else { return }
+            let recognizers: [UIGestureRecognizer] = [pinchRecognizer, twoFingerRecognizer].compactMap { $0 }
+            let active = recognizers.filter { Self.isActive($0) }
+            switch recognizer.state {
+            case .began, .changed:
+                guard recognizer.numberOfTouches >= 2 else { return }
+                let centroid = recognizer.location(in: view)
+                if !isZooming {
+                    guard parent.onZoomBegan(centroid) else { return }
+                    isZooming = true
+                } else if recognizer === pinchRecognizer, recognizer.state == .began {
+                    // The pinch joins a drag: measure its scale from the framing so far.
+                    _ = parent.onZoomBegan(centroid)
+                }
+                let scale = pinchRecognizer.map { Self.isActive($0) ? Double($0.scale) : 1 } ?? 1
+                parent.onZoomChanged(centroid, scale)
+            case .ended, .cancelled, .failed:
+                guard isZooming else { return }
+                guard active.isEmpty else {
+                    // The pinch ended under a continuing drag: carry on from where it left the picture.
+                    if recognizer === pinchRecognizer, let drag = active.first, drag.numberOfTouches >= 2 {
+                        _ = parent.onZoomBegan(drag.location(in: view))
+                    }
+                    return
+                }
+                isZooming = false
+                parent.onZoomEnded()
+            default:
+                break
+            }
         }
 
         @objc func handlePan(_ recognizer: UIGestureRecognizer) {

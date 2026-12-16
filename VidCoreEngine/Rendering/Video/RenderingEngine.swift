@@ -38,6 +38,8 @@ public struct RenderTarget {
     /// Texture pixels per view point. The picture is placed on whole points.
     public var pointScale: Double = 1
     public var fillsViewport = false
+    /// Where the picture sits in the target when it does not fill it; `.fit` letterboxes.
+    public var framing = VideoViewFraming.fit
     /// Seconds available per drawn frame, for adaptive processing quality.
     var frameBudget: Double?
     /// Replaces the encoding `OutputMode(target:)` infers from colour space and pixel format,

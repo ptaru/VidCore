@@ -87,6 +87,8 @@ public protocol VideoRendererTarget: AnyObject, Sendable {
     @MainActor func setAudioDelay(_ delay: Double)
     @MainActor func setCropAspectCallback(_ callback: (@MainActor @Sendable (Double) -> Void)?)
     @MainActor func setFillsBounds(_ fill: Bool)
+    /// Scales and positions the picture in the view; `.fit` letterboxes.
+    @MainActor func setViewFraming(_ framing: VideoViewFraming)
 
     @MainActor func setClock(_ clock: (any VideoPresentationClock)?)
 
@@ -132,5 +134,6 @@ public extension VideoRendererTarget {
     func setAudioDelay(_ delay: Double) {}
     func setCropAspectCallback(_ callback: (@MainActor @Sendable (Double) -> Void)?) {}
     func setFillsBounds(_ fill: Bool) {}
+    func setViewFraming(_ framing: VideoViewFraming) {}
     func captureCurrentFrame() async -> CapturedScreenshot? { nil }
 }

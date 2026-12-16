@@ -196,6 +196,7 @@ struct PreviewPlayerView: View {
         HStack(spacing: 7) {
             Button {
                 player.toggleMute()
+                PreviewVolume.save(from: player)
             } label: {
                 Image(systemName: player.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                     .font(.system(size: Self.fullSizeIconSize))
@@ -205,7 +206,9 @@ struct PreviewPlayerView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(player.isMuted ? "Unmute" : "Mute")
 
-            Slider(value: Binding(get: { player.volume }, set: { player.volume = $0 }), in: 0...1)
+            Slider(value: Binding(get: { player.volume }, set: { player.volume = $0
+                PreviewVolume.save(from: player)
+            }), in: 0...1)
                 .frame(width: 88)
                 .tint(.white)
                 .accessibilityLabel("Volume")

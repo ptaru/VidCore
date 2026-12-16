@@ -186,8 +186,15 @@ public final class MediaPlayer: Sendable {
         return base * activeCropAspectMultiplier
     }
 
+    /// Scale and position of the picture in its view (iOS pinch zoom). Unlike `geometryOverrides.zoom`,
+    /// which magnifies inside the fitted picture, this grows the picture into the bars first.
+    public var viewFraming = VideoViewFraming.fit {
+        didSet { if viewFraming != oldValue { renderer?.setViewFraming(viewFraming) } }
+    }
+
     func applyDisplayGeometry() {
         renderer?.setGeometry(effectiveDisplayGeometry)
+        renderer?.setViewFraming(viewFraming)
     }
 
     /// Captures the presented frame, optionally burning in subtitles.

@@ -48,7 +48,7 @@ extension RenderingEngine {
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<VideoVertexUniforms>.stride, index: 0)
         let viewport = Self.aspectFitViewport(
             aspect: aspect, width: target.texture.width, height: target.texture.height,
-            pointScale: target.pointScale)
+            pointScale: target.pointScale, framing: target.framing)
         encoder.setViewport(viewport)
         // Keep a zoomed quad from drawing into the letterbox bars, clamped to target bounds.
         let scissorX = max(0, Int(viewport.originX))
@@ -87,7 +87,7 @@ extension RenderingEngine {
         } else {
             let fitted = aspectFitViewport(
                 aspect: aspect, width: target.texture.width, height: target.texture.height,
-                pointScale: target.pointScale)
+                pointScale: target.pointScale, framing: target.framing)
             viewport = SIMD2(fitted.width, fitted.height)
         }
         // A unit step along a quad axis moves (W·a, H·c) pixels for the texture's width.
@@ -204,13 +204,16 @@ extension RenderingEngine {
     }
 
     static func aspectFitViewport(
-        aspect: Double, width: Int, height: Int, pointScale: Double, fillsBounds: Bool = false
+        aspect: Double, width: Int, height: Int, pointScale: Double, fillsBounds: Bool = false,
+        framing: VideoViewFraming = .fit
     ) -> MTLViewport {
         let scale = pointScale.isFinite && pointScale > 0 ? pointScale : 1
         let points = CGSize(width: Double(width) / scale, height: Double(height) / scale)
+        // A framed picture may overflow the target; the scissor clips it.
+        let overflows = fillsBounds || !framing.isFit
         let rect = fillsBounds
             ? VideoDisplayGeometry.filledRect(aspect: aspect, in: points)
-            : VideoDisplayGeometry.fittedRect(aspect: aspect, in: points)
+            : VideoDisplayGeometry.framedRect(aspect: aspect, in: points, framing: framing)
         // Metal viewports have a top-left origin; the fitted rect has a lower-left one.
         let originX = (rect.minX * scale).rounded()
         let originY = ((points.height - rect.maxY) * scale).rounded()
@@ -218,8 +221,8 @@ extension RenderingEngine {
         let vpHeight = (rect.height * scale).rounded()
         return MTLViewport(
             originX: originX, originY: originY,
-            width: fillsBounds ? vpWidth : min(Double(width) - originX, vpWidth),
-            height: fillsBounds ? vpHeight : min(Double(height) - originY, vpHeight),
+            width: overflows ? vpWidth : min(Double(width) - originX, vpWidth),
+            height: overflows ? vpHeight : min(Double(height) - originY, vpHeight),
             znear: 0, zfar: 1
         )
     }

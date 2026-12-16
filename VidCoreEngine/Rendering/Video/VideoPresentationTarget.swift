@@ -41,6 +41,7 @@ public final class VideoPresentationTarget: VideoRendererTarget {
     private var nativeFramesMissing = false
     private var nativeCrop = SIMD4<Double>(0, 0, 1, 1)
     private var fillsBounds = false
+    private var viewFraming = VideoViewFraming.fit
     private var lastActiveArea: (area: DolbyVisionActiveArea, width: Int, height: Int)?
     private var cropAspectCallback: (@MainActor @Sendable (Double) -> Void)?
     private var lastReportedCropAspect: Double = 1.0
@@ -304,6 +305,13 @@ public final class VideoPresentationTarget: VideoRendererTarget {
         layout(in: bounds)
     }
 
+    public func setViewFraming(_ framing: VideoViewFraming) {
+        guard viewFraming != framing else { return }
+        viewFraming = framing
+        metal.setViewFraming(framing)
+        layout(in: bounds)
+    }
+
     func layout(in bounds: CGRect) {
         self.bounds = bounds
         let composing = isPictureInPictureActive && pictureInPicture.usesComposedCanvas(picture, geometry)
@@ -313,9 +321,15 @@ public final class VideoPresentationTarget: VideoRendererTarget {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // Matches the Metal viewport, so both presenters cover the same points.
+        #if canImport(UIKit)
+        let flipped = true
+        #else
+        let flipped = false
+        #endif
         let rect = fillsBounds
             ? VideoDisplayGeometry.filledRect(aspect: aspect, in: bounds.size)
-            : VideoDisplayGeometry.fittedRect(aspect: aspect, in: bounds.size)
+            : VideoDisplayGeometry.framedRect(
+                aspect: aspect, in: bounds.size, framing: composing ? .fit : viewFraming, flipped: flipped)
         nativeViewport.frame = rect.offsetBy(dx: bounds.minX, dy: bounds.minY)
         if geometry.pixelOrientation != nil {
             displayLayer.frame = composing ? nativeViewport.bounds : geometry.pictureFrame(in: nativeViewport.bounds.size, crop: crop)

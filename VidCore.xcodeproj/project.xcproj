@@ -27,6 +27,7 @@
         { "path": "VidCore/UI/CentredControlsLayout.swift", "target-membership": [ "VidCoreiOS/compile-sources" ] },
         { "path": "VidCore/UI/TimelineThumbnails.swift", "target-membership": [ "VidCoreiOS/compile-sources" ] },
         { "path": "VidCore/UI/TimelinePreview.swift", "target-membership": [ "VidCoreiOS/compile-sources" ] },
+        { "path": "VidCore/UI/TimelinePreviewOverlay.swift", "target-membership": [ "VidCoreiOS/compile-sources" ] },
         { "path": "VidCore/UI/TrackMenus.swift", "target-membership": [ "VidCoreiOS/compile-sources" ] },
         { "path": "VidCore/UI/SubtitleMenuControls.swift", "target-membership": [ "VidCoreiOS/compile-sources" ] },
         { "path": "VidCore/UI/VideoAdjustmentsView.swift", "target-membership": [ "VidCoreiOS/compile-sources" ] },

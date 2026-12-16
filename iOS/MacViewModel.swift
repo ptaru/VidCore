@@ -79,6 +79,10 @@ struct ImportAddOnAction {
 extension EnvironmentValues {
     @Entry var presentSettingsSheet: PresentSettingsSheetAction?
     @Entry var importAddOn: ImportAddOnAction?
+    /// The player is too short for a regular-width popover above the controls: a short iPad window,
+    /// or the half below a tabletop iPhone Duo's fold. Menus and panels then present as sheets,
+    /// which size to the space and keep clear of the fold.
+    @Entry var prefersSheets = false
 }
 
 /// Shows the panel for `shown`. Mac pre-builds AppKit hosting views for fast tab switches;

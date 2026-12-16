@@ -34,6 +34,9 @@ final class PhoneSession {
     var sheetTop: CGFloat?
     var discPopupMenuAvailable = false
     var file: URL?
+    /// The picture shape and view size the player's zoom framing was set for. Kept here, not in
+    /// the view, so folding or unfolding an iPhone Duo, which can rebuild the view, still adapts it.
+    @ObservationIgnored var zoomLayout: PhoneZoom?
     var error: String?
     var share: ShareFile?
     var busy = false
@@ -559,6 +562,9 @@ struct PhonePlayer: View {
     let session: PhoneSession
     @State private var panel: PhonePanel?
     @State private var stageFrame = CGRect.zero
+    /// The fold, in global coordinates, while a half-open iPhone Duo is held like a laptop:
+    /// the picture sits above it and the transport stays below it.
+    @State private var tabletopFold: CGRect?
     @State private var menu: PhoneMenu?
     @State private var moreMenuOpen = false
     @State private var subtitleAppearanceOpen = false
@@ -571,9 +577,18 @@ struct PhonePlayer: View {
     @State private var hoveringStage = false
     @State private var hoveringChrome = false
     @State private var pointerRevealActive = false
+    /// Keeps the bars in the hierarchy while they fade out: Liquid Glass ignores a removal
+    /// transition and vanishes at once, so they fade by opacity first and leave afterwards.
+    @State private var chromeLingers = false
     @State private var pointerRevealTask: Task<Void, Never>?
+    /// A mouse or trackpad button is down. Hover ends while a button is held, so that end
+    /// isn't the pointer leaving.
+    @State private var pointerPressed = false
+    /// The latest touch came from a mouse or trackpad click rather than a finger.
+    @State private var lastTouchWasClick = false
     @State private var scrub: Double?
-    @State private var zoom: Double?
+    /// The framing and finger centroid a pinch or two-finger drag measures from.
+    @State private var zoomStart: (framing: VideoViewFraming, centroid: CGPoint)?
     /// The last double-tap jump, shown briefly on the side that was tapped.
     @State private var jump: SeekJump?
     @State private var isDropTargeted = false
@@ -583,7 +598,7 @@ struct PhonePlayer: View {
     private var horizontalSpace: Bool {
         verticalSizeClass == .compact || horizontalSizeClass == .regular
     }
-    private var controlBarMaxWidth: CGFloat { PlayerControlsMetrics.defaultWidth }
+    private var controlBarMaxWidth: CGFloat { horizontalSpace ? PlayerControlsMetrics.defaultWidth : .infinity }
     private var headerMaxWidth: CGFloat { horizontalSpace ? PlayerControlsMetrics.defaultWidth : .infinity }
     private var trimBarMaxWidth: CGFloat { horizontalSizeClass == .regular ? 860 : .infinity }
     private var player: MediaPlayer { session.player }
@@ -597,6 +612,15 @@ struct PhonePlayer: View {
                 || menu != nil || moreMenuOpen || session.airPlay.isActive || session.airPlay.isPresentingRoutePicker)
     }
 
+    /// Keep the regular-width popover's button in the hierarchy while Appearance is open;
+    /// removing its anchor would dismiss the popover. The bar stays invisible and inert.
+    private var holdsPopoverAnchor: Bool {
+        horizontalSizeClass == .regular && subtitleAppearanceOpen && menu == .subtitles
+    }
+
+    /// In tabletop the transport sits below the fold, off the picture, so it stays up.
+    private var chromeVisible: Bool { showsControls || holdsPopoverAnchor || tabletopFold != nil }
+
     private var pointerTrackingAllowed: Bool {
         session.isSceneActive && panel == nil && menu == nil && !session.showsDebugPanel
             && !session.editPromptPresented && !player.isSelectingWatermarkRegion && !subtitleAppearanceOpen
@@ -605,6 +629,7 @@ struct PhonePlayer: View {
     var body: some View {
         observedStage
             .environment(\.importAddOn, ImportAddOnAction { requestImport($0) })
+            .environment(\.prefersSheets, tabletopFold != nil || isShortForPopovers)
             .onChange(of: menu) { _, open in
                 activity = UUID()
                 guard open == nil, let next = pendingImport else { return }
@@ -751,6 +776,8 @@ struct PhonePlayer: View {
                     activity = UUID()
                     if hoveringStage { revealControlsTemporarily() }
                 } else if !controls {
+                    // With a pointer, paused controls show while it hovers, as on the Mac.
+                    if hoveringStage { revealControlsTemporarily(); return }
                     withAnimation(.easeOut(duration: 0.2)) { controls = true }
                 }
             }
@@ -780,12 +807,62 @@ struct PhonePlayer: View {
         return top < stageFrame.maxY - stageFrame.height * 0.3
     }
 
+    @ViewBuilder private var bottomBar: some View {
+        if session.isTrimming {
+            // The Mac trim bar, shared with the Mac target.
+            PlayerTrimView(viewModel: session, duration: session.duration)
+                .tint(.accentColor)
+                .frame(maxWidth: trimBarMaxWidth)
+                .transition(.opacity)
+                .onHover { chromeHoverChanged($0) }
+        } else {
+            // In tabletop the portrait controls fill the half below the fold.
+            PhoneTransport(session: session, landscape: horizontalSpace && tabletopFold == nil,
+                           fillsHeight: tabletopFold != nil,
+                           scrub: $scrub, activity: $activity,
+                           menu: $menu, subtitleAppearanceOpen: $subtitleAppearanceOpen)
+                .frame(maxWidth: tabletopFold == nil ? controlBarMaxWidth : .infinity)
+                .onHover { chromeHoverChanged($0) }
+        }
+    }
+
+    /// Below this the 520-point track popover and its arrow don't fit above the controls.
+    private static let popoverMinimumStageHeight: CGFloat = 720
+
+    private var isShortForPopovers: Bool {
+        stageFrame.height > 0 && stageFrame.height < Self.popoverMinimumStageHeight
+    }
+
+    private var canZoom: Bool {
+        session.file != nil && player.videoInfo.map { $0.width > 0 } == true && !session.airPlay.isActive
+            && session.discMenuOverlay == nil && !player.isSelectingWatermarkRegion
+    }
+
+    private func phoneZoom(in proxy: GeometryProxy) -> PhoneZoom {
+        PhoneZoom(
+            aspect: player.effectiveDisplayAspectRatio,
+            viewSize: CGSize(width: proxy.size.width, height: pictureHeight(in: proxy)))
+    }
+
     /// The stage's height, or the space above an open sheet when that leaves a usable picture.
     private func pictureHeight(in proxy: GeometryProxy) -> CGFloat {
         let frame = proxy.frame(in: .global)
-        guard let top = session.sheetTop else { return frame.height }
-        let above = top - frame.minY
-        return above >= 120 && above < frame.height ? above : frame.height
+        var height = frame.height
+        if let top = session.sheetTop {
+            let above = top - frame.minY
+            if above >= 120 && above < frame.height { height = above }
+        }
+        if let fold = horizontalFold(in: proxy) { height = min(height, max(0, fold.minY)) }
+        return height
+    }
+
+    /// A fold running across the stage (a half-open iPhone Duo held like a laptop), in the stage's
+    /// coordinates. A fold running down the middle (held like a book) is left alone: the picture
+    /// would be split either way, and a phone held like a book is rarely watched on.
+    private func horizontalFold(in proxy: GeometryProxy) -> CGRect? {
+        guard #available(iOS 27.1, *) else { return nil }
+        return proxy.reservedRegions(kind: .division).map(\.frame)
+            .first { $0.width > $0.height && $0.minY > 0 && $0.maxY < proxy.size.height }
     }
 
     private var stage: some View {
@@ -824,6 +901,30 @@ struct PhonePlayer: View {
                         },
                         onScrollEnded: { velocity in
                             session.endVideoScrub(velocity: velocity)
+                        },
+                        onZoomBegan: { centroid in
+                            guard canZoom else { return false }
+                            zoomStart = (player.viewFraming, centroid)
+                            return true
+                        },
+                        onZoomChanged: { centroid, magnification in
+                            guard let start = zoomStart else { return }
+                            let zoom = phoneZoom(in: proxy)
+                            let next = zoom.framing(
+                                from: start.framing, startCentroid: start.centroid,
+                                centroid: centroid, magnification: magnification)
+                            let fill = zoom.fillScale
+                            let previous = player.viewFraming
+                            let centres = next.panY == 0 && previous.panY != 0 && !next.isFit
+                            if (next.scale == fill && previous.scale != fill) || centres {
+                                UISelectionFeedbackGenerator().selectionChanged()
+                            }
+                            player.viewFraming = next
+                            session.zoomLayout = zoom
+                        },
+                        onZoomEnded: {
+                            zoomStart = nil
+                            player.viewFraming = phoneZoom(in: proxy).settled(player.viewFraming)
                         }
                     )
                     if session.airPlay.isActive {
@@ -848,16 +949,25 @@ struct PhonePlayer: View {
                 }
                 .frame(height: pictureHeight(in: proxy))
                 .frame(maxHeight: .infinity, alignment: .top)
+                .onChange(of: horizontalFold(in: proxy).map { $0.offsetBy(dx: proxy.frame(in: .global).minX, dy: proxy.frame(in: .global).minY) },
+                          initial: true) { _, fold in
+                    withAnimation(.easeOut(duration: 0.25)) { tabletopFold = fold }
+                }
                 .animation(.easeOut(duration: 0.25), value: session.sheetTop)
                 .onChange(of: proxy.size, initial: true) { _, size in
                     player.viewSize = size
                     player.contentScale = scale
                 }
+                // Rotation, an open sheet or a new aspect keeps fit as fit and fill as fill.
+                .onChange(of: phoneZoom(in: proxy).signature, initial: true) { _, _ in
+                    let zoom = phoneZoom(in: proxy)
+                    if let previous = session.zoomLayout, zoomStart == nil {
+                        player.viewFraming = zoom.adapted(player.viewFraming, from: previous)
+                    }
+                    session.zoomLayout = zoom
+                }
+                .onChange(of: session.file) { _, _ in player.viewFraming = .fit }
                 .contentShape(Rectangle())
-                .gesture(MagnifyGesture().onChanged { value in
-                    if zoom == nil { zoom = player.geometryOverrides.zoom }
-                    player.geometryOverrides.zoom = min(4, max(1, (zoom ?? 1) * value.magnification))
-                }.onEnded { _ in zoom = nil })
                 .onTapGesture(count: 2) { point in
                     guard session.discMenu.allows(.timeSearch) else { return }
                     let seconds = point.x < proxy.size.width / 2 ? -10.0 : 10.0
@@ -872,6 +982,12 @@ struct PhonePlayer: View {
                         panel = nil
                         session.showsDebugPanel = false
                         activity = UUID()
+                        return
+                    }
+                    // Show/hide on tap is for fingers. With a pointer the controls follow it, as on
+                    // the Mac, and a click only counts as pointer activity.
+                    if lastTouchWasClick {
+                        revealControlsTemporarily()
                         return
                     }
                     let showing = !controls
@@ -940,39 +1056,38 @@ struct PhonePlayer: View {
                 .frame(maxHeight: .infinity, alignment: .top).padding(.top, 54)
                 .allowsHitTesting(false)
             }
-            // Keep the regular-width popover's button in the hierarchy while Appearance is open;
-            // removing its anchor would dismiss the popover. The bar stays invisible and inert.
-            let holdsPopoverAnchor = horizontalSizeClass == .regular && subtitleAppearanceOpen && menu == .subtitles
-            if showsControls || holdsPopoverAnchor {
-                VStack {
+            if chromeVisible || chromeLingers {
+                ZStack {
                     // An open sheet moves the picture to the top; the header slides off above it.
                     header
                         .offset(y: sheetHidesHeader ? -240 : 0)
                         .animation(.easeOut(duration: 0.25), value: sheetHidesHeader)
                         .onHover { chromeHoverChanged($0) }
-                    Spacer()
-                    if session.isTrimming {
-                        // The Mac trim bar, shared with the Mac target.
-                        PlayerTrimView(viewModel: session, duration: session.duration)
-                            .tint(.accentColor)
-                            .frame(maxWidth: trimBarMaxWidth)
-                            .transition(.opacity)
-                            .onHover { chromeHoverChanged($0) }
-                    } else {
-                        PhoneTransport(session: session, landscape: horizontalSpace,
-                                       scrub: $scrub, activity: $activity,
-                                       menu: $menu, subtitleAppearanceOpen: $subtitleAppearanceOpen)
-                            .frame(maxWidth: controlBarMaxWidth)
-                            .onHover { chromeHoverChanged($0) }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(.horizontal, 16).padding(.vertical, 6)
+                        // A width-capped header centres on the screen, not between uneven side insets;
+                        // in portrait it keeps clear of a camera in the side inset (iPhone Duo closed).
+                        .ignoresSafeArea(.container, edges: horizontalSpace ? .horizontal : [])
+                        .opacity(showsControls || holdsPopoverAnchor ? 1 : 0)
+                        .allowsHitTesting(showsControls || holdsPopoverAnchor)
+                    GeometryReader { bar in
+                        // Below the fold the transport centres in the lower half.
+                        let belowFold = tabletopFold.map { $0.maxY - bar.frame(in: .global).minY } ?? 0
+                        bottomBar
+                            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                                   alignment: tabletopFold == nil ? .bottom : .center)
+                            // Outside the bar's glass, and as wide as the stage.
+                            .timelinePreviewOverlay(viewModel: session, hidden: subtitleAppearanceOpen)
+                            .padding(.top, max(0, belowFold))
                     }
+                        .padding(.horizontal, 16).padding(.vertical, 6)
+                        // Side insets for a camera or status column only matter at the top: the
+                        // transport centres on the screen, and in portrait spans its full width.
+                        .ignoresSafeArea(.container, edges: .horizontal)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 16).padding(.vertical, 6)
-                .background(LinearGradient(colors: [.black.opacity(sheetHidesHeader ? 0 : 0.8), .clear, .clear, .black.opacity(0.85)],
-                                           startPoint: .top, endPoint: .bottom).ignoresSafeArea().allowsHitTesting(false))
-                .opacity(subtitleAppearanceOpen ? 0 : 1)
-                .allowsHitTesting(!subtitleAppearanceOpen)
-                .accessibilityHidden(subtitleAppearanceOpen)
+                .opacity(subtitleAppearanceOpen || !chromeVisible ? 0 : 1)
+                .allowsHitTesting(!subtitleAppearanceOpen && chromeVisible)
+                .accessibilityHidden(subtitleAppearanceOpen || !chromeVisible)
                 .transition(.opacity)
             }
             if session.busy && panel == nil { ProgressView().controlSize(.large) }
@@ -990,6 +1105,17 @@ struct PhonePlayer: View {
             }
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { stageFrame = $0 }
+        .onChange(of: chromeVisible, initial: true) { _, visible in
+            if visible { chromeLingers = true; return }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(350))
+                if !chromeVisible { chromeLingers = false }
+            }
+        }
+        .background(PointerPressObserver { pressed, isPointer in
+            pointerPressed = pressed && isPointer
+            if pressed { lastTouchWasClick = isPointer }
+        })
         .onContinuousHover(coordinateSpace: .local) { phase in
             switch phase {
             case .active:
@@ -1002,25 +1128,38 @@ struct PhonePlayer: View {
         .environment(\.colorScheme, .dark)
     }
 
+    /// Hover state feeds `showsControls`, so changing it unanimated would cut the controls off.
+    private func setHover(stage: Bool? = nil, chrome: Bool? = nil) {
+        withAnimation(.easeOut(duration: 0.2)) {
+            if let stage { hoveringStage = stage }
+            if let chrome { hoveringChrome = chrome }
+        }
+    }
+
     private func pointerMoved() {
         guard pointerTrackingAllowed else { return }
-        hoveringStage = true
+        if !hoveringStage { setHover(stage: true) }
         revealControlsTemporarily()
     }
 
     private func pointerLeft() {
-        hoveringStage = false
-        if !hoveringChrome { hidePointerReveal() }
+        // The press that ends hover reaches the observer in the same event; let it land first.
+        Task { @MainActor in
+            await Task.yield()
+            guard !pointerPressed else { return }
+            setHover(stage: false)
+            if !hoveringChrome { pointerExited() }
+        }
     }
 
     private func chromeHoverChanged(_ inside: Bool) {
-        hoveringChrome = inside
+        setHover(chrome: inside)
         if inside {
             revealControlsTemporarily()
-        } else if hoveringStage, pointerTrackingAllowed {
+        } else if hoveringStage || pointerPressed, pointerTrackingAllowed {
             revealControlsTemporarily()
         } else if !hoveringStage {
-            hidePointerReveal()
+            pointerExited()
         }
     }
 
@@ -1038,6 +1177,14 @@ struct PhonePlayer: View {
         }
     }
 
+    /// As on the Mac, a pointer leaving the player hides the controls at once, including any a
+    /// finger tap or pause showed (which would otherwise wait out the tap timer).
+    private func pointerExited() {
+        hidePointerReveal()
+        guard controls else { return }
+        withAnimation(.easeOut(duration: 0.2)) { controls = false }
+    }
+
     private func hidePointerReveal() {
         pointerRevealTask?.cancel()
         pointerRevealTask = nil
@@ -1046,8 +1193,7 @@ struct PhonePlayer: View {
     }
 
     private func clearPointerHover() {
-        hoveringStage = false
-        hoveringChrome = false
+        setHover(stage: false, chrome: false)
         hidePointerReveal()
     }
 
@@ -1105,6 +1251,7 @@ struct PhonePlayer: View {
                 .contentShape(Circle())
         }
         .playbackControlBackground(in: Circle(), interactive: true)
+        .headerButtonHoverEffect()
         .accessibilityLabel("Back")
         .disabled(session.busy)
     }
@@ -1131,6 +1278,7 @@ struct PhonePlayer: View {
             PhoneMoreMenuButton(session: session, panel: $panel, isOpen: $moreMenuOpen)
                 .frame(width: 44, height: 44)
                 .playbackControlBackground(in: Circle(), interactive: true)
+                .headerButtonHoverEffect()
                 .accessibilityLabel("More")
         }
     }
@@ -1432,6 +1580,8 @@ struct PhoneTransport: View {
     /// Landscape on iPhone and regular-width iPad use the Mac bar's two rows; compact
     /// portrait stacks tools, transport and timeline.
     let landscape: Bool
+    /// Spreads the portrait rows over the height offered: the half below a tabletop fold.
+    var fillsHeight = false
     @Binding var scrub: Double?
     @Binding var activity: UUID
     @Binding var menu: PhoneMenu?
@@ -1490,7 +1640,11 @@ struct PhoneTransport: View {
                         tools
                     }
                     .frame(height: PlayerControlsMetrics.transportRowHeight)
-                    transport(large: true)
+                    if fillsHeight { Spacer(minLength: 0) }
+                    // Scaled rather than re-laid-out, so tabletop needs no metrics of its own;
+                    // the spacers leave the room, and touch areas scale with it.
+                    transport(large: true).scaleEffect(fillsHeight ? 1.6 : 1)
+                    if fillsHeight { Spacer(minLength: 0) }
                     VStack(spacing: 0) {
                         timeline
                         HStack { elapsed; Spacer(); trailingTime }
@@ -1501,6 +1655,7 @@ struct PhoneTransport: View {
                     // timestamps where they were so the extra space sits above them.
                     .padding(.top, -4)
                 }
+                .frame(maxHeight: fillsHeight ? .infinity : nil)
                 .padding(.horizontal, PlayerControlsMetrics.portraitHorizontalPadding)
                 .padding(.top, PlayerControlsMetrics.portraitTopPadding)
                 .padding(.bottom, PlayerControlsMetrics.portraitBottomPadding)
@@ -1538,10 +1693,13 @@ struct PhoneTransport: View {
             speedChanged: { name in withAnimation(.easeOut(duration: 0.15)) { speedName = name } },
             hoverChanged: { value in hover = showTimelinePreviews ? value : nil }
         )
-        .overlay(alignment: .top) {
-            PhoneTimelineHover(
-                session: session, range: range,
-                hover: showTimelinePreviews && !disabled && !inDiscMenu ? hover : nil)
+        .anchorPreference(key: TimelineAnchor.self, value: .bounds) { bounds in
+            // The Mac's preview overlay, drawn outside the bar's glass. Without a pointer the
+            // hover stays nil and no card shows.
+            guard showTimelinePreviews else { return nil }
+            let shown = !disabled && !inDiscMenu && !session.isTrimming && player.decoder != nil ? hover : nil
+            return TimelineAnchor(bounds: bounds, hoverX: shown?.x, scrubTime: nil,
+                                  chapterTime: shown?.chapterTime, previewID: 0, trackInset: 0)
         }
         .onChange(of: showTimelinePreviews) { _, enabled in
             if !enabled { hover = nil }
@@ -1684,4 +1842,78 @@ struct PhoneTransport: View {
         }
     }
 
+}
+
+/// Reports each press anywhere in the window, and whether it is a mouse or trackpad click,
+/// without taking part in gesture recognition. Needs `UIApplicationSupportsIndirectInputEvents`,
+/// which makes clicks arrive as `.indirectPointer` touches rather than as finger touches.
+private struct PointerPressObserver: UIViewRepresentable {
+    /// Called with `(pressed, isPointer)` when a press begins and when it ends.
+    let changed: (Bool, Bool) -> Void
+
+    func makeUIView(context: Context) -> WindowHook { WindowHook(changed: changed) }
+    func updateUIView(_ view: WindowHook, context: Context) { view.recognizer.changed = changed }
+
+    final class WindowHook: UIView {
+        let recognizer: PressRecognizer
+
+        init(changed: @escaping (Bool, Bool) -> Void) {
+            recognizer = PressRecognizer(changed: changed)
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            recognizer.view?.removeGestureRecognizer(recognizer)
+            window?.addGestureRecognizer(recognizer)
+        }
+    }
+
+    /// Stays possible for the whole press and never recognises, so it blocks nothing.
+    final class PressRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+        var changed: (Bool, Bool) -> Void
+        private var pressed = false
+        private var isPointer = false
+
+        init(changed: @escaping (Bool, Bool) -> Void) {
+            self.changed = changed
+            super.init(target: nil, action: nil)
+            cancelsTouchesInView = false
+            delaysTouchesBegan = false
+            delaysTouchesEnded = false
+            delegate = self
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard !pressed, let touch = touches.first else { return }
+            pressed = true
+            isPointer = touch.type == .indirectPointer
+            changed(true, isPointer)
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { finish() }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { finish() }
+
+        private func finish() {
+            if pressed { pressed = false; changed(false, isPointer) }
+            state = .failed
+        }
+
+        override func reset() {
+            if pressed { pressed = false; changed(false, isPointer) }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    }
+}
+
+private extension View {
+    /// The iPadOS pointer lifts a free-standing glass button and blends into it; fingers never see it.
+    func headerButtonHoverEffect() -> some View {
+        contentShape(.hoverEffect, Circle()).hoverEffect(.lift)
+    }
 }

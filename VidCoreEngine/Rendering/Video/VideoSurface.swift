@@ -9,6 +9,8 @@ public final class VideoSurface: UIView, DisplayLinkSource {
     public init() {
         super.init(frame: .zero)
         backgroundColor = .black
+        // A zoomed picture overflows the view; keep it off the surrounding UI.
+        clipsToBounds = true
         layer.addSublayer(presenter.layer)
         // A sibling above Metal, so it can also sit underneath it as the PiP standby.
         layer.addSublayer(output.nativeViewport)
