@@ -125,7 +125,7 @@ xcodebuild -project VidCore.xcodeproj -scheme VidCore -configuration Debug build
 
 Add `CODE_SIGNING_ALLOWED=NO` to test compilation without code signing.
 
-Bundle identifiers use the `uk.tarun.vidcore` prefix. If you distribute your own build, change them - along with the iOS app group in `Support/` - to identifiers you control.
+macOS may not let you register your own build of the media extensions unless you are a paid member of the Apple Developer Programme. Bundle identifiers use the `uk.tarun.vidcore` prefix. If you distribute your own build, change them - along with the iOS app group in `Support/` - to identifiers you control.
 
 ### iOS
 
