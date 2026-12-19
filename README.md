@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Assets/logo.png" alt="VidCore logo" width="560">
+  <img src="Assets/logo.png?ds" alt="VidCore logo" width="560">
 </p>
 
 VidCore is a media player for macOS and iOS 26+ with extensive format support, accurate colours, and deep system integration. It provides previews and thumbnails in Files/Finder, makes subtitles and metadata indexable by Spotlight, and even adds MKV support to other macOS apps like QuickTime Player and Final Cut Pro.
@@ -18,7 +18,7 @@ brew install --cask ptaru/tap/vidcore
 
 **Manual:** download the latest DMG from [Releases](https://github.com/ptaru/VidCore/releases/latest), open it, and drag **VidCore** into **Applications**.
 
-**iOS:** VidCore for iOS 26+ is available as a TestFlight beta — [join the TestFlight beta](https://testflight.apple.com/join/srM3XBtF).
+**iOS:** VidCore for iOS 26+ is available as a TestFlight beta - [join the TestFlight beta](https://testflight.apple.com/join/srM3XBtF).
 
 The macOS app requires macOS 14 or later; the MKV reader extension requires macOS 15 or later.
 
