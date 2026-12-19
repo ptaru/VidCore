@@ -8,6 +8,9 @@ VidCore is a media player for macOS and iOS 26+ with extensive format support, a
   <img src="Assets/screenshot.png" alt="VidCore playing a film with the Audio Tracks popover open" width="900">
 </p>
 
+> [!NOTE]  
+> Most of VidCore's development is done in a private repository and stable checkouts are synchronised here in large drops. I intend to change this and move regular development here eventually once I have improved my CI/CD workflows.
+
 ## Installation
 
 **Homebrew:**
