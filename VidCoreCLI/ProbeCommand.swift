@@ -102,7 +102,10 @@ struct ProbeReport: Encodable {
     struct DiscTitle: Encodable {
         var id: String
         var duration: Double
-        var playlist: String?
+        var titleName: String?
+
+        /// Keeps the probe JSON key stable for scripts that read it.
+        enum CodingKeys: String, CodingKey { case id, duration, titleName = "playlist" }
     }
 
     struct Export: Encodable {
@@ -229,7 +232,7 @@ struct ProbeReport: Encodable {
             },
             chapters: decoder.chapters.map { Chapter(start: $0.startTime, title: $0.title) },
             discTitles: decoder.discTitles.map {
-                DiscTitle(id: $0.id, duration: $0.duration, playlist: $0.playlistName)
+                DiscTitle(id: $0.id, duration: $0.duration, titleName: $0.titleName)
             },
             picturesInspected: traits?.pictures ?? 0,
             export: export)

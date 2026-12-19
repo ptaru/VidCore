@@ -45,6 +45,10 @@ extension PlayerViewModel {
         let stream = player.audioTracks.indices.contains(index) ? player.audioTracks[index].streamIndex : nil
         guard await discMenu.approveTrack(streamIndex: stream, audio: true, viewModel: self) else { return }
         await player.selectAudioTrack(at: index)
+        if player.audioTracks.indices.contains(index) {
+            let track = player.audioTracks[index]
+            playlist?.carriedTracks.audio = .init(language: track.language, title: track.title)
+        }
     }
 
     /// Selects a subtitle track, telling the disc's navigation about primary choices.
@@ -54,6 +58,30 @@ extension PlayerViewModel {
             guard await discMenu.approveTrack(streamIndex: stream, audio: false, viewModel: self) else { return }
         }
         await player.selectSubtitleTrack(at: index, secondary: secondary)
+        if !secondary {
+            let track = player.subtitleTracks.indices.contains(index) ? player.subtitleTracks[index] : nil
+            playlist?.carriedTracks.subtitle = .some(track.map { .init(language: $0.language, title: $0.title) })
+        }
+    }
+
+    /// Applies the audio and subtitle choices carried from the previous playlist item.
+    func applyCarriedTracks(_ carried: CarriedTracks) async {
+        if let audio = carried.audio,
+           let index = CarriedTracks.match(audio, in: player.audioTracks, language: \.language, title: \.title),
+           index != player.selectedAudioTrackIndex {
+            await player.selectAudioTrack(at: index)
+        }
+        switch carried.subtitle {
+        case .none:
+            break
+        case .some(.none):
+            if player.selectedSubtitleTrackIndex != -1 { await player.selectSubtitleTrack(at: -1) }
+        case .some(.some(let choice)):
+            if let index = CarriedTracks.match(choice, in: player.subtitleTracks, language: \.language, title: \.title),
+               index != player.selectedSubtitleTrackIndex {
+                await player.selectSubtitleTrack(at: index)
+            }
+        }
     }
 
     func openExternalAudioFiles() async {

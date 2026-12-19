@@ -107,8 +107,8 @@ void decodeSPUField(const uint8_t *spu, size_t spuSize, uint16_t startOff, uint1
 } // namespace
 
 @interface DVDNavigation ()
-@property(nonatomic, readwrite, nullable) NSString *playlistID;
-@property(nonatomic, readwrite) NSInteger playlistRevision;
+@property(nonatomic, readwrite, nullable) NSString *titleID;
+@property(nonatomic, readwrite) NSInteger titleRevision;
 @property(nonatomic, readwrite) NSInteger seekRevision;
 @property(nonatomic, readwrite) double seekTime;
 @property(nonatomic, readwrite) int audioPID;
@@ -179,7 +179,7 @@ void decodeSPUField(const uint8_t *spu, size_t spuSize, uint16_t startOff, uint1
       break;
     if (_engine->isMenuDomain()) {
       enteredMenu = YES;
-      if (self.playlistID && _hasSPU)
+      if (self.titleID && _hasSPU)
         break;
     } else if (_engine->isTitleDomain()) {
       // Skipping First Play titles is internal, ignoring user-operation prohibitions
@@ -272,10 +272,18 @@ void decodeSPUField(const uint8_t *spu, size_t spuSize, uint16_t startOff, uint1
         if (subID == targetSubID) {
           const uint8_t *spuData = block + payloadStart + 1;
           size_t spuLen = pesEnd - (payloadStart + 1);
-          if (_spuBuffer.empty() && spuLen >= 4) {
-            _spuExpectedSize = read16BE(spuData);
-          }
           _spuBuffer.insert(_spuBuffer.end(), spuData, spuData + spuLen);
+          if (_spuExpectedSize == 0 && _spuBuffer.size() >= 2) {
+            _spuExpectedSize = read16BE(_spuBuffer.data());
+            if (_spuExpectedSize < 4) {
+              _spuBuffer.clear();
+              _spuExpectedSize = 0;
+            }
+          }
+          if (_spuBuffer.size() > 65536) {
+            _spuBuffer.clear();
+            _spuExpectedSize = 0;
+          }
           if (_spuExpectedSize > 0 &&
               static_cast<int>(_spuBuffer.size()) >= _spuExpectedSize) {
             [self decodeRawSPU];
@@ -487,9 +495,9 @@ void decodeSPUField(const uint8_t *spu, size_t spuSize, uint16_t startOff, uint1
         if ([self lookupMenuCellFirst:&firstSec last:&lastSec]) {
           int vts = _engine->domain() == Domain::Vmgm ? 0 : _engine->currentVts();
           NSString *nextID = [NSString stringWithFormat:@"menu:%d:%u:%u", vts, firstSec, lastSec];
-          if (![nextID isEqualToString:self.playlistID]) {
-            self.playlistID = nextID;
-            self.playlistRevision += 1;
+          if (![nextID isEqualToString:self.titleID]) {
+            self.titleID = nextID;
+            self.titleRevision += 1;
             _spuBuffer.clear();
             _spuExpectedSize = 0;
             _hasSPU = NO;
@@ -538,14 +546,14 @@ void decodeSPUField(const uint8_t *spu, size_t spuSize, uint16_t startOff, uint1
         NSString *nextID = [NSString stringWithFormat:@"Title %d", titleNum];
         // Re-entering the playing title (chapter search, JumpTT to itself)
         // always seeks, even to 0; a new title only when it starts later.
-        BOOL sameTitle = [nextID isEqualToString:self.playlistID];
+        BOOL sameTitle = [nextID isEqualToString:self.titleID];
         if (event.isResume || sameTitle || (partNum > 1 && event.elapsed90k > 0)) {
           self.seekTime = static_cast<double>(event.elapsed90k) / 90000.0;
           self.seekRevision += 1;
         }
-        if (![nextID isEqualToString:self.playlistID]) {
-          self.playlistID = nextID;
-          self.playlistRevision += 1;
+        if (![nextID isEqualToString:self.titleID]) {
+          self.titleID = nextID;
+          self.titleRevision += 1;
         }
         _vmPaused = YES;
       }
@@ -592,7 +600,7 @@ void decodeSPUField(const uint8_t *spu, size_t spuSize, uint16_t startOff, uint1
 
 - (BOOL)menuReadyToPause {
   if (!_engine || !_engine->isMenuDomain() || !_hasMenuNav ||
-      !self.playlistID || !_hasSPU)
+      !self.titleID || !_hasSPU)
     return NO;
   const HighlightInfo *hli = _engine->currentHighlight();
   return hli && !hli->buttons.empty();

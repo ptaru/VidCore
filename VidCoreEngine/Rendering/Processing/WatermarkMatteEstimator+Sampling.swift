@@ -62,7 +62,17 @@ extension WatermarkMatteEstimator {
         }
         let cbStep = isTriPlanar ? 1 : 2
         let crOffset = isTriPlanar ? 0 : 1
-        let is16Bit = yRow >= yW * 2
+        guard let planeFormat = PlaneFormat(CVPixelBufferGetPixelFormatType(pixelBuffer)) else {
+            return nil
+        }
+        let is16Bit = planeFormat.containerBits == 16
+        let sampleScale = planeFormat.sampleScale
+        let bytesPerComponent = is16Bit ? 2 : 1
+        guard roiX >= 0, roiY >= 0, roiW > 0, roiH > 0,
+              yRow >= yW * bytesPerComponent,
+              cbRow >= cW * cbStep * bytesPerComponent,
+              crRow >= cW * cbStep * bytesPerComponent
+        else { return nil }
         let sx = max(1, yW / cW)
         let sy = max(1, yH / cH)
 
@@ -75,7 +85,8 @@ extension WatermarkMatteEstimator {
 
         func sample(_ base: UnsafeMutableRawPointer, rowBytes: Int, x: Int, y: Int) -> Float {
             if is16Bit {
-                return Float(base.load(fromByteOffset: y * rowBytes + x * 2, as: UInt16.self)) / 65535.0
+                let raw = base.loadUnaligned(fromByteOffset: y * rowBytes + x * 2, as: UInt16.self)
+                return (Float(raw) / 65535.0) * sampleScale
             }
             return Float(base.load(fromByteOffset: y * rowBytes + x, as: UInt8.self)) / 255.0
         }
@@ -106,14 +117,21 @@ extension WatermarkMatteEstimator {
         from pixelBuffer: CVPixelBuffer,
         roiX: Int, roiY: Int, roiW: Int, roiH: Int
     ) -> [Float]? {
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+            return nil
+        }
         guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else {
             return nil
         }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
         let rowBytes = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        guard roiX + roiW <= CVPixelBufferGetWidth(pixelBuffer),
-              roiY + roiH <= CVPixelBufferGetHeight(pixelBuffer) else { return nil }
+        guard roiX >= 0, roiY >= 0, roiW > 0, roiH > 0,
+              roiX + roiW <= width, roiY + roiH <= height,
+              rowBytes >= width * 4
+        else { return nil }
         let ptr = base.assumingMemoryBound(to: UInt8.self)
         var rgb = [Float](repeating: 0, count: roiW * roiH * 3)
         for y in 0..<roiH {
@@ -141,24 +159,31 @@ extension WatermarkMatteEstimator {
 
         var luma = [Float](repeating: 0, count: roiW * roiH)
         if CVPixelBufferIsPlanar(pixelBuffer) {
+            guard let planeFormat = PlaneFormat(CVPixelBufferGetPixelFormatType(pixelBuffer)) else {
+                return nil
+            }
+            let is16Bit = planeFormat.containerBits == 16
+            let sampleScale = planeFormat.sampleScale
+            let bytesPerComponent = is16Bit ? 2 : 1
             guard let base = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) else { return nil }
             let planeW = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
             let planeH = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
             let rowBytes = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
-            guard roiX + roiW <= planeW, roiY + roiH <= planeH else { return nil }
+            guard roiX >= 0, roiY >= 0, roiW > 0, roiH > 0,
+                  roiX + roiW <= planeW, roiY + roiH <= planeH,
+                  rowBytes >= planeW * bytesPerComponent
+            else { return nil }
 
-            let is16Bit = rowBytes >= planeW * 2
             let minVal: Float = isFullRange ? 0.0 : (16.0 / 255.0)
             let invSpan: Float = isFullRange ? 1.0 : (255.0 / 219.0)
 
             if is16Bit {
-                let ptr = base.assumingMemoryBound(to: UInt16.self)
-                let rowStride = rowBytes / 2
                 for y in 0..<roiH {
-                    let srcRow = (roiY + y) * rowStride + roiX
+                    let rowOffset = (roiY + y) * rowBytes
                     let dstRow = y * roiW
                     for x in 0..<roiW {
-                        let norm = Float(ptr[srcRow + x]) / 65535.0
+                        let raw = base.loadUnaligned(fromByteOffset: rowOffset + (roiX + x) * 2, as: UInt16.self)
+                        let norm = (Float(raw) / 65535.0) * sampleScale
                         luma[dstRow + x] = min(max((norm - minVal) * invSpan, 0), 1)
                     }
                 }
@@ -175,11 +200,17 @@ extension WatermarkMatteEstimator {
             }
             return luma
         } else {
+            guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+                return nil
+            }
             guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
             let width = CVPixelBufferGetWidth(pixelBuffer)
             let height = CVPixelBufferGetHeight(pixelBuffer)
             let rowBytes = CVPixelBufferGetBytesPerRow(pixelBuffer)
-            guard roiX + roiW <= width, roiY + roiH <= height else { return nil }
+            guard roiX >= 0, roiY >= 0, roiW > 0, roiH > 0,
+                  roiX + roiW <= width, roiY + roiH <= height,
+                  rowBytes >= width * 4
+            else { return nil }
 
             let ptr = base.assumingMemoryBound(to: UInt8.self)
             for y in 0..<roiH {

@@ -7,7 +7,7 @@ extern "C" {
 }
 
 #import "DVDVideo.h"
-#import "DiscPlaylist.h"
+#import "DiscTitleDescriptor.h"
 #import "FFmpegDemuxer.h"
 
 #include <algorithm>
@@ -749,7 +749,7 @@ struct DVDParsedTitle {
   std::vector<DVDSubpMeta> subtitleTracks;
   NSData *subtitleExtradata = nil;
   NSArray<FFmpegChapterInfo *> *chapters = @[];
-  DiscPlaylist *playlist = nil;
+  DiscTitleDescriptor *descriptor = nil;
 };
 
 struct VOBUTiming {
@@ -933,10 +933,10 @@ bool parseTitleFromVTS(const uint8_t *ifo, size_t len, int globalTitleNum, int v
     uint16_t ctrl = read16BE(pgc + 0x0C + i * 2);
     if ((ctrl & 0x8000) == 0)
       continue;
-    int s = (ctrl >> 8) & 0x07;
-    if (s >= nrVTSAudio)
+    if (i >= nrVTSAudio)
       continue;
-    const uint8_t *attr = ifo + 0x204 + s * 8;
+    int s = (ctrl >> 8) & 0x07;
+    const uint8_t *attr = ifo + 0x204 + i * 8;
     uint8_t codingMode = (attr[0] >> 5) & 0x07;
     int streamID = 0x80 + s;
     switch (codingMode) {
@@ -961,12 +961,12 @@ bool parseTitleFromVTS(const uint8_t *ifo, size_t len, int globalTitleNum, int v
     uint32_t ctrl = read32BE(pgc + 0x1C + i * 4);
     if ((ctrl & 0x80000000u) == 0)
       continue;
+    if (i >= nrVTSSubp)
+      continue;
     int s43 = (ctrl >> 24) & 0x1F;
     int sWide = (ctrl >> 16) & 0x1F;
     int s = (aspectCode == 3 && sWide != 0) ? sWide : s43;
-    if (s >= nrVTSSubp)
-      continue;
-    const uint8_t *attr = ifo + 0x256 + s * 6;
+    const uint8_t *attr = ifo + 0x256 + i * 6;
     DVDSubpMeta meta;
     meta.streamNumber = s;
     meta.mpegStreamID = 0x20 + s;
@@ -1037,10 +1037,10 @@ bool parseTitleFromVTS(const uint8_t *ifo, size_t len, int globalTitleNum, int v
     }
   }
 
-  NSString *playlistName = [NSString stringWithFormat:@"Title %d", globalTitleNum];
+  NSString *titleName = [NSString stringWithFormat:@"Title %d", globalTitleNum];
   NSString *identifier = selectedAngle == 1
-      ? playlistName
-      : [NSString stringWithFormat:@"%@#%d", playlistName, selectedAngle];
+      ? titleName
+      : [NSString stringWithFormat:@"%@#%d", titleName, selectedAngle];
   double duration = static_cast<double>(cumulative90k) / kDVDTimeBase;
 
   out.titleNumber = globalTitleNum;
@@ -1060,8 +1060,8 @@ bool parseTitleFromVTS(const uint8_t *ifo, size_t len, int globalTitleNum, int v
   out.subtitleTracks = std::move(subpTracks);
   out.subtitleExtradata = buildVobSubPaletteExtradata(pgc + 0xA4, width, height);
   out.chapters = chapters;
-  out.playlist = [[DiscPlaylist alloc] initWithIdentifier:identifier
-                                             playlistName:playlistName
+  out.descriptor = [[DiscTitleDescriptor alloc] initWithIdentifier:identifier
+                                             titleName:titleName
                                                  duration:duration
                                                     angle:selectedAngle];
   return true;
@@ -1097,8 +1097,8 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
 // MARK: - DVDVideoSession
 
 @interface DVDVideoSession ()
-@property(nonatomic, readwrite) NSArray<DiscPlaylist *> *titles;
-@property(nonatomic, readwrite) DiscPlaylist *selectedTitle;
+@property(nonatomic, readwrite) NSArray<DiscTitleDescriptor *> *titles;
+@property(nonatomic, readwrite) DiscTitleDescriptor *selectedTitle;
 @property(nonatomic, readwrite) NSArray<FFmpegChapterInfo *> *chapters;
 @property(nonatomic, readwrite) BOOL supportsDiscMenu;
 @end
@@ -1150,7 +1150,7 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
 }
 
 + (nullable instancetype)openURL:(NSURL *)url
-                      playlistID:(nullable NSString *)playlistID
+                      titleID:(nullable NSString *)titleID
                            error:(NSError **)error {
   std::unique_ptr<DVDVolume> volume;
   NSNumber *isDir = nil;
@@ -1231,9 +1231,9 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
         if (validCells.size() != parsed.cells.size()) {
           parsed.cells = std::move(validCells);
           parsed.duration90k = validDuration90k;
-          parsed.playlist = [[DiscPlaylist alloc]
-              initWithIdentifier:parsed.playlist.identifier
-                    playlistName:parsed.playlist.playlistName
+          parsed.descriptor = [[DiscTitleDescriptor alloc]
+              initWithIdentifier:parsed.descriptor.identifier
+                    titleName:parsed.descriptor.titleName
                         duration:static_cast<double>(validDuration90k) / kDVDTimeBase
                            angle:parsed.angle];
         }
@@ -1248,13 +1248,13 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
   // Filter short titles (< 10 s) when a longer one exists, unless explicitly selected.
   double maxDuration = 0;
   for (const auto &t : allTitles)
-    maxDuration = std::max(maxDuration, t.playlist.duration);
+    maxDuration = std::max(maxDuration, t.descriptor.duration);
   if (maxDuration >= 10.0) {
     std::vector<DVDParsedTitle> filtered;
     for (auto &t : allTitles) {
-      BOOL explicitMatch = playlistID &&
-          [t.playlist.identifier caseInsensitiveCompare:playlistID] == NSOrderedSame;
-      if (t.playlist.duration >= 10.0 || explicitMatch)
+      BOOL explicitMatch = titleID &&
+          [t.descriptor.identifier caseInsensitiveCompare:titleID] == NSOrderedSame;
+      if (t.descriptor.duration >= 10.0 || explicitMatch)
         filtered.push_back(std::move(t));
     }
     if (!filtered.empty())
@@ -1263,9 +1263,9 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
 
   size_t selectedIdx = 0;
   bool foundExplicit = false;
-  if (playlistID) {
+  if (titleID) {
     for (size_t i = 0; i < allTitles.size(); ++i) {
-      if ([allTitles[i].playlist.identifier caseInsensitiveCompare:playlistID] == NSOrderedSame) {
+      if ([allTitles[i].descriptor.identifier caseInsensitiveCompare:titleID] == NSOrderedSame) {
         selectedIdx = i;
         foundExplicit = true;
         break;
@@ -1275,16 +1275,16 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
   if (!foundExplicit) {
     double bestDur = -1.0;
     for (size_t i = 0; i < allTitles.size(); ++i) {
-      if (allTitles[i].angle == 1 && allTitles[i].playlist.duration > bestDur) {
-        bestDur = allTitles[i].playlist.duration;
+      if (allTitles[i].angle == 1 && allTitles[i].descriptor.duration > bestDur) {
+        bestDur = allTitles[i].descriptor.duration;
         selectedIdx = i;
       }
     }
   }
 
-  NSMutableArray<DiscPlaylist *> *playlistArray = [NSMutableArray arrayWithCapacity:allTitles.size()];
+  NSMutableArray<DiscTitleDescriptor *> *descriptors = [NSMutableArray arrayWithCapacity:allTitles.size()];
   for (const auto &t : allTitles)
-    [playlistArray addObject:t.playlist];
+    [descriptors addObject:t.descriptor];
 
   BOOL hasMenuVOB = volume->totalMenuSectors(0) > 0;
   if (!hasMenuVOB) {
@@ -1296,9 +1296,9 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
     }
   }
 
-  // Synthetic menu cell playlistID: "menu:<vts>:<firstSector>:<lastSector>".
-  if ([playlistID hasPrefix:@"menu:"]) {
-    NSArray<NSString *> *parts = [playlistID componentsSeparatedByString:@":"];
+  // Synthetic menu cell titleID: "menu:<vts>:<firstSector>:<lastSector>".
+  if ([titleID hasPrefix:@"menu:"]) {
+    NSArray<NSString *> *parts = [titleID componentsSeparatedByString:@":"];
     if (parts.count == 4) {
       int menuVTS = parts[1].intValue;
       uint32_t firstSec = static_cast<uint32_t>(parts[2].longLongValue);
@@ -1357,8 +1357,8 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
           mc.duration90k = menuDur90k;
           menuTitle.cells.push_back(mc);
           menuTitle.duration90k = mc.duration90k;
-          menuTitle.playlist = [[DiscPlaylist alloc] initWithIdentifier:playlistID
-                                                           playlistName:playlistID
+          menuTitle.descriptor = [[DiscTitleDescriptor alloc] initWithIdentifier:titleID
+                                                           titleName:titleID
                                                                duration:static_cast<double>(menuDur90k) / kDVDTimeBase
                                                                   angle:1];
           allTitles.push_back(std::move(menuTitle));
@@ -1372,8 +1372,8 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
   session->_volume = std::move(volume);
   session->_parsedTitles = std::move(allTitles);
   session->_selectedIndex = selectedIdx;
-  session.titles = playlistArray;
-  session.selectedTitle = session->_parsedTitles[selectedIdx].playlist;
+  session.titles = descriptors;
+  session.selectedTitle = session->_parsedTitles[selectedIdx].descriptor;
   session.chapters = session->_parsedTitles[selectedIdx].chapters;
   session.supportsDiscMenu = hasMenuVOB;
   [session resetStreamToCell:0 sector:session->_parsedTitles[selectedIdx].cells[0].firstSector
@@ -1509,7 +1509,7 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
 
   const auto &title = _parsedTitles[_selectedIndex];
   const auto &cells = title.cells;
-  double clamped = std::max(0.0, std::min(seconds, title.playlist.duration));
+  double clamped = std::max(0.0, std::min(seconds, title.descriptor.duration));
   uint64_t target90k = static_cast<uint64_t>(std::llround(clamped * kDVDTimeBase));
 
   size_t targetCellIdx = 0;
@@ -1563,7 +1563,10 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
   uint32_t scanLimit = std::min<uint32_t>(resolvedCell.lastSector, scanStart + 2048);
   bool foundNav = false;
   for (uint32_t s = scanStart; s <= scanLimit; ++s) {
-    if (!_volume->readVTSSector(title.vts, s, sec))
+    bool ok = title.isMenu
+        ? _volume->readMenuSector(title.vts, s, sec)
+        : _volume->readVTSSector(title.vts, s, sec);
+    if (!ok)
       break;
     uint32_t sp, ep, ea, iea, isa;
     uint64_t ce;

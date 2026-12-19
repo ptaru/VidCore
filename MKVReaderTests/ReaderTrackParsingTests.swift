@@ -867,6 +867,53 @@ extension ReaderTests {
         XCTAssertNil(EBMLBlockParsingHelpers.mp3Duration(header: 0xfffb9400, packetSize: 384, sampleRate: 44_100))
     }
 
+    private func videoHeader(codec: String, mapping: Data = Data()) async throws -> MKVTrackModel {
+        func bytes(_ value: UInt64, _ count: Int) -> Data {
+            Data((0..<count).reversed().map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
+        }
+        func element(_ id: [UInt8], _ data: Data) -> Data {
+            Data(id) + bytes(UInt64(data.count) | (UInt64(1) << 56), 8) + data
+        }
+        let ebml = element([0x1a, 0x45, 0xdf, 0xa3], element([0x42, 0x82], Data("matroska".utf8)))
+        let video = element([0xe0], element([0xb0], bytes(1920, 2)) + element([0xba], bytes(1080, 2)))
+        let entry = element([0xd7], Data([1])) + element([0x83], Data([1]))
+            + element([0x86], Data(codec.utf8)) + video + mapping
+        let tracks = element([0x16, 0x54, 0xae, 0x6b], element([0xae], entry))
+        let cluster = element([0x1f, 0x43, 0xb6, 0x75],
+            element([0xe7], Data([0])) + element([0xa3], Data([0x81, 0, 0, 0x80, 0, 0, 0, 1, 0x26])))
+        let file = ebml + element([0x18, 0x53, 0x80, 0x67], tracks + cluster)
+        let source = SparseByteSource(length: Int64(file.count), segments: [(0, file)])
+        let snapshot = try await MKVUnifiedIndexer().load(byteSource: source, context: .init(intent: .header))
+        return try XCTUnwrap(snapshot.tracks.first)
+    }
+
+    func testPrivateVideoDecoderSubtypesKeepStandardConfiguration() async throws {
+        let cases: [(String, String, String, String?)] = [
+            ("V_AV1", "av01", "VCA1", "av1C"),
+            ("V_VP8", "vp08", "vp08", nil),
+            ("V_VP9", "vp09", "VC09", "vpcC")
+        ]
+        for (codec, standard, subtype, atom) in cases {
+            let track = try await videoHeader(codec: codec)
+            XCTAssertTrue(MKVFormatReaderHostHelpers.isSupportedVideoCodecForHost(track))
+            XCTAssertEqual(track.fourcc, standard)
+            XCTAssertEqual(track.maxReorderFrames, 0)
+            let config = codec == "V_AV1" ? Data([0x81, 0, 0x0c, 0]) : nil
+            let description = try MKVCodecFormatBuilder.makeVideoFormatDescription(
+                from: .init(model: track, extradata: config, width: 1920, height: 1080))
+            XCTAssertEqual(CMFormatDescriptionGetMediaSubType(description), subtype.fourCharCode)
+            let atoms = CMFormatDescriptionGetExtension(description,
+                extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms) as? [String: Data]
+            guard let atom else {
+                XCTAssertNil(atoms?["vpcC"])
+                continue
+            }
+            let record = try XCTUnwrap(atoms?[atom])
+            XCTAssertFalse(record.isEmpty)
+            if let config { XCTAssertEqual(record, config) }
+        }
+    }
+
     func testDolbyVisionMappingSelectsSampleEntryAndConfigurationBox() async throws {
         func bytes(_ value: UInt64, _ count: Int) -> Data {
             Data((0..<count).reversed().map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
@@ -875,19 +922,9 @@ extension ReaderTests {
             Data(id) + bytes(UInt64(data.count) | (UInt64(1) << 56), 8) + data
         }
         func header(type: String, configuration: DolbyVisionConfiguration) async throws -> MKVTrackModel {
-            let ebml = element([0x1a, 0x45, 0xdf, 0xa3], element([0x42, 0x82], Data("matroska".utf8)))
-            let video = element([0xe0], element([0xb0], bytes(1920, 2)) + element([0xba], bytes(1080, 2)))
             let mapping = element([0x41, 0xe4],
                 element([0x41, 0xe7], Data(type.utf8)) + element([0x41, 0xed], configuration.record))
-            let entry = element([0xd7], Data([1])) + element([0x83], Data([1]))
-                + element([0x86], Data("V_MPEGH/ISO/HEVC".utf8)) + video + mapping
-            let tracks = element([0x16, 0x54, 0xae, 0x6b], element([0xae], entry))
-            let cluster = element([0x1f, 0x43, 0xb6, 0x75],
-                element([0xe7], Data([0])) + element([0xa3], Data([0x81, 0, 0, 0x80, 0, 0, 0, 1, 0x26])))
-            let file = ebml + element([0x18, 0x53, 0x80, 0x67], tracks + cluster)
-            let source = SparseByteSource(length: Int64(file.count), segments: [(0, file)])
-            let snapshot = try await MKVUnifiedIndexer().load(byteSource: source, context: .init(intent: .header))
-            return try XCTUnwrap(snapshot.tracks.first)
+            return try await videoHeader(codec: "V_MPEGH/ISO/HEVC", mapping: mapping)
         }
         func atoms(_ track: MKVTrackModel) throws -> [String: Data] {
             let description = try MKVCodecFormatBuilder.makeVideoFormatDescription(
@@ -917,6 +954,7 @@ extension ReaderTests {
     }
 
     func testReorderDepthParserCodecDefaults() throws {
+        XCTAssertEqual(MKVReorderDepthParser.parse(codecID: "V_AV1", extradata: nil).maxReorderFrames, 0)
         XCTAssertEqual(MKVReorderDepthParser.parse(codecID: "V_VP9", extradata: nil).maxReorderFrames, 0)
         XCTAssertEqual(MKVReorderDepthParser.parse(codecID: "V_MPEG2", extradata: nil).maxReorderFrames, 2)
         XCTAssertNil(MKVReorderDepthParser.parse(codecID: "V_UNKNOWN", extradata: nil).maxReorderFrames)

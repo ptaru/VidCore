@@ -181,6 +181,10 @@ actor DemuxerActor {
         demuxer.close()
     }
 
+    nonisolated var httpStatistics: [String: Double]? {
+        (reference.demuxer as? FFmpegDemuxer)?.httpStatistics?.mapValues { $0.doubleValue }
+    }
+
     nonisolated func requestAbortIO() {
         reference.demuxer.requestAbortIO()
     }
@@ -239,6 +243,10 @@ actor DecoderActor {
 
     func decodeVideoPackets(_ packets: [FFmpegDemuxerPacket]) -> [FFmpegVideoFrame]? {
         autoreleasepool { decoder.decodeVideoPackets(packets) }
+    }
+
+    func drainVideoReorderWindow() -> [FFmpegVideoFrame]? {
+        autoreleasepool { decoder.drainVideoReorderWindow() }
     }
 
     func decodeAudioPacket(withAllFrames packet: FFmpegDemuxerPacket) -> [FFmpegAudioFrame]? {

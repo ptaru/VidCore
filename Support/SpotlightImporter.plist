@@ -28,6 +28,8 @@
 				<string>com.microsoft.windows-media-wmv</string>
 				<string>com.adobe.flash.video</string>
 				<string>org.smpte.mxf</string>
+				<!-- Written by Settings to check the importer is active; see SystemIntegration. -->
+				<string>uk.tarun.vidcore.spotlight-probe</string>
 			</array>
 		</dict>
 	</array>

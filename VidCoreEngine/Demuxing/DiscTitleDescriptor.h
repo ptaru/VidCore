@@ -11,20 +11,20 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) int64_t sourceEndUS;
 @end
 
-@interface DiscPlaylist : NSObject
+@interface DiscTitleDescriptor : NSObject
 @property(nonatomic, readonly) NSString *identifier;
 @property(nonatomic, readonly) double duration;
-@property(nonatomic, readonly) NSString *playlistName;
+@property(nonatomic, readonly) NSString *titleName;
 @property(nonatomic, readonly) NSInteger angle;
 @property(nonatomic, readonly) NSString *concatScript;
 @property(nonatomic, readonly) NSDictionary<NSNumber *, NSString *> *languagesByPID;
 @property(nonatomic, readonly) BOOL supportsHDMVMenu;
 - (instancetype)initWithIdentifier:(NSString *)identifier
-                      playlistName:(NSString *)playlistName
+                      titleName:(NSString *)titleName
                           duration:(double)duration
                              angle:(NSInteger)angle;
 - (nullable DiscSeekPoint *)seekPointAtTime:(double)seconds videoPID:(int)pid;
-+ (NSArray<DiscPlaylist *> *)titlesInFolder:(NSURL *)folder includingPlaylist:(nullable NSString *)identifier;
++ (NSArray<DiscTitleDescriptor *> *)titlesInFolder:(NSURL *)folder includingTitle:(nullable NSString *)identifier;
 @end
 
 NS_ASSUME_NONNULL_END

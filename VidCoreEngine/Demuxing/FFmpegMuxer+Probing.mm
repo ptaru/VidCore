@@ -225,6 +225,10 @@ static int nalLengthSize(const AVCodecParameters *par) {
     bool atKeyframe = false;
     double earliest = keyTime;
     for (int count = 0; count < 64 && av_read_frame(ctx, packet) >= 0; ++count) {
+      if (packet->stream_index != streamIndex) {
+        av_packet_unref(packet);
+        continue;
+      }
       const bool isKey = packet->flags & AV_PKT_FLAG_KEY;
       const int64_t pts = packet->pts;
       av_packet_unref(packet);

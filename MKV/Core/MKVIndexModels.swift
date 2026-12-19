@@ -8,6 +8,7 @@ public struct MKVContainerMetadata: Sendable {
 }
 
 public struct MKVTrackMetadata: Sendable {
+    public static let empty = MKVTrackMetadata()
     public var profile: String?
     public var pixFmt: String?
     public var language: String?

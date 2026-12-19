@@ -67,9 +67,11 @@ public actor AirPlaySession {
 
     /// Stops serving and drops the source (it cannot serve again); `start` without `stop` keeps it.
     public func stop() async {
+        let server = self.server
+        self.server = nil
+        let source = self.source
+        self.source = nil
         await server?.stop()
-        server = nil
         await source?.stop()
-        source = nil
     }
 }

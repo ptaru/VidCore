@@ -466,9 +466,22 @@ bool vtsPttForTitle(const std::vector<uint8_t> &vts, int vtsTtn, int pttn, int &
   size_t offPos = table + 8 + size_t(vtsTtn - 1) * 4;
   if (!rangeIn(vts.data(), vts.size(), offPos, 4))
     return false;
-  size_t ptt = table + read32BE(vts.data() + offPos);
+  size_t startOff = read32BE(vts.data() + offPos);
+  size_t endOff = 0;
+  if (vtsTtn < nrTitles) {
+    size_t nextOffPos = table + 8 + size_t(vtsTtn) * 4;
+    if (!rangeIn(vts.data(), vts.size(), nextOffPos, 4))
+      return false;
+    endOff = read32BE(vts.data() + nextOffPos);
+  } else {
+    endOff = size_t(read32BE(vts.data() + table + 4)) + 1;
+  }
+  if (startOff > endOff || !rangeIn(vts.data(), vts.size(), table, endOff))
+    return false;
+  size_t ptt = table + startOff;
+  size_t titleEnd = table + endOff;
   size_t entry = ptt + size_t(pttn - 1) * 4;
-  if (!rangeIn(vts.data(), vts.size(), entry, 4))
+  if (entry < ptt || entry > titleEnd || titleEnd - entry < 4)
     return false;
   pgcn = read16BE(vts.data() + entry);
   pgn = read16BE(vts.data() + entry + 2);

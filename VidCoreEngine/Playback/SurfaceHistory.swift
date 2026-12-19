@@ -12,7 +12,7 @@ final class SurfaceHistory {
     init?(decoder: MediaDecoder, time: Double, presentation: VideoTrackInfo.Presentation,
           cached: [VideoFrame]) {
         guard time.isFinite, time > 0.05, decoder.url.isFileURL,
-            decoder.selectedPlaylistID == nil, decoder.videoDecoderActor != nil else { return nil }
+            decoder.selectedTitleID == nil, decoder.videoDecoderActor != nil else { return nil }
         owner = decoder
         if !cached.isEmpty {
             frames = cached

@@ -35,8 +35,8 @@ typedef NS_ENUM(NSInteger, HDMVUserOperation) {
 /// Surface exposed by both disc navigators. BOOL methods return NO when the action is
 /// unavailable or prohibited at this point, changing nothing.
 @protocol DiscNavigating <NSObject>
-@property(nonatomic, readonly, nullable) NSString *playlistID;
-@property(nonatomic, readonly) NSInteger playlistRevision;
+@property(nonatomic, readonly, nullable) NSString *titleID;
+@property(nonatomic, readonly) NSInteger titleRevision;
 @property(nonatomic, readonly) NSInteger seekRevision;
 @property(nonatomic, readonly) double seekTime;
 @property(nonatomic, readonly) int audioPID;
@@ -69,8 +69,8 @@ typedef NS_ENUM(NSInteger, HDMVUserOperation) {
 
 @interface HDMVNavigation : NSObject <DiscNavigating>
 - (nullable instancetype)initWithFolder:(NSURL *)folder error:(NSError **)error;
-@property(nonatomic, readonly, nullable) NSString *playlistID;
-@property(nonatomic, readonly) NSInteger playlistRevision;
+@property(nonatomic, readonly, nullable) NSString *titleID;
+@property(nonatomic, readonly) NSInteger titleRevision;
 @property(nonatomic, readonly) NSInteger seekRevision;
 @property(nonatomic, readonly) double seekTime;
 @property(nonatomic, readonly) int audioPID;

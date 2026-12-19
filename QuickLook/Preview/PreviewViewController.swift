@@ -153,7 +153,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         do {
             try Task.checkCancellation()
             guard session === next else { throw CancellationError() }
-            try await next.player.load(url: url, playlistID: nil, discoverSidecarSubtitles: false)
+            try await next.player.load(url: url, titleID: nil, discoverSidecarSubtitles: false)
             try Task.checkCancellation()
             guard session === next else { throw CancellationError() }
             guard let info = next.player.videoInfo, info.width > 0, info.height > 0 else {

@@ -739,7 +739,7 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   DVDNavigation *nav = [[DVDNavigation alloc] initWithURL:disc.rootURL error:&error];
   XCTAssertNotNil(nav, @"%@", error);
   XCTAssertNil(nav.failure);
-  XCTAssertEqualObjects(nav.playlistID, @"menu:1:0:3");
+  XCTAssertEqualObjects(nav.titleID, @"menu:1:0:3");
   XCTAssertTrue(nav.overlay != nullptr);
 
   NSInteger revision = nav.overlayRevision;
@@ -751,7 +751,7 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
 
   [nav clickAtX:55.0 / 720.0 y:25.0 / 480.0];
   XCTAssertNil(nav.failure);
-  XCTAssertEqualObjects(nav.playlistID, @"Title 1");
+  XCTAssertEqualObjects(nav.titleID, @"Title 1");
 
   [NSFileManager.defaultManager removeItemAtURL:disc.rootURL error:nil];
 }
@@ -763,18 +763,18 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   NSError *error = nil;
   DVDNavigation *nav = [[DVDNavigation alloc] initWithURL:disc.rootURL error:&error];
   XCTAssertNotNil(nav, @"%@", error);
-  XCTAssertEqualObjects(nav.playlistID, @"menu:1:0:3");
+  XCTAssertEqualObjects(nav.titleID, @"menu:1:0:3");
   XCTAssertTrue(nav.overlay != nullptr);
 
   [nav clickAtX:55.0 / 720.0 y:25.0 / 480.0];
   XCTAssertNil(nav.failure);
-  XCTAssertEqualObjects(nav.playlistID, @"menu:1:0:3");
+  XCTAssertEqualObjects(nav.titleID, @"menu:1:0:3");
   XCTAssertTrue(nav.overlay != nullptr);
 
   [nav sendAction:HDMVMenuActionDown];
   [nav sendAction:HDMVMenuActionActivate];
   XCTAssertNil(nav.failure);
-  XCTAssertEqualObjects(nav.playlistID, @"Title 1");
+  XCTAssertEqualObjects(nav.titleID, @"Title 1");
 
   [NSFileManager.defaultManager removeItemAtURL:disc.rootURL error:nil];
 }
@@ -786,12 +786,12 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   NSError *error = nil;
   DVDNavigation *nav = [[DVDNavigation alloc] initWithURL:disc.rootURL error:&error];
   XCTAssertNotNil(nav, @"%@", error);
-  XCTAssertEqualObjects(nav.playlistID, @"menu:1:0:3");
+  XCTAssertEqualObjects(nav.titleID, @"menu:1:0:3");
 
   [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.65]];
   [nav advanceToTime:0];
   XCTAssertNil(nav.failure);
-  XCTAssertEqualObjects(nav.playlistID, @"Title 1");
+  XCTAssertEqualObjects(nav.titleID, @"Title 1");
 
   [NSFileManager.defaultManager removeItemAtURL:disc.rootURL error:nil];
 }
@@ -807,7 +807,7 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   XCTAssertEqual(nav.overlayRevision, revision);
   [nav clickAtX:55.0 / 720.0 y:25.0 / 480.0];
   XCTAssertNil(nav.failure);
-  XCTAssertEqualObjects(nav.playlistID, @"menu:1:0:3");
+  XCTAssertEqualObjects(nav.titleID, @"menu:1:0:3");
 
   [NSFileManager.defaultManager removeItemAtURL:disc.rootURL error:nil];
 }
@@ -818,17 +818,17 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   DVDNavigation *nav = [[DVDNavigation alloc] initWithURL:disc.rootURL error:&error];
   XCTAssertNotNil(nav, @"%@", error);
   [nav clickAtX:55.0 / 720.0 y:25.0 / 480.0];
-  XCTAssertEqualObjects(nav.playlistID, @"Title 1");
+  XCTAssertEqualObjects(nav.titleID, @"Title 1");
 
   // Play to 42 s, call the menu, then RSM from its second button.
   [nav advanceToTime:42.0];
   [nav sendAction:HDMVMenuActionTopMenu];
-  XCTAssertEqualObjects(nav.playlistID, @"menu:1:0:3");
+  XCTAssertEqualObjects(nav.titleID, @"menu:1:0:3");
   NSInteger seekRevision = nav.seekRevision;
   [nav sendAction:HDMVMenuActionDown];
   [nav sendAction:HDMVMenuActionActivate];
   XCTAssertNil(nav.failure);
-  XCTAssertEqualObjects(nav.playlistID, @"Title 1");
+  XCTAssertEqualObjects(nav.titleID, @"Title 1");
   XCTAssertGreaterThan(nav.seekRevision, seekRevision);
   XCTAssertEqualWithAccuracy(nav.seekTime, 42.0, 0.001);
 
@@ -844,14 +844,14 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   NSError *error = nil;
   DVDNavigation *nav = [[DVDNavigation alloc] initWithURL:disc.rootURL error:&error];
   XCTAssertNotNil(nav, @"%@", error);
-  XCTAssertEqualObjects(nav.playlistID, @"menu:1:0:3");
+  XCTAssertEqualObjects(nav.titleID, @"menu:1:0:3");
   [nav clickAtX:55.0 / 720.0 y:25.0 / 480.0];
   XCTAssertNil(nav.failure);
-  XCTAssertEqualObjects(nav.playlistID, @"menu:1:0:3");
+  XCTAssertEqualObjects(nav.titleID, @"menu:1:0:3");
   [nav sendAction:HDMVMenuActionDown];
   [nav sendAction:HDMVMenuActionActivate];
   XCTAssertNil(nav.failure);
-  XCTAssertEqualObjects(nav.playlistID, @"Title 1");
+  XCTAssertEqualObjects(nav.titleID, @"Title 1");
 
   [NSFileManager.defaultManager removeItemAtURL:disc.rootURL error:nil];
 }
@@ -912,7 +912,7 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   NSInteger seekRevision = nav.seekRevision;
   XCTAssertTrue([nav sendAction:HDMVMenuActionResume]);
   XCTAssertNil(nav.failure);
-  XCTAssertEqualObjects(nav.playlistID, @"Title 1");
+  XCTAssertEqualObjects(nav.titleID, @"Title 1");
   XCTAssertGreaterThan(nav.seekRevision, seekRevision);
   XCTAssertEqualWithAccuracy(nav.seekTime, 12.0, 0.001);
   // The resume point is used up.
@@ -929,7 +929,7 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   XCTAssertFalse([nav selectButtonNumber:3]); // Only two buttons.
   XCTAssertTrue([nav selectButtonNumber:1]);
   XCTAssertNil(nav.failure);
-  XCTAssertEqualObjects(nav.playlistID, @"Title 1");
+  XCTAssertEqualObjects(nav.titleID, @"Title 1");
 
   [NSFileManager.defaultManager removeItemAtURL:disc.rootURL error:nil];
 }
@@ -942,7 +942,7 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   // No chapter search from a menu.
   XCTAssertFalse([nav playChapter:1 operation:HDMVUserOperationChapterSearch]);
   [nav clickAtX:55.0 / 720.0 y:25.0 / 480.0];
-  XCTAssertEqualObjects(nav.playlistID, @"Title 1");
+  XCTAssertEqualObjects(nav.titleID, @"Title 1");
 
   // Chapter 1 of the playing title seeks back to its start, even at 0.
   [nav advanceToTime:20.0];
@@ -972,11 +972,11 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   DVDNavigation *nav = [[DVDNavigation alloc] initWithURL:disc.rootURL error:&error];
   XCTAssertNotNil(nav, @"%@", error);
   [nav clickAtX:55.0 / 720.0 y:25.0 / 480.0];
-  XCTAssertEqualObjects(nav.playlistID, @"Title 1");
+  XCTAssertEqualObjects(nav.titleID, @"Title 1");
   XCTAssertFalse([nav canPerformAction:HDMVMenuActionTopMenu]);
   XCTAssertFalse([nav sendAction:HDMVMenuActionTopMenu]);
   XCTAssertFalse([nav sendAction:HDMVMenuActionRootMenu]);
-  XCTAssertEqualObjects(nav.playlistID, @"Title 1");
+  XCTAssertEqualObjects(nav.titleID, @"Title 1");
   XCTAssertFalse([nav isOperationAllowed:HDMVUserOperationTimeSearch]);
   XCTAssertFalse([nav playChapter:1 operation:HDMVUserOperationChapterSearch]);
 
@@ -992,7 +992,7 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
 
   [nav clickAtX:55.0 / 720.0 y:25.0 / 480.0];
   XCTAssertNotNil(nav.failure);
-  XCTAssertEqualObjects(nav.playlistID, @"menu:1:0:3");
+  XCTAssertEqualObjects(nav.titleID, @"menu:1:0:3");
 
   [NSFileManager.defaultManager removeItemAtURL:disc.rootURL error:nil];
 }

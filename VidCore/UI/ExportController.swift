@@ -57,6 +57,7 @@ final class ExportController {
         // Export the video track being previewed, not the file's default.
         let videoStream = viewModel.player.decoder?.selectedVideoStreamIndex
         settings.videoStreamIndex = videoStream
+        settings.prepareTextSubtitles(from: viewModel.player, file: viewModel.url)
         self.settings = settings
         audioTracks = viewModel.player.audioTracks.filter { $0.sourceURL == nil }
         subtitleTracks = viewModel.player.subtitleTracks.filter { $0.sourceURL == nil }
@@ -87,12 +88,14 @@ final class ExportController {
         settings.conformCodecToContainer()
         settings.audio = .all
         settings.subtitles = .all
+        // A Save keeps the file as it is; adding tracks is for Export.
+        settings.textSubtitles = []
     }
 
     /// Saves after asking where; false (show export options) when re-encoding or source can't be copied.
     func save(window: NSWindow?) async -> Bool {
         await load()
-        guard savesByCopying, problems.isEmpty, source != nil else { return false }
+        guard !Task.isCancelled, savesByCopying, problems.isEmpty, source != nil else { return false }
         export(window: window)
         return true
     }

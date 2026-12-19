@@ -9,7 +9,7 @@ public struct VideoInfo: Sendable {
     public let duration: Double
     public let containerName: String
     public let codecName: String
-    /// Whether video decoding uses VideoToolbox.
+    /// Whether decoding is hardware accelerated. VideoToolbox's software MPEG-2 decoder is false.
     public let isHardwareAccelerated: Bool
     /// HDR content (PQ or HLG transfer function).
     public let isHDR: Bool

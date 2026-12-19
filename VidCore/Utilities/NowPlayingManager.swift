@@ -13,11 +13,13 @@ final class NowPlayingManager {
     }
 
     func activate(_ viewModel: PlayerViewModel) {
+        guard !viewModel.didCleanup else { return }
         activeViewModel = viewModel
         update(from: viewModel)
     }
 
     func update(from viewModel: PlayerViewModel) {
+        guard !viewModel.didCleanup else { return }
         if activeViewModel == nil {
             activeViewModel = viewModel
         }
@@ -25,8 +27,13 @@ final class NowPlayingManager {
 
         let center = MPNowPlayingInfoCenter.default()
         let rate = viewModel.player.playbackDirection == .backward ? -viewModel.playbackRate : viewModel.playbackRate
+        var title = viewModel.url.deletingPathExtension().lastPathComponent
+        #if os(macOS)
+        let playlist = viewModel.playlist.flatMap { $0.count > 1 ? $0 : nil }
+        if let item = playlist?.current, item.url == viewModel.url.standardizedFileURL { title = item.title }
+        #endif
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: viewModel.url.deletingPathExtension().lastPathComponent,
+            MPMediaItemPropertyTitle: title,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyPlaybackRate: viewModel.isPlaying ? rate : 0.0,
@@ -44,6 +51,12 @@ final class NowPlayingManager {
         if !inDiscMenu, viewModel.duration.isFinite, viewModel.duration > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = viewModel.duration
         }
+        #if os(macOS)
+        if let playlist, let index = playlist.currentIndex {
+            info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = index
+            info[MPNowPlayingInfoPropertyPlaybackQueueCount] = playlist.count
+        }
+        #endif
         center.nowPlayingInfo = info
 
         #if os(macOS)
@@ -60,8 +73,13 @@ final class NowPlayingManager {
 
         let commands = MPRemoteCommandCenter.shared()
         let hasChapters = !viewModel.chapters.isEmpty && !inDiscMenu
+        #if os(macOS)
+        commands.nextTrackCommand.isEnabled = hasChapters || (!inDiscMenu && playlist?.hasNext == true)
+        commands.previousTrackCommand.isEnabled = hasChapters || (!inDiscMenu && playlist != nil)
+        #else
         commands.nextTrackCommand.isEnabled = hasChapters
         commands.previousTrackCommand.isEnabled = hasChapters
+        #endif
         commands.skipForwardCommand.isEnabled = !inDiscMenu
         commands.skipBackwardCommand.isEnabled = !inDiscMenu
         commands.changePlaybackPositionCommand.isEnabled = !inDiscMenu
@@ -142,7 +160,15 @@ final class NowPlayingManager {
         commands.nextTrackCommand.isEnabled = false
         commands.nextTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let vm = self?.activeViewModel, let chapter = vm.nextChapter else { return }
+                guard let vm = self?.activeViewModel else { return }
+                #if os(macOS)
+                // A playlist's items take the track buttons; chapters are for single files.
+                if let playlist = vm.playlist, playlist.count > 1 {
+                    vm.nextItem()
+                    return
+                }
+                #endif
+                guard let chapter = vm.nextChapter else { return }
                 await vm.seek(to: chapter)
             }
             return .success
@@ -151,7 +177,14 @@ final class NowPlayingManager {
         commands.previousTrackCommand.isEnabled = false
         commands.previousTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let vm = self?.activeViewModel, let chapter = vm.previousChapter else { return }
+                guard let vm = self?.activeViewModel else { return }
+                #if os(macOS)
+                if let playlist = vm.playlist, playlist.count > 1 {
+                    vm.previousItem()
+                    return
+                }
+                #endif
+                guard let chapter = vm.previousChapter else { return }
                 await vm.seek(to: chapter)
             }
             return .success

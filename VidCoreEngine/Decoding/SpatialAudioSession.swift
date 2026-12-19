@@ -57,6 +57,21 @@ final class SpatialAudioSession {
     private let floor: Double?
     var format: CompressedAudioFormat { encoder.format }
 
+    /// DTS-HD MA can be ordinary channel audio. Reject it before starting the APAC
+    /// converter. Probe each run independently so a damaged packet cannot disable a
+    /// later seek. The playback decoder still receives the complete original sequence.
+    static func probeDTS(_ data: Data, layout: TrueHDLayout) throws {
+        guard !data.isEmpty, data.count <= 65536 else { throw APACEncoder.Failure.invalidStream }
+        guard let handle = SpatialCodec.dtsX.create(layout.rawValue) else { throw APACEncoder.Failure.unavailable }
+        defer { vc_thd_destroy(handle) }
+        let frames = data.withUnsafeBytes { bytes in
+            withUnsafeTemporaryAllocation(of: Float.self, capacity: 512 * layout.rawValue) { scratch in
+                vc_thd_render(handle, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, scratch.baseAddress, 512)
+            }
+        }
+        guard frames >= 0 else { throw APACEncoder.Failure.decoder(512) }
+    }
+
     @available(macOS 26, *)
     init(floor: Double?, layout: TrueHDLayout = .preferred, codec: SpatialCodec = .trueHD) throws {
         self.codec = codec

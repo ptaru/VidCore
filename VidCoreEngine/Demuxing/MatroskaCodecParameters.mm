@@ -290,6 +290,14 @@ enum AVCodecID pcmCodec(const char *codec, int bitDepth) {
       data += used;
       remaining -= used;
     }
+    // A parser holds a picture until the next start code; flush so this packet's header
+    // (MPEG-2 picture coding extension) sets the field order.
+    if (parser->field_order == AV_FIELD_UNKNOWN) {
+      uint8_t *output = NULL;
+      int outputSize = 0;
+      av_parser_parse2(parser, context, &output, &outputSize, NULL, 0, AV_NOPTS_VALUE,
+                       AV_NOPTS_VALUE, 0);
+    }
     switch (parser->field_order) {
     case AV_FIELD_PROGRESSIVE: result = @NO; break;
     case AV_FIELD_TT: case AV_FIELD_BB: case AV_FIELD_TB: case AV_FIELD_BT: result = @YES; break;

@@ -102,6 +102,20 @@ public struct ExportGIFOptions: Equatable, Codable, Sendable {
     public init() {}
 }
 
+/// A text subtitle track made for an export: from speech, or by recognising a bitmap track's text.
+public struct ExportTextSubtitle: Equatable, Hashable, Sendable {
+    public enum Source: Equatable, Hashable, Sendable {
+        /// Transcribed from this audio stream's speech (macOS 26 / iOS 26 and later).
+        case speech(audioStreamIndex: Int)
+        /// Recognised from this bitmap (PGS, VobSub, DVB) subtitle stream.
+        case recognised(subtitleStreamIndex: Int)
+    }
+
+    public var source: Source
+
+    public init(_ source: Source) { self.source = source }
+}
+
 public struct ExportSettings: Equatable, Sendable {
     public var container = ExportContainer.mp4
     public var videoCodec = ExportVideoCodec.hevc
@@ -113,6 +127,11 @@ public struct ExportSettings: Equatable, Sendable {
     public var range: ClosedRange<Double>?
     public var audio = ExportTrackSelection.all
     public var subtitles = ExportTrackSelection.none
+    /// Text subtitle tracks made for the export and stored as text (tx3g, or SubRip in Matroska).
+    /// Earlier work is reused from the playback caches; only the exported range is transcribed.
+    public var textSubtitles: [ExportTextSubtitle] = []
+    /// How speech is transcribed for `.speech` tracks; schedule and range are the export's own.
+    public var speech = SpeechSubtitleOptions(schedule: .wholeFile, jobs: SpeechSubtitleOptions.automaticJobs)
     public var picture = VideoPictureAdjustments()
     public var geometry = VideoGeometryOverrides()
     public var gif = ExportGIFOptions()
@@ -127,10 +146,13 @@ public struct ExportSource: Equatable, Sendable {
     public struct Track: Equatable, Sendable {
         public let streamIndex: Int
         public let codecName: String
+        /// Picture-based subtitles (PGS, VobSub, DVB), whose text can only be recognised.
+        public let isBitmapSubtitle: Bool
 
-        public init(streamIndex: Int, codecName: String) {
+        public init(streamIndex: Int, codecName: String, isBitmapSubtitle: Bool = false) {
             self.streamIndex = streamIndex
             self.codecName = codecName
+            self.isBitmapSubtitle = isBitmapSubtitle
         }
     }
 
@@ -241,6 +263,10 @@ enum ExportProblem: Equatable, Sendable {
     case hdrNeedsHDRSource
     case h264IsSDROnly
     case trackNotInContainer(codecName: String, ExportContainer)
+    case gifHasNoSubtitles
+    case speechNeedsNewerSystem
+    case noSuchAudioForSpeech(Int)
+    case noBitmapSubtitleToRecognise(Int)
 
     var message: String {
         switch self {
@@ -258,6 +284,11 @@ enum ExportProblem: Equatable, Sendable {
             "Dolby Vision exports can't apply an HDR LUT: the source's metadata wouldn't describe the result. Choose HDR10."
         case .hdrNeedsHDRSource: "HDR exports need an HDR source."
         case .h264IsSDROnly: "H.264 exports are SDR. Choose HEVC or ProRes to keep HDR."
+        case .gifHasNoSubtitles: "GIF files can't hold subtitles. Leave generated and recognised subtitles out."
+        case .speechNeedsNewerSystem: "Generating subtitles from speech needs macOS 26 or iOS 26 or later."
+        case .noSuchAudioForSpeech(let index): "There's no audio track \(index) to generate subtitles from."
+        case .noBitmapSubtitleToRecognise(let index):
+            "Track \(index) isn't a bitmap subtitle track, so there's no text to recognise."
         case .trackNotInContainer(let codec, let container):
             container == .mkv
                 ? "Matroska files can't hold \(codec.uppercased()) tracks. Leave the track out."
@@ -292,7 +323,13 @@ extension ExportSettings {
     }
 
     static func nativeDolbyVisionHonours(_ picture: VideoPictureAdjustments) -> Bool {
-        picture.processing.neuralModel == nil && picture.processing.hdrLUT == nil && picture.watermarkMatte == nil
+        picture.deinterlace.mode != .forced
+            && picture.processing.chromaUpscaler == .bilinear
+            && picture.processing.denoise == .off
+            && picture.processing.userShaders.isEmpty
+            && picture.processing.neuralModel == nil
+            && picture.processing.hdrLUT == nil
+            && picture.watermarkMatte == nil
     }
 
     /// Whether settings change pictures beyond rotation/flips (written as the display matrix), so stream copy is impossible.
@@ -300,6 +337,13 @@ extension ExportSettings {
         size != .source || dynamicRange != .automatic || geometry != geometry.orientation
             || picture.shaderValues != VideoPictureAdjustments.neutralShaderValues
             || picture.processing != VideoProcessingSettings()
+            || picture.watermarkMatte != nil
+            || picture.deinterlace.mode == .forced
+    }
+
+    static var canTranscribeSpeech: Bool {
+        if #available(macOS 26, iOS 26, *) { return true }
+        return false
     }
 
     static func selected(_ selection: ExportTrackSelection, from tracks: [ExportSource.Track]) -> [ExportSource.Track] {
@@ -319,7 +363,21 @@ extension ExportSettings {
 
         if container == .gif {
             if videoCodec == .copy { problems.append(.gifNeedsEncoding) }
+            if !textSubtitles.isEmpty { problems.append(.gifHasNoSubtitles) }
             return problems
+        }
+        for text in textSubtitles {
+            switch text.source {
+            case .speech(let index):
+                if !Self.canTranscribeSpeech { problems.append(.speechNeedsNewerSystem) }
+                if !source.audio.contains(where: { $0.streamIndex == index }) {
+                    problems.append(.noSuchAudioForSpeech(index))
+                }
+            case .recognised(let index):
+                if !source.subtitles.contains(where: { $0.streamIndex == index && $0.isBitmapSubtitle }) {
+                    problems.append(.noBitmapSubtitleToRecognise(index))
+                }
+            }
         }
 
         switch (videoCodec, container) {

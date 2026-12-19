@@ -19,6 +19,8 @@ public struct VidPlayer<Overlay: View>: View {
     private let onSingleClick: (() -> Void)?
     private let onDoubleClick: (() -> Void)?
     private let airPlay: AirPlayController?
+    private let isLiveTextSuppressed: Bool
+    private let onLiveTextFocusRestore: (() -> Void)?
 
     @State private var internalDebugInfo: Bool = false
     @State private var internalDebugOverlaySections: Set<DebugSection> = DebugSection.launchOverlaySections()
@@ -38,6 +40,8 @@ public struct VidPlayer<Overlay: View>: View {
         showsDebugInfo: Binding<Bool>? = nil,
         debugOverlaySections: Binding<Set<DebugSection>>? = nil,
         airPlay: AirPlayController? = nil,
+        isLiveTextSuppressed: Bool = false,
+        onLiveTextFocusRestore: (() -> Void)? = nil,
         onSingleClick: (() -> Void)? = nil,
         onDoubleClick: (() -> Void)? = nil,
         @ViewBuilder overlay: () -> Overlay
@@ -46,6 +50,8 @@ public struct VidPlayer<Overlay: View>: View {
         self.externalDebugInfo = showsDebugInfo
         self.externalDebugOverlaySections = debugOverlaySections
         self.airPlay = airPlay
+        self.isLiveTextSuppressed = isLiveTextSuppressed
+        self.onLiveTextFocusRestore = onLiveTextFocusRestore
         self.onSingleClick = onSingleClick
         self.onDoubleClick = onDoubleClick
         self.player = player
@@ -70,6 +76,13 @@ public struct VidPlayer<Overlay: View>: View {
         }
     }
 
+    private var showsPausedLiveText: Bool {
+        (player.state == .paused || player.state == .ready)
+            && player.hasCurrentFrame
+            && !isLiveTextSuppressed
+            && pictureInPicture?.isActive != true
+    }
+
     // MARK: - Body
 
     public var body: some View {
@@ -78,7 +91,7 @@ public struct VidPlayer<Overlay: View>: View {
 
             MetalVideoRenderer(player: player, pictureInPicture: pictureInPicture)
 
-            if pictureInPicture?.isActive == true {
+            if pictureInPicture?.showsPlaceholder == true {
                 Label("Playing in Picture in Picture", systemImage: "pip")
                     .foregroundStyle(.white.secondary)
                     .allowsHitTesting(false)
@@ -151,8 +164,17 @@ public struct VidPlayer<Overlay: View>: View {
                 )
             }
 
+            if showsPausedLiveText {
+                PausedVideoLiveTextOverlay(
+                    player: player,
+                    onRequestPlayPause: { player.play() },
+                    onSelectionCleared: onLiveTextFocusRestore,
+                    appendContextMenuItems: allowsDebugMenu ? { appendDebugMenuItems(to: $0) } : nil
+                )
+            }
+
             if pictureInPicture?.isActive != true {
-                PlaybackSubtitleOverlay(player: player)
+                PlaybackSubtitleOverlay(player: player, allowsTextSelection: showsPausedLiveText)
             }
 
             overlay
@@ -305,6 +327,66 @@ extension VidPlayer {
         debugPanel?.close()
         debugPanel = nil
         debugPanelDelegate = nil
+    }
+
+    private func appendDebugMenuItems(to menu: NSMenu) {
+        if !menu.items.isEmpty {
+            menu.addItem(.separator())
+        }
+        let statsVisible = showDebugInfo.wrappedValue
+        let statsBinding = showDebugInfo
+        let statsItem = ClosureMenuAction.makeItem(
+            title: statsVisible ? "Hide Statistics" : "Show Statistics",
+            systemImage: statsVisible ? "info.circle.fill" : "info.circle"
+        ) {
+            statsBinding.wrappedValue.toggle()
+        }
+        menu.addItem(statsItem)
+
+        menu.addItem(.sectionHeader(title: "Debug Overlay"))
+        let sectionsBinding = debugOverlaySections
+        let listed = DebugSection.allCases.filter { $0 != .airPlay || airPlay?.isActive == true }
+        for section in listed {
+            let item = ClosureMenuAction.makeItem(title: section.title) {
+                if sectionsBinding.wrappedValue.contains(section) {
+                    sectionsBinding.wrappedValue.remove(section)
+                } else {
+                    sectionsBinding.wrappedValue.insert(section)
+                }
+            }
+            item.state = sectionsBinding.wrappedValue.contains(section) ? .on : .off
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+        let allTitle = sectionsBinding.wrappedValue.isEmpty ? "Show All" : "Hide All"
+        menu.addItem(ClosureMenuAction.makeItem(title: allTitle) {
+            sectionsBinding.wrappedValue = sectionsBinding.wrappedValue.isEmpty ? Set(listed) : []
+        })
+    }
+}
+
+@MainActor
+private final class ClosureMenuAction: NSObject {
+    private let handler: () -> Void
+
+    private init(_ handler: @escaping () -> Void) {
+        self.handler = handler
+    }
+
+    @objc func invoke(_ sender: Any?) {
+        handler()
+    }
+
+    static func makeItem(title: String, systemImage: String? = nil, handler: @escaping () -> Void) -> NSMenuItem {
+        let action = ClosureMenuAction(handler)
+        let item = NSMenuItem(title: title, action: #selector(invoke(_:)), keyEquivalent: "")
+        item.target = action
+        item.representedObject = action
+        if let systemImage {
+            item.image = NSImage(systemSymbolName: systemImage, accessibilityDescription: nil)
+        }
+        return item
     }
 }
 

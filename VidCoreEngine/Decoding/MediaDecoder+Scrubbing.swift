@@ -491,6 +491,13 @@ extension MediaDecoder {
             }
             let anchorStarted = ContinuousClock.now
             await decodeScrubPacketBatch([anchor], session: session)
+            if session.activeSegment?.frames.isEmpty == true,
+                let drained = await session.decoder.drainVideoReorderWindow()
+            {
+                for frame in drained {
+                    session.cache(frame)
+                }
+            }
             session.noteDecodeDuration(ContinuousClock.now - anchorStarted, videoPackets: 1)
             if skipsUnreferenced, !reversePreroll, session.frameDuration > 0,
                 anchor.presentationTime <= target + Self.seekTimestampTolerance

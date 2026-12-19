@@ -22,6 +22,7 @@ public actor MediaExporter {
     /// Pictures each processing stage was applied to, by the stage's name.
     private(set) var stagePictures: [String: Int] = [:]
     private(set) var currentStages: [String] = []
+    private var isRunning = false
     private var started = ContinuousClock.now
 
     public init(source: URL, output: URL, settings: ExportSettings) {
@@ -31,10 +32,18 @@ public actor MediaExporter {
         self.settings = settings
     }
 
+    /// Sequential runs start afresh. Overlapping calls throw `ExportError.alreadyRunning`.
     /// Runs the export to completion; cancellation throws `CancellationError`. Output is staged
     /// and moved over `outputURL` only on success, so failures never touch or leave a partial file.
     @discardableResult
     public func run(progress: @escaping @Sendable (ExportProgress) -> Void) async throws -> ExportOutcome {
+        // Actor isolation permits another call while rendering or encoding awaits.
+        guard !isRunning else { throw ExportError.alreadyRunning }
+        isRunning = true
+        defer { isRunning = false }
+        pictures = 0
+        stagePictures.removeAll()
+        currentStages.removeAll()
         // Writing opens the output for writing first, which would truncate the source.
         guard !Self.isSameFile(sourceURL, outputURL) else { throw ExportError.outputIsSource }
         let staging = try Self.makeStagingDirectory(for: outputURL)
@@ -98,13 +107,18 @@ public actor MediaExporter {
         Self.logger.info("Exporting \(self.sourceURL.lastPathComponent, privacy: .public) \(range.lowerBound)–\(range.upperBound) s as \(self.settings.container.rawValue, privacy: .public)/\(self.settings.videoCodec.rawValue, privacy: .public)")
 
         var outcome = ExportOutcome()
+        let text = settings.container == .gif
+            ? [] : try await prepareTextSubtitles(decoder: decoder, range: range, progress: progress)
+        let textWriter = text.isEmpty ? nil : ExportTextSubtitleWriter(tracks: text, range: range)
         switch (settings.container, settings.videoCodec) {
         case (.gif, _):
             try await exportGIF(decoder: decoder, source: source, range: range, progress: progress)
         case (_, .copy):
-            outcome.startMovedEarlier = try await exportCopy(source: source, range: range, progress: progress)
+            outcome.startMovedEarlier = try await exportCopy(
+                source: source, range: range, text: textWriter, progress: progress)
         default:
-            try await exportEncoded(decoder: decoder, source: source, range: range, progress: progress)
+            try await exportEncoded(
+                decoder: decoder, source: source, range: range, text: textWriter, progress: progress)
         }
         let size = (try? writeURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
         guard size > 0 else { throw ExportError.emptyOutput }
@@ -176,7 +190,7 @@ public actor MediaExporter {
         source.audio = info.audioTracks.filter { embedded($0.sourceURL) }
             .map { .init(streamIndex: $0.streamIndex, codecName: $0.codecName) }
         source.subtitles = info.subtitleTracks.filter { embedded($0.sourceURL) }
-            .map { .init(streamIndex: $0.streamIndex, codecName: $0.codecName) }
+            .map { .init(streamIndex: $0.streamIndex, codecName: $0.codecName, isBitmapSubtitle: $0.isBitmap) }
         source.isInterlaced = info.isInterlaced
         source.chromaLocation = info.chromaLocation
         source.masteringDisplayMaxLuminance = Double(info.masteringDisplayMaxLuminance ?? 0)
@@ -190,7 +204,8 @@ public actor MediaExporter {
 
     /// Returns how much earlier than the range the copy starts.
     private func exportCopy(
-        source: ExportSource, range: ClosedRange<Double>, progress: @Sendable (ExportProgress) -> Void
+        source: ExportSource, range: ClosedRange<Double>, text: ExportTextSubtitleWriter?,
+        progress: @Sendable (ExportProgress) -> Void
     ) async throws -> Double {
         guard let format = settings.container.muxerName else { return 0 }
         let muxer = try FFmpegMuxer(url: writeURL, formatName: format)
@@ -202,16 +217,19 @@ public actor MediaExporter {
             try muxer.addCopiedStreams(
                 from: sourceURL, streamIndices: streams.map(NSNumber.init),
                 startTime: range.lowerBound, endTime: range.upperBound, alignToKeyframe: true)
+            try text?.add(to: muxer, origin: muxer.copyOrigin)
             try muxer.writeHeader()
             let span = max(range.upperBound - muxer.copyOrigin, 0.001)
             var through = 0.0
             while !muxer.copyFinished {
                 try Task.checkCancellation()
                 through += 2
+                try text?.write(through: through, to: muxer)
                 try muxer.copyPackets(through: through)
                 report(.copying, fraction: min(muxer.copiedTime / span, 1), progress: progress)
                 await Task.yield()
             }
+            try text?.finish(muxer)
             try muxer.finish()
         } catch {
             muxer.abort()

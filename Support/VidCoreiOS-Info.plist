@@ -107,7 +107,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>VidCore saves captured frames to your photo library.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>VidCore uses the local network to stream video to AirPlay devices.</string>
+	<string>VidCore uses the local network to play media from local servers and cameras and to stream video to AirPlay devices.</string>
 	<key>UIUserInterfaceStyle</key>
 	<string>Dark</string>
 	<key>UIBackgroundModes</key>

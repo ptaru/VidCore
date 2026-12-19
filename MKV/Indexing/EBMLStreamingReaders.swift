@@ -552,12 +552,18 @@ final class EBMLReader: EBMLVINTReading, @unchecked Sendable {
     }
 
     func readFloat(size: Int) throws -> Double {
+        guard size >= 0, offset <= fileSize - Int64(size) else {
+            throw MKVProviderError.invalidData("Invalid float read size")
+        }
         if size == 4 {
             let val = try UInt32(readUInt(size: 4))
             return Double(Float32(bitPattern: val))
         } else if size == 8 {
             let val = try readUInt(size: 8)
             return Float64(bitPattern: val)
+        }
+        if size > 0 {
+            seek(to: offset + Int64(size))
         }
         return 0
     }

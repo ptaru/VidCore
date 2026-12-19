@@ -1266,7 +1266,7 @@ final class EBMLIndexProvider: @unchecked Sendable {
             try checkCancelled()
             let elementStart = reader.absoluteOffset
             let idVINT = try await reader.readVINT()
-            if idVINT.rawID == ID.cluster.rawValue {
+            if MKVDemuxSession.ID.topLevel.contains(idVINT.rawID) {
                 try reader.seek(to: elementStart)
                 break
             }
@@ -1423,6 +1423,9 @@ final class EBMLIndexProvider: @unchecked Sendable {
                 timecodeScale = try reader.readUInt(size: Int(size))
             case ID.duration.rawValue:
                 durationTicks = try reader.readFloat(size: Int(size))
+                if reader.offset != dataEnd {
+                    reader.seek(to: dataEnd)
+                }
             default:
                 reader.seek(to: dataEnd)
             }

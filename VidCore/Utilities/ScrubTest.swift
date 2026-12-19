@@ -11,7 +11,7 @@ enum ScrubTest {
     private static func reference(_ vm: PlayerViewModel, seconds: Double, mode: String) async {
         guard let stream = vm.player.decoder?.selectedVideoStreamIndex else { return }
         let duration = vm.duration
-        await TimelineThumbnails.withThumbnailDecoder(url: vm.url, streamIndex: stream, playlistID: vm.selectedPlaylistID, allowHDR: true) { decoder, capture in
+        await TimelineThumbnails.withThumbnailDecoder(url: vm.url, streamIndex: stream, titleID: vm.selectedTitleID, allowHDR: true) { decoder, capture in
             let start = ContinuousClock.now
             var tick = -1
             var previous: Double?

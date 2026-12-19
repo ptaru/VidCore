@@ -637,4 +637,65 @@ final class PlaybackRendererTests: XCTestCase {
         }
         assertNoError(player)
     }
+
+    func testPictureInPictureRestorePrewarmsMetalBeforeExitingPiP() async throws {
+        let player = try await makeAttachedPlayer()
+        let target = try XCTUnwrap(view?.output)
+        target.setPictureInPictureStandby(true)
+        try await player.load(url: try await clip())
+        player.pictureAdjustments.brightness = 0.1
+        player.play()
+        await waitUntil("playing on Metal") { player.state == .playing && target.metalIsCurrent }
+
+        target.setPictureInPictureActive(true)
+        await waitUntil("system layer covers Metal in PiP") {
+            target.metalIsCovered && !target.metalIsCurrent && target.nativeViewport.zPosition == 0
+        }
+
+        var ready = false
+        target.prepareForPictureInPictureRestore { ready = true }
+        XCTAssertTrue(target.isRestoringFromPictureInPicture)
+        XCTAssertFalse(target.metalIsCovered)
+        await waitUntil("Metal draws current frame before PiP stops") { ready && target.metalIsCurrent }
+        XCTAssertEqual(target.nativeViewport.zPosition, 0)
+        await waitUntil("Metal reveals once PiP has landed") { target.nativeViewport.zPosition == -1 }
+        XCTAssertFalse(target.metalIsCovered)
+
+        target.setPictureInPictureActive(false)
+        XCTAssertFalse(target.isRestoringFromPictureInPicture)
+        XCTAssertFalse(target.metalIsCovered)
+        assertNoError(player)
+        await player.close()
+    }
+
+    func testPictureInPictureRestoreBridgesNativeReturnWithMetal() async throws {
+        let player = try await makeAttachedPlayer()
+        let target = try XCTUnwrap(view?.output)
+        target.setPictureInPictureStandby(true)
+        try await player.load(url: try await clip())
+        player.play()
+        await waitUntil("playing natively") { player.state == .playing && target.systemLayerShowsVideo }
+
+        target.setPictureInPictureActive(true)
+        await waitUntil("system layer covers Metal in PiP") {
+            target.metalIsCovered && !target.metalIsCurrent && target.nativeViewport.zPosition == 0
+        }
+
+        var ready = false
+        target.prepareForPictureInPictureRestore { ready = true }
+        XCTAssertTrue(target.isRestoringFromPictureInPicture)
+        XCTAssertFalse(target.metalIsCovered)
+        await waitUntil("Metal bridges native PiP restore") { ready && target.metalIsCurrent }
+        XCTAssertEqual(target.nativeViewport.zPosition, 0)
+        await waitUntil("Metal reveals once PiP has landed") { target.nativeViewport.zPosition == -1 }
+
+        target.setPictureInPictureActive(false)
+        XCTAssertTrue(target.isFinishingPictureInPictureRestore)
+        XCTAssertEqual(target.nativeViewport.zPosition, -1)
+        await waitUntil("native layer returns in front after indicator fade") {
+            !target.isFinishingPictureInPictureRestore && target.nativeViewport.zPosition == 0 && target.metalIsCovered
+        }
+        assertNoError(player)
+        await player.close()
+    }
 }

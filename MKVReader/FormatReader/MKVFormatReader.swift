@@ -1,6 +1,7 @@
 import Foundation
 import MediaExtension
 import MKV
+import MediaCore
 @preconcurrency import AVFoundation
 import AudioToolbox
 import OSLog
@@ -8,6 +9,7 @@ import OSLog
 /// Sendable: published snapshot fields, `tracks`, structural state and supported-format cache are guarded by
 /// `stateLock`; the rest is set in `init`. Indexing work runs on `IndexingCoordinator`.
 final class MKVFormatReader: NSObject, MEFormatReader, @unchecked Sendable {
+    let codecSettings: MCReaderCodecSettings = ReaderCodecStore.snapshot()
     let byteSource: MEByteSource
     let diagnosticsMode: MKVDiagnosticsMode
     let diagnostics: ReaderDiagnostics
@@ -270,6 +272,7 @@ final class MKVFormatReader: NSObject, MEFormatReader, @unchecked Sendable {
         )
 
         for range in ranges {
+            try Task.checkCancellation()
             do {
                 let snapshot = try await coordinator.requestTrackMetadata(range, trackIndex: trackIndex >= 0 ? trackIndex : nil)
                 let hydrated = withStateLock {
@@ -283,6 +286,10 @@ final class MKVFormatReader: NSObject, MEFormatReader, @unchecked Sendable {
                 if hydrated {
                     return true
                 }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch MKVProviderError.cancelled {
+                throw MKVProviderError.cancelled
             } catch {
                 MKVIndexingLog.indexing.error(
                     "audio-hydration.range.failed track=\(trackIndex, privacy: .public) rangeStart=\(range.lowerBound, privacy: .public) rangeEnd=\(range.upperBound, privacy: .public) error=\(String(describing: error), privacy: .public)"
@@ -326,6 +333,7 @@ final class MKVFormatReader: NSObject, MEFormatReader, @unchecked Sendable {
         )
 
         for range in ranges {
+            try Task.checkCancellation()
             do {
                 let snapshot = try await coordinator.requestTrackMetadata(range, trackIndex: trackIndex >= 0 ? trackIndex : nil)
                 let hydrated = withStateLock {
@@ -343,6 +351,10 @@ final class MKVFormatReader: NSObject, MEFormatReader, @unchecked Sendable {
                 if hydrated {
                     return true
                 }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch MKVProviderError.cancelled {
+                throw MKVProviderError.cancelled
             } catch {
                 MKVIndexingLog.indexing.error(
                     "hydration.range.failed track=\(trackIndex, privacy: .public) rangeStart=\(range.lowerBound, privacy: .public) rangeEnd=\(range.upperBound, privacy: .public) error=\(String(describing: error), privacy: .public)"

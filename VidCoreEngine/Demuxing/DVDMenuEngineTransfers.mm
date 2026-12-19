@@ -290,7 +290,7 @@ int Engine::audioPidForStream(int stream) const {
   if (!(ctrl & 0x8000))
     return -1;
   int physical = (ctrl >> 8) & 0x07;
-  int coding = isTitleDomain() ? disc_->titleAudioCoding(vts_, physical)
+  int coding = isTitleDomain() ? disc_->titleAudioCoding(vts_, stream)
                                : disc_->menuAudioCoding(domain_ == Domain::Vmgm ? 0 : vts_);
   return coding >= 0 ? audioBaseForCoding(coding) + physical : -1;
 }

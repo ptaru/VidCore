@@ -22,12 +22,13 @@ struct PlayerView: View {
     private static let snapThreshold: CGFloat = 10
 
     @Bindable var viewModel: PlayerViewModel
+    let context: PlayerWindowContext
     @State private var isHovering = false
     @State private var forceShowControls = false
     @State private var didHideCursor = false
+    @State private var hideDeadline: ContinuousClock.Instant?
     @State private var hideTask: Task<Void, Never>?
     @State private var isTrackMenuVisible = false
-    @State private var isSubtitleAppearanceOpen = false
     @State private var hostWindowNumber: Int?
     @State private var isFullScreen = false
     @State var titlebarHeight: CGFloat = 0
@@ -38,11 +39,13 @@ struct PlayerView: View {
     @State private var dragStartOffset: CGSize?
     @State private var isSnappedX = true
     @State private var isSnappedY = true
-    @State private var overlaySize: CGSize = .zero
+    @State var overlaySize: CGSize = .zero
     @State private var controlsSize: CGSize = .zero
     @AppStorage("controlsWidth") private var controlsWidth: Double = PlayerView.controlsDefaultWidth
     @AppStorage(Preferences.Key.doubleClickToFullScreen) private var doubleClickToFullScreen = true
     @AppStorage(Preferences.Key.singleClickToPause) private var singleClickToPause = false
+    @AppStorage(Preferences.Key.pinchAction) private var pinchAction = PinchAction.resizeWindow
+    @State private var pinchController = TrackpadPinchController()
     @State private var isSnappedWidth = true
     @State private var isHoveringControls = false
     @State private var resizeStartWidth: CGFloat?
@@ -54,17 +57,21 @@ struct PlayerView: View {
     @State var watermarkDragCurrent: CGPoint?
     /// The processing whose lag notice was closed; it stays hidden until that or the file changes.
     @State private var dismissedLagProcessing: String?
+    @State var hidesSubtitleGenerationNotice = false
     @FocusState private var isFocused: Bool
+    @Environment(\.playerOverlayTrailingInset) private var overlayTrailingInset
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var shouldShowControls: Bool {
+        if viewModel.isHandingOver { return false }
         if viewModel.isTrimming || viewModel.isWindowDragTarget || viewModel.airPlay.isPresentingRoutePicker { return true }
         if viewModel.discMenuOverlay != nil {
             return forceShowControls || isTrackMenuVisible || isHoveringControls
-                || isHoveringTitlebar || isFullScreenTitlebarVisible
+                || isHoveringTitlebar || isFullScreenTitlebarVisible || context.isPointerInSidebar
         }
         return (isHovering && !viewModel.isPlaying) || forceShowControls || isTrackMenuVisible
             || isHoveringControls || viewModel.isScrubbing || viewModel.isTrackpadScrubbing
-            || dragStartOffset != nil
+            || dragStartOffset != nil || context.isPointerInSidebar
             || isHoveringTitlebar || isFullScreenTitlebarVisible || viewModel.playbackState == .finished
     }
 
@@ -75,6 +82,7 @@ struct PlayerView: View {
                   showsDebugInfo: Bindable(viewModel).showsDebugInfo,
                   debugOverlaySections: Bindable(viewModel).debugOverlaySections,
                   airPlay: viewModel.airPlay,
+                  isLiveTextSuppressed: PausedVideoLiveTextOverlay.isSuppressed(for: viewModel), onLiveTextFocusRestore: { if !viewModel.subtitleSearch.isPresented { isFocused = true } },
                   onSingleClick: singleClickToPause ? { viewModel.togglePlayPause() } : nil,
                   onDoubleClick: doubleClickToFullScreen ? { toggleFullScreen() } : nil) {
             ZStack(alignment: .bottom) {
@@ -143,6 +151,8 @@ struct PlayerView: View {
                         processingLagNotice(lag)
                             .transition(.opacity)
                     }
+                    subtitleGenerationNotices
+                    playlistNotice
                     if let notice = viewModel.discMenu.notice {
                         discNotice(notice)
                             .transition(.opacity)
@@ -173,6 +183,7 @@ struct PlayerView: View {
                 .animation(.default, value: viewModel.player.processingLag)
                 .animation(.default, value: viewModel.airPlay.errorMessage)
                 .animation(.default, value: viewModel.discMenu.notice)
+                .animation(.default, value: viewModel.playlist?.notice)
                 .animation(.default, value: viewModel.airPlay.isPreparing)
                 .animation(.default, value: viewModel.player.watermarkError)
                 .animation(.default, value: viewModel.player.watermarkEstimationProgress == nil)
@@ -181,20 +192,23 @@ struct PlayerView: View {
                     airPlayOverlay
                 }
 
+                if viewModel.subtitleSearch.isPresented {
+                    subtitleSearchOverlay
+                }
+
                 if viewModel.isTrimming {
                     PlayerTrimView(viewModel: viewModel, duration: viewModel.duration)
                         .padding([.horizontal, .bottom], Self.controlsEdgeMargin)
                 } else if shouldShowControls {
                     PlayerControlsView(
                         viewModel: viewModel,
-                        isTrackMenuPresented: $isTrackMenuVisible,
-                        isSubtitleAppearanceOpen: $isSubtitleAppearanceOpen
+                        context: context,
+                        isTrackMenuPresented: $isTrackMenuVisible
                     )
-                    .frame(maxWidth: controlsWidth)
-                    .playbackControlBackground(dragGesture: controlsDragGesture, hidden: isSubtitleAppearanceOpen)
+                    .frame(maxWidth: controlsMaxWidth)
+                    .playbackControlBackground(dragGesture: controlsDragGesture)
                     .overlay(alignment: .leading) { controlsResizeHandle(edge: .leading) }
                     .overlay(alignment: .trailing) { controlsResizeHandle(edge: .trailing) }
-                    .animation(.easeInOut(duration: 0.2), value: isSubtitleAppearanceOpen)
                     .onHover { hovering in
                         isHoveringControls = hovering
                         if !hovering, isHovering { showControlsTemporarily() }
@@ -208,11 +222,18 @@ struct PlayerView: View {
                     }
                     .padding(.horizontal, Self.controlsEdgeMargin)
                     .padding(.bottom, Self.controlsDefaultBottomPadding)
-                    .offset(controlsOffset)
+                    .offset(effectiveControlsOffset)
+                    .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.24, dampingFraction: 0.86), value: overlayTrailingInset)
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.frame(in: .named("playerControlsOverlay")).minY
+                    } action: { top in
+                        viewModel.controlsClearance = max(0, overlaySize.height - top)
+                    }
+                    .onDisappear { viewModel.controlsClearance = 0 }
                     .transition(.opacity)
                 }
             }
-            .timelinePreviewOverlay(viewModel: viewModel, hidden: isSubtitleAppearanceOpen)
+            .timelinePreviewOverlay(viewModel: viewModel, hidden: false)
             .coordinateSpace(name: "playerControlsOverlay")
             .onGeometryChange(for: CGSize.self) { proxy in
                 proxy.size
@@ -226,9 +247,17 @@ struct PlayerView: View {
             TitlebarHeightReader(height: $titlebarHeight)
         }
         .background {
-            TrackpadScrubMonitor { event, isOverPlayer in
-                viewModel.handleTrackpadScroll(event, isOverPlayer: isOverPlayer)
-            }
+            TrackpadGestureMonitor(
+                onScroll: { event, isOverPlayer in
+                    viewModel.handleTrackpadScroll(event, isOverPlayer: isOverPlayer)
+                },
+                onMagnify: { event, isOverPlayer in
+                    pinchController.handle(
+                        event, isOverPlayer: isOverPlayer, action: pinchAction,
+                        window: hostWindow, isFullScreen: isFullScreen,
+                        toggleFullScreen: { toggleFullScreen() })
+                }
+            )
         }
         .background {
             TitlebarVisibilityFader(
@@ -264,27 +293,20 @@ struct PlayerView: View {
         .onAppear {
             isFocused = true
         }
+        .modifier(SubtitleSearchHostModifier(viewModel: viewModel, isTrackMenuVisible: $isTrackMenuVisible, isPlayerFocused: $isFocused, onOpen: restoreCursor))
         .sheet(isPresented: Binding(
             get: { viewModel.exportController != nil },
             set: { if !$0 { viewModel.exportController = nil } }
         )) {
             if let controller = viewModel.exportController { ExportSheet(controller: controller) }
         }
-        .onChange(of: viewModel.isTrimming) { _, trimming in
-            if trimming { restoreCursor() }
-        }
-        .onChange(of: viewModel.selectedPlaylistID) { _, _ in
-            viewModel.discardEditHistory()
-        }
-        .onChange(of: viewModel.discMenuActive) { _, active in
-            if active { viewModel.endTrim(applying: nil) }
-        }
-        .onChange(of: viewModel.isEdited, initial: true) { _, _ in
-            syncEditedState()
-        }
-        .onChange(of: warnAboutUnsavedEdits) { _, _ in
-            syncEditedState()
-        }
+        .onChange(of: context.isPointerInSidebar) { _, inside in if !inside, isHovering { showControlsTemporarily() } }
+        .onChange(of: viewModel.isTrimming) { _, trimming in if trimming { restoreCursor() } }
+        .onChange(of: viewModel.player.isGeneratingSubtitles) { _, on in if on { hidesSubtitleGenerationNotice = false } }
+        .onChange(of: viewModel.selectedTitleID) { _, _ in viewModel.discardEditHistory() }
+        .onChange(of: viewModel.discMenuActive) { _, active in if active { viewModel.endTrim(applying: nil) } }
+        .onChange(of: viewModel.isEdited, initial: true) { _, _ in syncEditedState() }
+        .onChange(of: warnAboutUnsavedEdits) { _, _ in syncEditedState() }
         .onChange(of: hostWindowNumber) { _, _ in
             syncEditedState()
             viewModel.undoManager = hostWindow?.undoManager
@@ -309,7 +331,7 @@ struct PlayerView: View {
             syncDisplayRefreshRate(for: nil)
         }
         .onKeyPress(.space) {
-            if viewModel.isTrimming { return .ignored }
+            if viewModel.isTrimming || viewModel.subtitleSearch.isFieldFocused { return .ignored }
             if viewModel.discMenuOverlay != nil { return sendDiscKey(.activate) }
             viewModel.togglePlayPause()
             showControlsTemporarily()
@@ -333,9 +355,21 @@ struct PlayerView: View {
         .onKeyPress(.downArrow) { sendDiscKey(.down) }
         .onKeyPress(.return) { sendDiscKey(.activate) }
         .onKeyPress(.escape) {
+            if viewModel.subtitleSearch.isPresented {
+                viewModel.closeSubtitleSearch()
+                return .handled
+            }
             // Escape is the remote's Return: up a DVD menu level, or close a Blu-ray pop-up.
-            guard viewModel.discMenu.can(.`return`) else { return .ignored }
-            viewModel.discMenu.send(.`return`)
+            if viewModel.discMenu.can(.`return`) {
+                viewModel.discMenu.send(.`return`)
+                return .handled
+            }
+            if context.activeSidebar != nil {
+                context.closeSidebar()
+                return .handled
+            }
+            guard isFullScreen else { return .ignored }
+            toggleFullScreen()
             return .handled
         }
         .onKeyPress(characters: .decimalDigits, phases: .down) { press in
@@ -346,6 +380,7 @@ struct PlayerView: View {
             return .handled
         }
         .onKeyPress("m") {
+            guard !viewModel.subtitleSearch.isFieldFocused else { return .ignored }
             viewModel.toggleMute()
             showControlsTemporarily()
             return .handled
@@ -357,6 +392,7 @@ struct PlayerView: View {
             return handleFrameStepKeyPress(press, direction: .forward)
         }
         .onKeyPress("\\", phases: [.down, .repeat, .up]) { press in
+            guard !viewModel.subtitleSearch.isFieldFocused else { return .ignored }
             switch press.phase {
             case .down:
                 if comparisonBeforeBypass == nil {
@@ -366,10 +402,7 @@ struct PlayerView: View {
             case .repeat:
                 break
             case .up:
-                if let previous = comparisonBeforeBypass {
-                    comparisonBeforeBypass = nil
-                    viewModel.player.pictureAdjustments.comparison = previous
-                }
+                cancelBypassIfNeeded()
             default:
                 break
             }
@@ -395,18 +428,10 @@ struct PlayerView: View {
             // The video popover can cover most of a small window: get it out of the way to draw.
             if selecting { isTrackMenuVisible = false }
         }
-        .onChange(of: isTrackMenuVisible) { _, _ in
-            showControlsTemporarily()
-        }
-        .onChange(of: viewModel.airPlay.isPresentingRoutePicker) { _, _ in
-            showControlsTemporarily()
-        }
-        .onChange(of: viewModel.isScrubbing) { _, _ in
-            showControlsTemporarily()
-        }
-        .onChange(of: viewModel.isTrackpadScrubbing) { _, _ in
-            showControlsTemporarily()
-        }
+        .onChange(of: isTrackMenuVisible) { _, _ in showControlsTemporarily() }
+        .onChange(of: viewModel.airPlay.isPresentingRoutePicker) { _, _ in showControlsTemporarily() }
+        .onChange(of: viewModel.isScrubbing) { _, _ in showControlsTemporarily() }
+        .onChange(of: viewModel.isTrackpadScrubbing) { _, _ in showControlsTemporarily() }
         .onChange(of: shouldShowControls) { _, visible in
             if visible {
                 restoreCursor()
@@ -418,13 +443,17 @@ struct PlayerView: View {
             if !focused {
                 cancelKeySeekIfNeeded()
                 cancelFrameStepIfNeeded()
+                cancelBypassIfNeeded()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            guard let window = note.object as? NSWindow,
+                  window.windowNumber == hostWindowNumber else { return }
             isHoveringTitlebar = false
             stopTrackingPointer()
             cancelKeySeekIfNeeded()
             cancelFrameStepIfNeeded()
+            cancelBypassIfNeeded()
             viewModel.cancelTrackpadScrub()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
@@ -432,13 +461,16 @@ struct PlayerView: View {
             stopTrackingPointer()
             cancelKeySeekIfNeeded()
             cancelFrameStepIfNeeded()
+            cancelBypassIfNeeded()
             viewModel.cancelTrackpadScrub()
         }
         .onDisappear {
             cancelKeySeekIfNeeded()
             cancelFrameStepIfNeeded()
+            cancelBypassIfNeeded()
             viewModel.cancelTrackpadScrub()
             hideTask?.cancel()
+            hideDeadline = nil
             restoreCursor()
         }
     }
@@ -510,50 +542,6 @@ struct PlayerView: View {
         }
     }
 
-    private func playerNotice(
-        symbol: String, tint: Color, title: String, detail: String?, detailLines: Int = 2,
-        progress: Double? = nil, action: (title: String, perform: () -> Void)? = nil,
-        closeHelp: String, close: @escaping () -> Void
-    ) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: symbol)
-                .foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                if let detail {
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(detailLines)
-                        .truncationMode(.middle)
-                }
-                if let progress {
-                    ProgressView(value: progress)
-                        .progressViewStyle(.linear)
-                        .controlSize(.small)
-                        .frame(width: 260)
-                        .padding(.top, 3)
-                }
-            }
-            if let action {
-                Button(action.title, action: action.perform)
-                    .buttonStyle(.borderless)
-                    .font(.caption.weight(.semibold))
-            }
-            Button(action: close) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
-            }
-            .buttonStyle(.borderless)
-            .help(closeHelp)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .playbackControlBackground(in: Capsule())
-        .frame(maxWidth: 420)
-    }
-
     private func splitCompareOverlay(position: Double) -> some View {
         GeometryReader { geometry in
             let width = max(geometry.size.width, 1)
@@ -614,7 +602,7 @@ struct PlayerView: View {
     }
 
     private func sendDiscKey(_ action: HDMVMenuAction) -> KeyPress.Result {
-        guard viewModel.discMenuOverlay != nil else { return .ignored }
+        guard !viewModel.subtitleSearch.isFieldFocused, viewModel.discMenuOverlay != nil else { return .ignored }
         viewModel.discMenu.send(action)
         return .handled
     }
@@ -622,6 +610,7 @@ struct PlayerView: View {
     private func handleArrowKeyPress(
         _ press: KeyPress, direction: KeySeekDirection
     ) -> KeyPress.Result {
+        guard !viewModel.subtitleSearch.isFieldFocused else { return .ignored }
         switch press.phase {
         case .down, .repeat:
             guard press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty else {
@@ -651,6 +640,7 @@ struct PlayerView: View {
     private func handleFrameStepKeyPress(
         _ press: KeyPress, direction: FrameStepDirection
     ) -> KeyPress.Result {
+        guard !viewModel.subtitleSearch.isFieldFocused else { return .ignored }
         switch press.phase {
         case .down, .repeat:
             guard press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty else {
@@ -677,6 +667,12 @@ struct PlayerView: View {
         viewModel.endKeyFrameStep()
     }
 
+    private func cancelBypassIfNeeded() {
+        guard let previous = comparisonBeforeBypass else { return }
+        comparisonBeforeBypass = nil
+        viewModel.player.pictureAdjustments.comparison = previous
+    }
+
     private var controlsDragGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named("playerControlsOverlay"))
             .onChanged { value in
@@ -692,7 +688,7 @@ struct PlayerView: View {
                     width: start.width + value.translation.width,
                     height: start.height + value.translation.height
                 )
-                let clamped = clampedControlsOffset(raw)
+                let clamped = clampedControlsOffset(raw, includeSidebarInset: true)
 
                 let nowSnappedX = abs(clamped.width) <= Self.snapThreshold
                 let nowSnappedY = abs(clamped.height) <= Self.snapThreshold
@@ -760,12 +756,33 @@ struct PlayerView: View {
             }
     }
 
-    private func clampedControlsOffset(_ offset: CGSize) -> CGSize {
+    private var controlsMaxWidth: CGFloat {
+        guard overlaySize.width > 0, overlayTrailingInset > 0 else { return controlsWidth }
+        let available = overlaySize.width - overlayTrailingInset - 2 * Self.controlsEdgeMargin
+        return min(controlsWidth, max(Self.controlsMinWidth, available))
+    }
+
+    /// Shifts controls left only enough to clear a floating sidebar, keeping them in place otherwise.
+    private var effectiveControlsOffset: CGSize {
+        guard overlaySize.width > 0, overlayTrailingInset > 0 else { return controlsOffset }
+        let barWidth = controlsSize.width > 0 ? min(controlsSize.width, controlsMaxWidth) : controlsMaxWidth
+        let maxAbsX = max(0, (overlaySize.width - barWidth) / 2 - Self.controlsEdgeMargin)
+        let minX = -maxAbsX
+        let maxX = max(minX, maxAbsX - overlayTrailingInset)
+        return CGSize(
+            width: min(max(controlsOffset.width, minX), maxX),
+            height: controlsOffset.height
+        )
+    }
+
+    private func clampedControlsOffset(_ offset: CGSize, includeSidebarInset: Bool = false) -> CGSize {
         guard overlaySize.width > 0, overlaySize.height > 0,
             controlsSize.width > 0, controlsSize.height > 0
         else { return offset }
 
         let maxAbsX = max(0, (overlaySize.width - controlsSize.width) / 2 - Self.controlsEdgeMargin)
+        let minX = -maxAbsX
+        let maxX = includeSidebarInset ? max(minX, maxAbsX - overlayTrailingInset) : maxAbsX
         let maxY = Self.controlsDefaultBottomPadding - Self.controlsEdgeMargin
         let minY = -max(
             0,
@@ -773,7 +790,7 @@ struct PlayerView: View {
                 - Self.controlsTopClearance
         )
         return CGSize(
-            width: min(max(offset.width, -maxAbsX), maxAbsX),
+            width: min(max(offset.width, minX), maxX),
             height: min(max(offset.height, minY), maxY)
         )
     }
@@ -806,10 +823,13 @@ struct PlayerView: View {
         isHoveringControls = false
         restoreCursor()
         hideTask?.cancel()
+        hideDeadline = nil
         if isHoveringTitlebar || isPointerInWindowTitlebar {
-            isHoveringTitlebar = true
-            forceShowControls = false
-            return
+            isHoveringTitlebar = true; forceShowControls = false; return
+        }
+        if context.isPointerInSidebar || (context.activeSidebar != nil && NSApp.isActive
+            && hostWindow.map { NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == $0.windowNumber } == true) {
+            context.isPointerInSidebar = true; forceShowControls = false; return
         }
         guard isFullScreen, wasVisible else {
             forceShowControls = false
@@ -862,20 +882,19 @@ struct PlayerView: View {
 
     private func showControlsTemporarily() {
         restoreCursor()
+        let running = hideDeadline != nil
+        hideDeadline = .now + .seconds(2)
+        guard !running else { return }
         hideTask?.cancel()
-        withAnimation(.easeInOut(duration: 0.2)) {
-            forceShowControls = true
-        }
+        withAnimation(.easeInOut(duration: 0.2)) { forceShowControls = true }
         hideTask = Task {
-            try? await Task.sleep(for: .seconds(2))
-            if !Task.isCancelled {
-                if isFullScreenTitlebarVisible {
-                    titlebarRecheckToken &+= 1
-                }
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    forceShowControls = false
-                }
+            while let deadline = hideDeadline, deadline > .now {
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             }
+            guard !Task.isCancelled else { return }
+            hideDeadline = nil
+            if isFullScreenTitlebarVisible { titlebarRecheckToken &+= 1 }
+            withAnimation(.easeInOut(duration: 0.2)) { forceShowControls = false }
         }
     }
 }

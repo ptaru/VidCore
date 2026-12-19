@@ -12,6 +12,7 @@ extension View {
     func phonePlayerKeyboardShortcuts(
         session: PhoneSession,
         isEnabled: Bool = true,
+        onSubtitleSearch: (() -> Void)? = nil,
         onSave: (() -> Void)? = nil,
         onExport: (() -> Void)? = nil,
         onTrim: (() -> Void)? = nil,
@@ -23,6 +24,7 @@ extension View {
             content: self,
             session: session,
             isEnabled: isEnabled,
+            onSubtitleSearch: onSubtitleSearch,
             onSave: onSave,
             onExport: onExport,
             onTrim: onTrim,
@@ -46,6 +48,7 @@ private struct PhonePlayerKeyboardShortcutHost<Content: View>: View {
     let content: Content
     let session: PhoneSession
     let isEnabled: Bool
+    let onSubtitleSearch: (() -> Void)?
     let onSave: (() -> Void)?
     let onExport: (() -> Void)?
     let onTrim: (() -> Void)?
@@ -164,6 +167,26 @@ private struct PhonePlayerKeyboardShortcutHost<Content: View>: View {
             }
             .onKeyPress("\\", phases: [.down, .repeat, .up]) { press in
                 handleBypassKeyPress(press)
+            }
+            .onKeyPress("f", phases: .down) { press in
+                guard isEnabled, isCommandShortcut(press), let onSubtitleSearch else { return .ignored }
+                onSubtitleSearch()
+                onActivity?()
+                return .handled
+            }
+            .onKeyPress("g", phases: .down) { press in
+                guard isEnabled, !session.subtitleSearch.matches.isEmpty else { return .ignored }
+                if isShiftCommandShortcut(press) {
+                    session.findPreviousSubtitleMatch()
+                    onActivity?()
+                    return .handled
+                }
+                if isCommandShortcut(press) {
+                    session.findNextSubtitleMatch()
+                    onActivity?()
+                    return .handled
+                }
+                return .ignored
             }
             .onKeyPress("s", phases: .down) { press in
                 if isEnabled, isShiftCommandShortcut(press), !session.isTrimming {

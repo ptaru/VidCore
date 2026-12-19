@@ -17,7 +17,7 @@ extension VideoPresentationTarget {
     /// Direct samples need no task; prepared samples own a cancellable request shared with
     /// any other consumer of this frame's reconstruction.
     func nativeSample(
-        _ frame: VideoFrame, immediately: Bool, orientation: VideoPixelOrientation,
+        _ frame: VideoFrame, immediately: Bool, orientation: VideoPixelOrientation?,
         pip: PictureInPictureSnapshot?
     ) -> NativeSample {
         var preparation: Task<VideoFrame?, Never>?
@@ -28,24 +28,26 @@ extension VideoPresentationTarget {
             let request = VideoPictureRequest()
             pictureRequest = request
             preparation = pictureInPicturePreparationTask(for: frame, snapshot: pip, request: request)
-        } else if usesDirectVideo || DolbyVisionSample.presentsProfile5Natively(
-            frame, orientation: orientation, pictureValues: pictureValues, processing: processing
-        ) {
-            // Preserve the decoded pixels and colour attachments. The system reshapes P5.
-        } else if frame.doviProfile == 5 || frame.reconstruction != nil
-            || DolbyVisionSample.needsPixelPreparation(
+        } else if let orientation {
+            if usesDirectVideo || standbyTakesRawFrames || DolbyVisionSample.presentsProfile5Natively(
                 frame, orientation: orientation, pictureValues: pictureValues, processing: processing
             ) {
-            let reconstructor = metal.reconstructor
-            let request = VideoPictureRequest()
-            pictureRequest = request
-            let requireComposite = isSystemScrub && frame.enhancement != nil
-            preparation = Task.detached(priority: .userInitiated) {
-                await DolbyVisionSample.prepare(
-                    frame, orientation: orientation, pictureValues: pictureValues,
-                    processing: processing, using: reconstructor, request: request,
-                    allowBaseLayerFallback: !requireComposite
-                )
+                // Preserve the decoded pixels and colour attachments. The system reshapes P5.
+            } else if frame.doviProfile == 5 || frame.reconstruction != nil
+                || DolbyVisionSample.needsPixelPreparation(
+                    frame, orientation: orientation, pictureValues: pictureValues, processing: processing
+                ) {
+                let reconstructor = metal.reconstructor
+                let request = VideoPictureRequest()
+                pictureRequest = request
+                let requireComposite = isSystemScrub && frame.enhancement != nil
+                preparation = Task.detached(priority: .userInitiated) {
+                    await DolbyVisionSample.prepare(
+                        frame, orientation: orientation, pictureValues: pictureValues,
+                        processing: processing, using: reconstructor, request: request,
+                        allowBaseLayerFallback: !requireComposite
+                    )
+                }
             }
         }
         return NativeSample(frame: frame, preparation: preparation, request: pictureRequest, immediately: immediately)

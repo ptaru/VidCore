@@ -25,6 +25,7 @@ final class PhoneSession {
     let pictureInPicture = PhonePictureInPicture()
     let airPlay = PhoneAirPlayController()
     let discMenu = DiscMenuController()
+    let subtitleSearch = SubtitleSearchModel()
     /// Where skips add up to until their seek lands; see `seek(by:)`.
     var pendingSkipTarget: Double?
     @ObservationIgnored var skipGeneration: UInt64 = 0
@@ -40,6 +41,7 @@ final class PhoneSession {
     var error: String?
     var share: ShareFile?
     var busy = false
+    private(set) var openingNetwork = false
     /// Sections shown on the video, and the interactive Debug Info panel.
     var debugSections: Set<DebugSection> = [] {
         didSet {
@@ -47,6 +49,10 @@ final class PhoneSession {
             Task { await player.refreshDebugStats() }
         }
     }
+    /// The play queue, shown in the Playlist sheet. Items play through `openDroppedDocument`,
+    /// so each keeps its own document and security scope.
+    let playlist = Playlist()
+    var showsPlaylist = false
     var showsDebugPanel = false {
         didSet { updateDebugVisibility() }
     }
@@ -215,8 +221,10 @@ final class PhoneSession {
         backgroundPauseTask?.cancel()
         backgroundPauseTask = nil
         guard returningFromBackground else { return }
-        if becameActive { returningFromBackground = false }
-        pictureInPicture.stopIfActive()
+        if becameActive {
+            returningFromBackground = false
+            pictureInPicture.stopIfActive()
+        }
     }
 
     func start() async {
@@ -230,6 +238,12 @@ final class PhoneSession {
         startObservingEditsIfNeeded()
         pictureInPicture.attach(player: player, target: surface.output)
         airPlay.attach(to: self)
+        playlist.undoManager = undoManager
+        playlist.onSelect = { [weak self] item in self?.openDroppedDocument?(item.url) }
+        playlist.mayLeaveCurrent = { [weak self] reason in
+            // An edited item that ends by itself waits at its end; the document asks on a user skip.
+            reason == .user || self?.warnsAboutEdits != true
+        }
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--decode-check") { await checkDecoding() }
         #endif
@@ -249,7 +263,7 @@ final class PhoneSession {
     }
 
     func receive(_ url: URL) async {
-        guard url.isFileURL else { return }
+        guard url.isFileURL || ["http", "https", "rtsp"].contains(url.scheme?.lowercased() ?? "") else { return }
         pendingAction = .open(url)
         await drainPending()
     }
@@ -297,13 +311,16 @@ final class PhoneSession {
         clearPlaybackPositions()
     }
 
-    func open(_ url: URL, playlistID: String? = nil) async {
+    func open(_ url: URL, titleID: String? = nil) async {
         guard !busy else {
             // Queue rather than drop: the busy operation's `defer` drains pending actions.
-            if playlistID == nil { pendingAction = .open(url) }
+            if titleID == nil { pendingAction = .open(url) }
             return
         }
-        let sample = url.path.hasPrefix(Bundle.main.bundlePath)
+        let sample = url.isFileURL && url.path.hasPrefix(Bundle.main.bundlePath)
+        let localMedia = url.isFileURL && !sample
+        openingNetwork = !url.isFileURL
+        defer { openingNetwork = false }
         busy = true
         defer {
             busy = false
@@ -312,8 +329,8 @@ final class PhoneSession {
             }
         }
         await tearDown()
-        if url.startAccessingSecurityScopedResource() { access.append(url) }
-        if playlistID == nil && !sample {
+        if url.isFileURL && url.startAccessingSecurityScopedResource() { access.append(url) }
+        if titleID == nil && localMedia {
             // Like the Mac app, a disc with an HDMV or DVD menu opens to it. The menu controller
             // reads the disc from `file`, so set it first and clear it if there is no menu.
             file = url
@@ -331,8 +348,9 @@ final class PhoneSession {
             file = nil
         }
         do {
-            try await player.load(url: url, playlistID: playlistID, discoverSidecarSubtitles: true)
+            try await player.load(url: url, titleID: titleID, discoverSidecarSubtitles: true)
             file = url
+            if localMedia { playlist.noteOpened(url) }
             if let info = player.videoInfo {
                 let context = VideoProcessingProfile.MatchContext(info: info, url: url)
                 activeProfileID = Preferences.processingProfiles.first {
@@ -344,19 +362,22 @@ final class PhoneSession {
             resetDefaultsForLoadedMedia()
             rebaselineEdits()
             startObservingEditsIfNeeded()
-            if !sample {
+            if localMedia {
                 noteRecent(url)
                 if let time = resumePlaybackPositionIfAny(
-                    for: url, playlist: selectedDiscTitle?.playlistName) {
+                    for: url, title: selectedDiscTitle?.titleName) {
                     await player.seek(to: time)
                 }
-            } else if !player.subtitleTracks.isEmpty {
+            } else if sample && !player.subtitleTracks.isEmpty {
                 await player.selectSubtitleTrack(at: 0)
             }
             player.play()
             pictureInPicture.invalidatePlaybackState()
             NowPlayingManager.shared.activate(self)
             #if DEBUG
+            if !url.isFileURL && ProcessInfo.processInfo.arguments.contains("--network-check") {
+                Task { [weak self] in await self?.checkNetworkPlayback(url) }
+            }
             if url.lastPathComponent == "hevc-srt.mkv" && sample && ProcessInfo.processInfo.arguments.contains("--phone-check") {
                 await checkPlayback()
             }
@@ -367,7 +388,10 @@ final class PhoneSession {
             clearEditHistoryAfterClose()
             for url in access { url.stopAccessingSecurityScopedResource() }
             access.removeAll()
-            self.error = error.localizedDescription
+            #if DEBUG
+            if !url.isFileURL { print("NetworkCheck failed", error.localizedDescription) }
+            #endif
+            if !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 
@@ -384,17 +408,20 @@ final class PhoneSession {
 
     /// Stops playback and releases the file. The document view controller hides the player first.
     func closePlayback() async {
+        if openingNetwork { drainTask?.cancel() }
         pendingAction = .close
         await drainPending()
     }
 
     private func tearDown() async {
+        pictureInPicture.stop()
         trackpadScrubber.clear()
         endTrim(applying: nil, commits: false)
         savePlaybackPosition()
         await discMenu.cancel()
         discMenuActive = false
         discMenuOverlay = nil
+        subtitleSearch.reset()
         NowPlayingManager.shared.deactivate(self)
         await airPlay.close()
         await player.close()
@@ -567,7 +594,6 @@ struct PhonePlayer: View {
     @State private var tabletopFold: CGRect?
     @State private var menu: PhoneMenu?
     @State private var moreMenuOpen = false
-    @State private var subtitleAppearanceOpen = false
     @State private var picking = false
     @State private var kind = PhoneImport.subtitles
     /// An import asked for from a popover; the importer opens once the popover has gone.
@@ -595,8 +621,23 @@ struct PhonePlayer: View {
     @Environment(\.displayScale) private var scale
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var horizontalSpace: Bool {
         verticalSizeClass == .compact || horizontalSizeClass == .regular
+    }
+    private var usesFloatingSubtitleSearch: Bool {
+        horizontalSpace && tabletopFold == nil
+    }
+    private var usesFloatingTrackSidebar: Bool {
+        horizontalSpace && tabletopFold == nil
+    }
+    private var isFloatingTracksOpen: Bool {
+        usesFloatingTrackSidebar && menu == .tracks
+    }
+    private var floatingTrackSidebarWidth: CGFloat {
+        horizontalSizeClass == .regular
+            ? min(420, max(360, stageFrame.width * 0.40))
+            : min(380, max(320, stageFrame.width * 0.46))
     }
     private var controlBarMaxWidth: CGFloat { horizontalSpace ? PlayerControlsMetrics.defaultWidth : .infinity }
     private var headerMaxWidth: CGFloat { horizontalSpace ? PlayerControlsMetrics.defaultWidth : .infinity }
@@ -606,24 +647,20 @@ struct PhonePlayer: View {
     /// Pointer reveal is separate from the tap-toggled `controls` state so a hover timeout
     /// never cancels a deliberate choice. Paused hover and hovering the chrome hold it open.
     private var showsControls: Bool {
-        !player.isSelectingWatermarkRegion && !subtitleAppearanceOpen
+        !player.isSelectingWatermarkRegion
             && (controls || pointerRevealActive || (hoveringStage && !session.isPlaying) || hoveringChrome
                 || scrub != nil || session.trackpadPosition != nil || session.isTrimming
-                || menu != nil || moreMenuOpen || session.airPlay.isActive || session.airPlay.isPresentingRoutePicker)
-    }
-
-    /// Keep the regular-width popover's button in the hierarchy while Appearance is open;
-    /// removing its anchor would dismiss the popover. The bar stays invisible and inert.
-    private var holdsPopoverAnchor: Bool {
-        horizontalSizeClass == .regular && subtitleAppearanceOpen && menu == .subtitles
+                || (menu != nil && !isFloatingTracksOpen) || moreMenuOpen
+                || session.airPlay.isActive || session.airPlay.isPresentingRoutePicker)
     }
 
     /// In tabletop the transport sits below the fold, off the picture, so it stays up.
-    private var chromeVisible: Bool { showsControls || holdsPopoverAnchor || tabletopFold != nil }
+    private var chromeVisible: Bool { showsControls || tabletopFold != nil }
 
     private var pointerTrackingAllowed: Bool {
         session.isSceneActive && panel == nil && menu == nil && !session.showsDebugPanel
-            && !session.editPromptPresented && !player.isSelectingWatermarkRegion && !subtitleAppearanceOpen
+            && !session.subtitleSearch.isPresented
+            && !session.editPromptPresented && !player.isSelectingWatermarkRegion
     }
 
     var body: some View {
@@ -645,14 +682,12 @@ struct PhonePlayer: View {
             .onChange(of: player.isSelectingWatermarkRegion) { _, selecting in
                 if selecting { menu = nil; clearPointerHover() }
             }
-            .onChange(of: subtitleAppearanceOpen) { _, open in
-                if open { clearPointerHover() }
-            }
             .phonePlayerKeyboardShortcuts(
                 session: session,
-                isEnabled: panel == nil && menu == nil && !subtitleAppearanceOpen
+                isEnabled: panel == nil && menu == nil
                     && !player.isSelectingWatermarkRegion && !session.editPromptPresented
-                    && !session.showsDebugPanel,
+                    && !session.showsDebugPanel && !session.subtitleSearch.isPresented,
+                onSubtitleSearch: { session.openSubtitleSearch() },
                 onSave: { if session.canSave && !session.isTrimming { session.presentSavePanel() } },
                 onExport: { if session.canExport && !session.isTrimming { panel = .export } },
                 onTrim: { if session.canBeginTrim { withAnimation { session.beginTrim() } } },
@@ -710,12 +745,45 @@ struct PhonePlayer: View {
                 Button("OK") { if session.file == nil { session.closeDocument?() } }
             } message: { Text(session.error ?? "") }
             .sheet(isPresented: Binding(
+                get: { menu == .tracks && !usesFloatingTrackSidebar },
+                set: { if !$0 && menu == .tracks && !usesFloatingTrackSidebar { menu = nil } }
+            )) {
+                PhoneTrackPanel(session: session, isSidebar: false) { menu = nil }
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationContentInteraction(.scrolls)
+                    .modifier(ReportsSheetTop(session: session))
+                    .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+            }
+            .sheet(isPresented: Binding(
+                get: { session.showsPlaylist },
+                set: { session.showsPlaylist = $0 }
+            )) {
+                PhonePlaylistSheet(playlist: session.playlist)
+                    .tint(.accentColor)
+                    .presentationDetents([.medium, .large])
+                    .presentationContentInteraction(.scrolls)
+                    .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+                    .modifier(ReportsSheetTop(session: session))
+            }
+            .sheet(isPresented: Binding(
                 get: { session.showsDebugPanel },
                 set: { session.showsDebugPanel = $0 }
             )) {
                 PhoneDebugPanel(session: session) { session.updateDebugVisibility() }
                     .tint(.accentColor)
                     // A partial sheet like the others, so the picture stays in view above it.
+                    .presentationDetents([.medium, .large])
+                    .presentationContentInteraction(.scrolls)
+                    .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+                    .modifier(ReportsSheetTop(session: session))
+            }
+            .sheet(isPresented: Binding(
+                get: { session.subtitleSearch.isPresented && !usesFloatingSubtitleSearch },
+                set: { if !$0 && !usesFloatingSubtitleSearch { session.closeSubtitleSearch() } }
+            )) {
+                SubtitleSearchView(viewModel: session, presentation: .sheet)
+                    .tint(.accentColor)
                     .presentationDetents([.medium, .large])
                     .presentationContentInteraction(.scrolls)
                     .presentationBackgroundInteraction(.enabled(upThrough: .medium))
@@ -728,6 +796,10 @@ struct PhonePlayer: View {
             .animation(.easeOut(duration: 0.2), value: session.trackpadPosition != nil)
             .persistentSystemOverlays(showsControls ? .automatic : .hidden)
             .task { await session.start() }
+            .onChange(of: player.state == .finished) { _, finished in
+                guard finished, session.file?.isFileURL == true, !session.isTrimming, !session.discMenuActive, !session.warnsAboutEdits else { return }
+                _ = session.playlist.advance(.finished)
+            }
             .onChange(of: session.airPlay.isActive) { _, streaming in
                 if !streaming {
                     Task { await session.drainPending() }
@@ -762,8 +834,17 @@ struct PhonePlayer: View {
                 session.publishPlayback()
                 session.pictureInPicture.invalidatePlaybackState()
             }
-            .onChange(of: session.selectedPlaylistID) { _, _ in
+            .onChange(of: session.selectedTitleID) { _, _ in
                 session.discardEditHistory()
+                session.subtitleSearch.reset()
+            }
+            .onChange(of: player.subtitleTracks.count) { _, _ in
+                if session.subtitleSearch.isPresented {
+                    session.subtitleSearch.refreshTracksIfNeeded(
+                        player: player,
+                        currentTime: session.currentTime
+                    )
+                }
             }
             .onChange(of: player.playbackRate) { _, _ in
                 session.publishPlayback()
@@ -820,7 +901,7 @@ struct PhonePlayer: View {
             PhoneTransport(session: session, landscape: horizontalSpace && tabletopFold == nil,
                            fillsHeight: tabletopFold != nil,
                            scrub: $scrub, activity: $activity,
-                           menu: $menu, subtitleAppearanceOpen: $subtitleAppearanceOpen)
+                           menu: $menu)
                 .frame(maxWidth: tabletopFold == nil ? controlBarMaxWidth : .infinity)
                 .onHover { chromeHoverChanged($0) }
         }
@@ -836,6 +917,20 @@ struct PhonePlayer: View {
     private var canZoom: Bool {
         session.file != nil && player.videoInfo.map { $0.width > 0 } == true && !session.airPlay.isActive
             && session.discMenuOverlay == nil && !player.isSelectingWatermarkRegion
+    }
+
+    private var showsPausedLiveText: Bool {
+        guard (player.state == .paused || player.state == .ready),
+              player.hasCurrentFrame,
+              player.viewFraming.isFit,
+              scrub == nil, panel == nil, menu == nil,
+              !session.isScrubbing, !session.isTrimming, !session.busy,
+              !session.airPlay.isActive, !session.pictureInPicture.isActive,
+              session.discMenuOverlay == nil, !player.isSelectingWatermarkRegion,
+              !session.showsDebugPanel, !session.subtitleSearch.isPresented
+        else { return false }
+        if case .split = player.pictureAdjustments.comparison { return false }
+        return true
     }
 
     private func phoneZoom(in proxy: GeometryProxy) -> PhoneZoom {
@@ -873,7 +968,7 @@ struct PhonePlayer: View {
                     PhoneVideo(
                         screen: session.surface,
                         canBeginScrub: {
-                            !hoveringChrome && scrub == nil && panel == nil && menu == nil && !subtitleAppearanceOpen
+                            !hoveringChrome && scrub == nil && panel == nil && menu == nil
                                 && session.discMenuOverlay == nil && !session.isTrimming && !session.isScrubbing
                                 && !session.busy && !session.airPlay.isActive && !player.isSelectingWatermarkRegion
                                 && player.duration.isFinite && player.duration > 0
@@ -881,7 +976,7 @@ struct PhonePlayer: View {
                         isCoasting: { session.trackpadScrubber.isCoasting },
                         onScrubBegan: { timestamp in
                             session.beginVideoScrub(timestamp: timestamp) {
-                                scrub == nil && panel == nil && menu == nil && !subtitleAppearanceOpen
+                                scrub == nil && panel == nil && menu == nil
                             }
                         },
                         onScrubChanged: { delta, timestamp in
@@ -892,7 +987,7 @@ struct PhonePlayer: View {
                         },
                         onScrollBegan: { timestamp in
                             session.beginVideoScrub(timestamp: timestamp) {
-                                scrub == nil && panel == nil && menu == nil && !subtitleAppearanceOpen
+                                scrub == nil && panel == nil && menu == nil
                                     && !session.discMenuActive
                             }
                         },
@@ -937,12 +1032,25 @@ struct PhonePlayer: View {
                         DiscOverlay(overlay: overlay, menu: session.discMenu)
                             .aspectRatio(max(0.1, player.effectiveDisplayAspectRatio), contentMode: .fit)
                     }
-                    Group {
-                        SubtitleView(subtitle: player.currentSubtitle, appearance: player.subtitleAppearance)
-                        SubtitleView(subtitle: player.currentSecondarySubtitle, appearance: player.secondarySubtitleAppearance)
+                    if showsPausedLiveText {
+                        PhoneLiveTextOverlay(player: player)
                     }
-                    .aspectRatio(max(0.1, player.effectiveDisplayAspectRatio), contentMode: .fit)
-                    .allowsHitTesting(false)
+                    if !session.pictureInPicture.isActive {
+                        Group {
+                            SubtitleView(
+                                subtitle: player.currentSubtitle,
+                                appearance: player.subtitleAppearance,
+                                allowsTextSelection: showsPausedLiveText
+                            )
+                            SubtitleView(
+                                subtitle: player.currentSecondarySubtitle,
+                                appearance: player.secondarySubtitleAppearance,
+                                allowsTextSelection: showsPausedLiveText
+                            )
+                        }
+                        .aspectRatio(max(0.1, player.effectiveDisplayAspectRatio), contentMode: .fit)
+                        .allowsHitTesting(showsPausedLiveText)
+                    }
                     if session.discMenuOverlay == nil {
                         PhoneCompareOverlay(player: player)
                     }
@@ -977,10 +1085,11 @@ struct PhonePlayer: View {
                 }
                 .onTapGesture {
                     // A tap beside an open sheet closes it, as tapping outside a menu does.
-                    if menu != nil || panel != nil || session.showsDebugPanel {
+                    if menu != nil || panel != nil || session.showsDebugPanel || session.subtitleSearch.isPresented {
                         menu = nil
                         panel = nil
                         session.showsDebugPanel = false
+                        session.closeSubtitleSearch()
                         activity = UUID()
                         return
                     }
@@ -1068,8 +1177,8 @@ struct PhonePlayer: View {
                         // A width-capped header centres on the screen, not between uneven side insets;
                         // in portrait it keeps clear of a camera in the side inset (iPhone Duo closed).
                         .ignoresSafeArea(.container, edges: horizontalSpace ? .horizontal : [])
-                        .opacity(showsControls || holdsPopoverAnchor ? 1 : 0)
-                        .allowsHitTesting(showsControls || holdsPopoverAnchor)
+                        .opacity(showsControls ? 1 : 0)
+                        .allowsHitTesting(showsControls)
                     GeometryReader { bar in
                         // Below the fold the transport centres in the lower half.
                         let belowFold = tabletopFold.map { $0.maxY - bar.frame(in: .global).minY } ?? 0
@@ -1077,7 +1186,7 @@ struct PhonePlayer: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity,
                                    alignment: tabletopFold == nil ? .bottom : .center)
                             // Outside the bar's glass, and as wide as the stage.
-                            .timelinePreviewOverlay(viewModel: session, hidden: subtitleAppearanceOpen)
+                            .timelinePreviewOverlay(viewModel: session, hidden: false)
                             .padding(.top, max(0, belowFold))
                     }
                         .padding(.horizontal, 16).padding(.vertical, 6)
@@ -1085,10 +1194,38 @@ struct PhonePlayer: View {
                         // transport centres on the screen, and in portrait spans its full width.
                         .ignoresSafeArea(.container, edges: .horizontal)
                 }
-                .opacity(subtitleAppearanceOpen || !chromeVisible ? 0 : 1)
-                .allowsHitTesting(!subtitleAppearanceOpen && chromeVisible)
-                .accessibilityHidden(subtitleAppearanceOpen || !chromeVisible)
+                .opacity(!chromeVisible ? 0 : 1)
+                .allowsHitTesting(chromeVisible)
+                .accessibilityHidden(!chromeVisible)
                 .transition(.opacity)
+            }
+            if isFloatingTracksOpen {
+                PhoneTrackPanel(session: session, isSidebar: true) { menu = nil }
+                    .frame(width: floatingTrackSidebarWidth)
+                    .padding(.vertical, 10)
+                    .padding(.trailing, 10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .scale(scale: 0.95, anchor: .trailing).combined(with: .opacity)
+                    )
+            }
+            if usesFloatingSubtitleSearch && session.subtitleSearch.isPresented {
+                let trailingInset: CGFloat = isFloatingTracksOpen ? floatingTrackSidebarWidth + 10 : 0
+                let cardWidth = min(360, max(240, min(stageFrame.width * 0.44, stageFrame.width - trailingInset - 24)))
+                let cardMaxHeight = min(420, max(200, stageFrame.height - 80))
+                SubtitleSearchView(viewModel: session, maxCardHeight: cardMaxHeight, presentation: .floatingCard)
+                    .frame(width: cardWidth)
+                    .padding(.top, 12)
+                    .padding(.trailing, 12 + trailingInset)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .tint(.accentColor)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .scale(scale: 0.95, anchor: .topTrailing).combined(with: .opacity)
+                    )
             }
             if session.busy && panel == nil { ProgressView().controlSize(.large) }
             if isDropTargeted {
@@ -1105,6 +1242,18 @@ struct PhonePlayer: View {
             }
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { stageFrame = $0 }
+        .animation(
+            reduceMotion
+                ? .easeInOut(duration: 0.15)
+                : .spring(response: 0.24, dampingFraction: 0.86),
+            value: session.subtitleSearch.isPresented && usesFloatingSubtitleSearch
+        )
+        .animation(
+            reduceMotion
+                ? .easeInOut(duration: 0.15)
+                : .spring(response: 0.24, dampingFraction: 0.86),
+            value: isFloatingTracksOpen
+        )
         .onChange(of: chromeVisible, initial: true) { _, visible in
             if visible { chromeLingers = true; return }
             Task { @MainActor in
@@ -1198,7 +1347,7 @@ struct PhonePlayer: View {
     }
 
     private func requestImport(_ kind: PhoneImport) {
-        if menu == nil {
+        if menu == nil || isFloatingTracksOpen {
             self.kind = kind
             picking = true
         } else {
@@ -1253,7 +1402,7 @@ struct PhonePlayer: View {
         .playbackControlBackground(in: Circle(), interactive: true)
         .headerButtonHoverEffect()
         .accessibilityLabel("Back")
-        .disabled(session.busy)
+        .disabled(session.busy && !session.openingNetwork)
     }
 
     private var headerTitle: some View {
@@ -1524,8 +1673,15 @@ private struct PhoneMoreMenuButton: UIViewRepresentable {
                     format.saveAsPreferred(forHDR: captureHDR)
                 }
             }
+            let searchSubtitlesAction = UIAction(
+                title: "Search Subtitles…",
+                image: UIImage(systemName: "magnifyingglass")
+            ) { _ in
+                session.openSubtitleSearch()
+            }
             return [
                 playbackMenu,
+                searchSubtitlesAction,
                 undoAction,
                 redoAction,
             ] + showOriginal + [
@@ -1565,6 +1721,9 @@ private struct PhoneMoreMenuButton: UIViewRepresentable {
                     self.parent.panel = .export
                 },
                 informationMenu,
+                UIAction(title: "Playlist…", image: UIImage(systemName: "list.bullet")) { _ in
+                    session.showsPlaylist = true
+                },
                 UIAction(title: "Settings", image: UIImage(systemName: "gear")) { _ in
                     self.parent.panel = .settings
                 },
@@ -1585,7 +1744,6 @@ struct PhoneTransport: View {
     @Binding var scrub: Double?
     @Binding var activity: UUID
     @Binding var menu: PhoneMenu?
-    @Binding var subtitleAppearanceOpen: Bool
     @State private var touch = ScrubTouch()
     @AppStorage("showRemainingTime") private var showRemaining = true
     @AppStorage("showTimelinePreviews") private var showTimelinePreviews = true
@@ -1618,9 +1776,13 @@ struct PhoneTransport: View {
                     }
                     .frame(height: PlayerControlsMetrics.transportRowHeight)
                     HStack(spacing: PlayerControlsMetrics.timelineSpacing) {
-                        elapsed
-                        timeline
-                        trailingTime
+                        if streamingOnly {
+                            streamLabel
+                        } else {
+                            elapsed
+                            timeline
+                            trailingTime
+                        }
                     }
                     .frame(height: PlayerControlsMetrics.timelineRowHeight)
                     // In the bar's bottom margin, clear of the row above.
@@ -1646,10 +1808,14 @@ struct PhoneTransport: View {
                     transport(large: true).scaleEffect(fillsHeight ? 1.6 : 1)
                     if fillsHeight { Spacer(minLength: 0) }
                     VStack(spacing: 0) {
-                        timeline
-                        HStack { elapsed; Spacer(); trailingTime }
-                            .padding(.top, -8)
-                            .overlay { speedLabel }
+                        if streamingOnly {
+                            streamLabel
+                        } else {
+                            timeline
+                            HStack { elapsed; Spacer(); trailingTime }
+                                .padding(.top, -8)
+                                .overlay { speedLabel }
+                        }
                     }
                     // Slide the track up into the gap below the transport, keeping the
                     // timestamps where they were so the extra space sits above them.
@@ -1680,6 +1846,15 @@ struct PhoneTransport: View {
     }
     private var disabled: Bool { player.state == .idle || player.state == .loading }
 
+    private var streamingOnly: Bool { session.file?.isFileURL == false && !player.canSeek }
+
+    private var streamLabel: some View {
+        Label("Streaming", systemImage: "antenna.radiowaves.left.and.right")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+    }
+
     private var timeline: some View {
         RelativeSlider(
             value: position + range.lowerBound, range: range, chapters: player.chapters.map(\.startTime),
@@ -1705,7 +1880,7 @@ struct PhoneTransport: View {
             if !enabled { hover = nil }
         }
         // A disc menu loops a clip with no meaningful timeline, and seeking it is refused anyway.
-        .disabled(player.duration <= 0 || inDiscMenu)
+        .disabled(!player.canSeek || player.duration <= 0 || inDiscMenu)
         .opacity(inDiscMenu ? 0.4 : 1)
     }
 
@@ -1771,13 +1946,27 @@ struct PhoneTransport: View {
             onSeekForward: {
                 activity = UUID()
                 session.skip(by: 5)
-            }
+            },
+            onPreviousItem: session.file?.isFileURL == true && session.playlist.count > 1 ? {
+                activity = UUID()
+                // Like the Mac: restart the item first unless it has only just begun.
+                if player.currentTime > 3 || !session.playlist.hasPrevious {
+                    Task { await player.seek(to: player.playbackRange.lowerBound) }
+                } else {
+                    _ = session.playlist.goBack()
+                }
+            } : nil,
+            onNextItem: session.file?.isFileURL == true && session.playlist.count > 1 ? {
+                activity = UUID()
+                _ = session.playlist.advance(.user)
+            } : nil,
+            canSeek: player.canSeek
         )
     }
 
     private var tools: some View {
         PhoneTrackButtons(session: session, compact: !landscape,
-                          menu: $menu, subtitleAppearanceOpen: $subtitleAppearanceOpen) { activity = UUID() }
+                          menu: $menu) { activity = UUID() }
             .disabled(disabled)
     }
 

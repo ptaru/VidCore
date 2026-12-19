@@ -119,10 +119,22 @@ public actor AudioEngineRenderer: AudioRendering {
         firstEnqueuedPTS = nil
     }
 
+    /// The latest requested playback state; the actor hop applies this, not its arguments, so
+    /// out-of-order tasks still end at the latest state.
+    private nonisolated let requestedPlaybackState = OSAllocatedUnfairLock(
+        initialState: (isPlaying: false, rate: 1.0)
+    )
+
     public nonisolated func setPlaybackState(isPlaying: Bool, rate: Double) {
+        requestedPlaybackState.withLock { $0 = (isPlaying: isPlaying, rate: rate) }
         Task {
-            await _setPlaybackState(isPlaying: isPlaying, rate: rate)
+            await applyRequestedPlaybackState()
         }
+    }
+
+    private func applyRequestedPlaybackState() {
+        let state = requestedPlaybackState.withLock { $0 }
+        _setPlaybackState(isPlaying: state.isPlaying, rate: state.rate)
     }
 
     private func _setPlaybackState(isPlaying: Bool, rate: Double) {

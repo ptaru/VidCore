@@ -7,10 +7,15 @@
 
 @interface PixelFormatConverter ()
 @property(nonatomic, assign) SwsContext *swsContext;
+@property(nonatomic, assign) int swsWidth;
+@property(nonatomic, assign) int swsHeight;
+@property(nonatomic, assign) enum AVPixelFormat swsFormat;
 @property(nonatomic, assign) CVPixelBufferPoolRef i420BufferPool;
 @property(nonatomic, assign) CVPixelBufferPoolRef p010BufferPool;
-@property(nonatomic, assign) int poolWidth;
-@property(nonatomic, assign) int poolHeight;
+@property(nonatomic, assign) int i420PoolWidth;
+@property(nonatomic, assign) int i420PoolHeight;
+@property(nonatomic, assign) int p010PoolWidth;
+@property(nonatomic, assign) int p010PoolHeight;
 @property(nonatomic, assign) BOOL hasCreatedP010Pool;
 @end
 
@@ -20,10 +25,15 @@
   self = [super init];
   if (self) {
     _swsContext = NULL;
+    _swsWidth = 0;
+    _swsHeight = 0;
+    _swsFormat = AV_PIX_FMT_NONE;
     _i420BufferPool = NULL;
     _p010BufferPool = NULL;
-    _poolWidth = 0;
-    _poolHeight = 0;
+    _i420PoolWidth = 0;
+    _i420PoolHeight = 0;
+    _p010PoolWidth = 0;
+    _p010PoolHeight = 0;
     _hasCreatedP010Pool = NO;
   }
   return self;
@@ -64,8 +74,8 @@ static BOOL ChromaPlaneFits(CVPixelBufferRef buffer, size_t plane,
 /// Copies planes into an IOSurface-backed pool buffer that Metal can sample.
 - (nullable CVPixelBufferRef)convertYUV420PFrame:(AVFrame *)frame {
 
-  if (!_i420BufferPool || _poolWidth != frame->width ||
-      _poolHeight != frame->height) {
+  if (!_i420BufferPool || _i420PoolWidth != frame->width ||
+      _i420PoolHeight != frame->height) {
     if (_i420BufferPool) {
       CVPixelBufferPoolRelease(_i420BufferPool);
       _i420BufferPool = NULL;
@@ -91,8 +101,8 @@ static BOOL ChromaPlaneFits(CVPixelBufferRef buffer, size_t plane,
       return NULL;
     }
 
-    _poolWidth = frame->width;
-    _poolHeight = frame->height;
+    _i420PoolWidth = frame->width;
+    _i420PoolHeight = frame->height;
   }
 
   CVPixelBufferRef pixelBuffer = NULL;
@@ -148,8 +158,8 @@ static BOOL ChromaPlaneFits(CVPixelBufferRef buffer, size_t plane,
 
 - (nullable CVPixelBufferRef)convertYUV420P10LEFrame:(AVFrame *)frame {
   // Pool P010 buffers lazily on the first 10-bit frame to avoid 4K HDR allocation churn.
-  if (!_hasCreatedP010Pool || !_p010BufferPool || _poolWidth != frame->width ||
-      _poolHeight != frame->height) {
+  if (!_hasCreatedP010Pool || !_p010BufferPool || _p010PoolWidth != frame->width ||
+      _p010PoolHeight != frame->height) {
     if (_p010BufferPool) {
       CVPixelBufferPoolRelease(_p010BufferPool);
       _p010BufferPool = NULL;
@@ -175,8 +185,8 @@ static BOOL ChromaPlaneFits(CVPixelBufferRef buffer, size_t plane,
       return NULL;
     }
 
-    _poolWidth = frame->width;
-    _poolHeight = frame->height;
+    _p010PoolWidth = frame->width;
+    _p010PoolHeight = frame->height;
     _hasCreatedP010Pool = YES;
   }
 
@@ -244,14 +254,25 @@ static BOOL ChromaPlaneFits(CVPixelBufferRef buffer, size_t plane,
 
 - (nullable CVPixelBufferRef)convertOtherFormatFrame:(AVFrame *)frame {
   // Fallback path: most software decoding outputs YUV420P.
-  if (!_swsContext) {
+  if (!_swsContext || _swsWidth != frame->width || _swsHeight != frame->height ||
+      _swsFormat != (enum AVPixelFormat)frame->format) {
+    if (_swsContext) {
+      sws_freeContext(_swsContext);
+      _swsContext = NULL;
+    }
     _swsContext = sws_getContext(frame->width, frame->height,
                                  (enum AVPixelFormat)frame->format,
                                  frame->width, frame->height, AV_PIX_FMT_NV12,
                                  SWS_BILINEAR, NULL, NULL, NULL);
     if (!_swsContext) {
+      _swsWidth = 0;
+      _swsHeight = 0;
+      _swsFormat = AV_PIX_FMT_NONE;
       return NULL;
     }
+    _swsWidth = frame->width;
+    _swsHeight = frame->height;
+    _swsFormat = (enum AVPixelFormat)frame->format;
   }
 
   NSDictionary *nv12Attributes = @{
@@ -269,7 +290,10 @@ static BOOL ChromaPlaneFits(CVPixelBufferRef buffer, size_t plane,
     return NULL;
   }
 
-  CVPixelBufferLockBaseAddress(pixelBuffer, 0);
+  if (CVPixelBufferLockBaseAddress(pixelBuffer, 0) != kCVReturnSuccess) {
+    CVPixelBufferRelease(pixelBuffer);
+    return NULL;
+  }
 
   uint8_t *yPlane =
       (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0);
@@ -294,6 +318,9 @@ static BOOL ChromaPlaneFits(CVPixelBufferRef buffer, size_t plane,
     sws_freeContext(_swsContext);
     _swsContext = NULL;
   }
+  _swsWidth = 0;
+  _swsHeight = 0;
+  _swsFormat = AV_PIX_FMT_NONE;
 
   if (_i420BufferPool) {
     CVPixelBufferPoolFlush(_i420BufferPool,
@@ -310,8 +337,10 @@ static BOOL ChromaPlaneFits(CVPixelBufferRef buffer, size_t plane,
     _hasCreatedP010Pool = NO;
   }
 
-  _poolWidth = 0;
-  _poolHeight = 0;
+  _i420PoolWidth = 0;
+  _i420PoolHeight = 0;
+  _p010PoolWidth = 0;
+  _p010PoolHeight = 0;
 }
 
 @end

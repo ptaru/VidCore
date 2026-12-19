@@ -8,6 +8,9 @@ public struct HardwareCodecs: Equatable, Sendable {
     public var decodeVP9 = true
     public var decodeAV1 = true
     public var decodeProRes = true
+    /// VideoToolbox's MPEG-2 software decoder. Off by default: it is slower and uses more
+    /// CPU and memory than FFmpeg's decoder on Apple silicon.
+    public var decodeMPEG2 = false
     public var encodeH264 = true
     public var encodeHEVC = true
     public var encodeProRes = true
@@ -33,6 +36,7 @@ public struct HardwareCodecs: Equatable, Sendable {
         read("\(prefix)VP9", into: &codecs.decodeVP9)
         read("\(prefix)AV1", into: &codecs.decodeAV1)
         read("\(prefix)ProRes", into: &codecs.decodeProRes)
+        read("\(prefix)MPEG2", into: &codecs.decodeMPEG2)
         read("hardwareEncodeH264", into: &codecs.encodeH264)
         read("hardwareEncodeHEVC", into: &codecs.encodeHEVC)
         read("hardwareEncodeProRes", into: &codecs.encodeProRes)
@@ -40,7 +44,8 @@ public struct HardwareCodecs: Equatable, Sendable {
     }
 
     var decoderConfiguration: [String: Bool] {
-        ["h264": decodeH264, "hevc": decodeHEVC, "vp9": decodeVP9, "av1": decodeAV1, "prores": decodeProRes]
+        ["h264": decodeH264, "hevc": decodeHEVC, "vp9": decodeVP9, "av1": decodeAV1, "prores": decodeProRes,
+         "mpeg2": decodeMPEG2]
     }
 
     func encodesInHardware(_ codec: ExportVideoCodec) -> Bool {

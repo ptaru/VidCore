@@ -678,12 +678,12 @@ struct PlayerTrimView: View {
         }
         let url = viewModel.url
         let streamIndex = viewModel.player.decoder?.selectedVideoStreamIndex ?? -1
-        let playlistID = viewModel.selectedPlaylistID
+        let titleID = viewModel.selectedTitleID
         let duration = duration
         let (images, output) = AsyncStream.makeStream(of: (Int, CGImage).self)
         let worker = Task.detached(priority: .utility) {
             defer { output.finish() }
-            await TimelineThumbnails.withThumbnailDecoder(url: url, streamIndex: streamIndex, playlistID: playlistID) { decoder, capture in
+            await TimelineThumbnails.withThumbnailDecoder(url: url, streamIndex: streamIndex, titleID: titleID) { decoder, capture in
                 for index in 0..<count {
                     guard !Task.isCancelled else { break }
                     let time = duration * (Double(index) + 0.5) / Double(count)
@@ -710,12 +710,12 @@ struct PlayerTrimView: View {
         precisionFailures = []
         let url = viewModel.url
         let streamIndex = viewModel.player.decoder?.selectedVideoStreamIndex ?? -1
-        let playlistID = viewModel.selectedPlaylistID
+        let titleID = viewModel.selectedTitleID
         let (requests, requestOutput) = AsyncStream.makeStream(of: Double.self)
         let (results, resultOutput) = AsyncStream.makeStream(of: CGImage?.self)
         let worker = Task.detached(priority: .userInitiated) {
             defer { resultOutput.finish() }
-            await TimelineThumbnails.withThumbnailDecoder(url: url, streamIndex: streamIndex, playlistID: playlistID) { decoder, capture in
+            await TimelineThumbnails.withThumbnailDecoder(url: url, streamIndex: streamIndex, titleID: titleID) { decoder, capture in
                 // Tiles need only a little read-ahead, not the player's scrub cache.
                 let scrubSession = decoder.makeScrubSession(maxCachedBytes: 128 * 1024 * 1024)
                 for await time in requests {

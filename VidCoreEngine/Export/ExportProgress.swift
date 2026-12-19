@@ -55,6 +55,7 @@ public struct ExportOutcome: Sendable, Equatable {
 
 public enum ExportError: LocalizedError, Equatable {
     case invalidSettings([String])
+    case alreadyRunning
     case outputIsSource
     case emptyOutput
     case noVideo
@@ -75,6 +76,7 @@ public enum ExportError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .invalidSettings(let messages): messages.joined(separator: "\n")
+        case .alreadyRunning: "This exporter is already running."
         case .outputIsSource: "The export can't replace the file it's exported from. Choose another name."
         case .emptyOutput: "The export finished but wrote nothing."
         case .noVideo: "The file has no video to export."

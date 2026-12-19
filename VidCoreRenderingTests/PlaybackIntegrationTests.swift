@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreVideo
+import Network
 import XCTest
 @testable import VidCoreEngine
 
@@ -36,6 +37,115 @@ final class PlaybackIntegrationTests: XCTestCase {
     private func assertNoError(_ player: MediaPlayer, file: StaticString = #filePath, line: UInt = #line) {
         if case .error(let error) = player.state {
             XCTFail("Player error: \(error)", file: file, line: line)
+        }
+    }
+
+    func testOutOfBoundsEditsDiscardEmptyIntersections() {
+        let player = MediaPlayer()
+        player.duration = 60
+        player.setEditRange(-5...10)
+        XCTAssertEqual(player.editRange, 0...10)
+        player.setEditRange(90...100)
+        XCTAssertNil(player.editRange)
+        player.setEditRange(-10 ... -5)
+        XCTAssertNil(player.editRange)
+        player.setEditRange(60...90)
+        XCTAssertNil(player.editRange)
+    }
+
+    /// A sequential HTTP origin. Hold the first response until the test has closed the player.
+    func testCloseDuringNetworkOpenAndSequentialReplay() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await FixtureClip.write(to: url, seconds: 1, fastStart: true)
+        let data = try Data(contentsOf: url)
+        let server = try SequentialOrigin(data: data)
+        defer { server.listener.cancel() }
+        await waitUntil("loopback listener") { (server.listener.port?.rawValue ?? 0) > 0 }
+        let port = try XCTUnwrap(server.listener.port)
+        let remote = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port.rawValue)/clip.mov"))
+        let player = MediaPlayer()
+        let open = Task { try await player.load(url: remote) }
+        await waitUntil("pending network open") { server.pending != nil }
+        await player.close()
+        server.release()
+        do {
+            try await open.value
+            XCTFail("Closed player accepted a late network load")
+        } catch is CancellationError {}
+        XCTAssertEqual(player.state, .idle)
+        XCTAssertNil(player.decoder)
+
+        try await player.load(url: remote)
+        let first = try XCTUnwrap(player.decoder)
+        XCTAssertFalse(player.canSeek)
+        player.play()
+        await waitUntil("sequential EOF") { player.state == .finished }
+        player.play()
+        await waitUntil("reopened stream") {
+            player.decoder !== first && player.state == .playing && player.currentTime > 0.1
+        }
+        await player.close()
+    }
+
+    func testExternalAudioDiscoveryCannotFollowAReplacementDecoder() async throws {
+        let local = try await clip()
+        let audio = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: audio) }
+        try await FixtureClip.write(to: audio, seconds: 1, fastStart: true)
+        let server = try SequentialOrigin(data: Data(contentsOf: audio))
+        defer { server.listener.cancel() }
+        await waitUntil("loopback listener") { (server.listener.port?.rawValue ?? 0) > 0 }
+        let port = try XCTUnwrap(server.listener.port)
+        let remote = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port.rawValue)/audio.mov"))
+        let player = MediaPlayer()
+        try await player.load(url: local)
+        let discovery = Task { await player.loadExternalAudio([remote]) }
+        await waitUntil("pending audio discovery") { server.pending != nil }
+        await player.close()
+        try await player.load(url: local)
+        server.release()
+        let failures = await discovery.value
+        XCTAssertTrue(failures.isEmpty)
+        XCTAssertTrue(player.externalAudioTracks.isEmpty)
+        XCTAssertEqual(player.audioTracks.count, 2)
+        let retry = await player.loadExternalAudio([remote])
+        XCTAssertTrue(retry.isEmpty, "\(retry)")
+        XCTAssertEqual(player.externalAudioTracks.count, 2)
+        await player.close()
+    }
+
+    @MainActor private final class SequentialOrigin {
+        let listener: NWListener
+        var pending: NWConnection?
+        private let response: Data
+        private var holding = true
+
+        init(data: Data) throws {
+            let params = NWParameters.tcp
+            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+            listener = try NWListener(using: params)
+            response = Data("HTTP/1.1 200 OK\r\nContent-Type: video/quicktime\r\nContent-Length: \(data.count)\r\nConnection: close\r\n\r\n".utf8) + data
+            listener.newConnectionHandler = { [weak self] connection in
+                connection.start(queue: .main)
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] _, _, _, _ in
+                    Task { @MainActor [weak self] in
+                        guard let self else { connection.cancel(); return }
+                        if holding { pending = connection } else { respond(connection) }
+                    }
+                }
+            }
+            listener.start(queue: .main)
+        }
+
+        func release() {
+            holding = false
+            if let pending { respond(pending) }
+            pending = nil
+        }
+
+        private func respond(_ connection: NWConnection) {
+            connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
         }
     }
 
@@ -382,8 +492,9 @@ final class PlaybackIntegrationTests: XCTestCase {
 /// A 320×240 H.264 clip with two AAC tracks (440/660 Hz). Frame `n` is flat grey `n * 5 % 256`;
 /// `textured` clips draw a checkerboard shifted by `n` pixels so scalers have edges to differ on.
 enum FixtureClip {
-    static func write(to url: URL, seconds: Int, textured: Bool = false) async throws {
+    static func write(to url: URL, seconds: Int, textured: Bool = false, fastStart: Bool = false) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        writer.shouldOptimizeForNetworkUse = fastStart
         let fps: Int32 = 24
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,

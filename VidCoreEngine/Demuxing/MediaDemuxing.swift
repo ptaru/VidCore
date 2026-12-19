@@ -6,8 +6,8 @@ import os
 /// when native demuxing is on. `MediaDecoder` reads metadata in setup then uses it only via
 /// `DemuxerActor`; abort and timeout methods may be called from any thread.
 protocol MediaDemuxing: AnyObject, Sendable {
-    var discTitles: [DiscPlaylist] { get }
-    var selectedPlaylistID: String? { get }
+    var discTitles: [DiscTitleDescriptor] { get }
+    var selectedTitleID: String? { get }
     var supportsDiscMenu: Bool { get }
     var videoStreamIndex: Int32 { get }
     var timeBaseNum: Int32 { get }
@@ -86,16 +86,16 @@ public enum NativeMatroskaDemuxing {
 
     /// A demuxer for `url`: `MKVDemuxer` for Matroska when native demuxing is on, falling back
     /// to libavformat for anything else.
-    static func makeDemuxer(url: URL, videoStreamIndex: Int32 = -1, playlistID: String? = nil) throws -> any MediaDemuxing {
-        try makeDemuxerWithSummary(url: url, videoStreamIndex: videoStreamIndex, playlistID: playlistID).demuxer
+    static func makeDemuxer(url: URL, videoStreamIndex: Int32 = -1, titleID: String? = nil) throws -> any MediaDemuxing {
+        try makeDemuxerWithSummary(url: url, videoStreamIndex: videoStreamIndex, titleID: titleID).demuxer
     }
 
     /// `makeDemuxer`, with which demuxer was chosen and why, for diagnostics.
     static func makeDemuxerWithSummary(
-        url: URL, videoStreamIndex: Int32 = -1, playlistID: String? = nil
+        url: URL, videoStreamIndex: Int32 = -1, titleID: String? = nil
     ) throws -> (demuxer: any MediaDemuxing, summary: DemuxerSummary) {
         var fallbackReason: String?
-        if playlistID == nil, isEnabled, handles(url) {
+        if titleID == nil, isEnabled, handles(url) {
             do {
                 let demuxer = try MKVDemuxer(url: url, videoStreamIndex: videoStreamIndex)
                 return (demuxer, DemuxerSummary(name: DemuxerSummary.nativeName, index: demuxer.indexDescription, fallbackReason: nil))
@@ -104,7 +104,7 @@ public enum NativeMatroskaDemuxing {
                 Logger(subsystem: "uk.tarun.vidcore", category: "MKVDemuxer").notice("Native Matroska demuxing unavailable, using libavformat: \(fallbackReason ?? "", privacy: .public)")
             }
         }
-        let demuxer = try FFmpegDemuxer(url: url, videoStreamIndex: videoStreamIndex, playlistID: playlistID)
+        let demuxer = try FFmpegDemuxer(url: url, videoStreamIndex: videoStreamIndex, titleID: titleID)
         return (demuxer, DemuxerSummary(name: DemuxerSummary.libavformatName, index: nil, fallbackReason: fallbackReason))
     }
 

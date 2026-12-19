@@ -7,7 +7,7 @@ import os
 /// Renders processed pictures with burned-in subtitles into SDR BGRA sample buffers for
 /// Picture in Picture only (inline playback never touches this actor). PiP cannot apply
 /// HDR/Dolby Vision, VideoToolbox pre-queue enhancements, smooth-motion blending or temporal
-/// deinterlacing (spatial still rule only); on failure the caller falls back to the raw or
+/// deinterlacing (spatial only, decided from cadence history); on failure the caller falls back to the raw or
 /// native-prepared sample so playback never blanks.
 actor PictureInPictureCompositor {
     private struct OverlayCache {
@@ -71,13 +71,10 @@ actor PictureInPictureCompositor {
         guard let engine = makeEngine(),
               let output = makeOutputBuffer(size: snapshot.outputSize) else { return nil }
         let colorSpace = outputColorSpace(for: snapshot)
-        // Frames from the decoding worker have no deinterlace decision yet; apply the spatial
-        // still rule here (temporal history is unavailable in PiP).
-        let renderFrame = frame.deinterlace == nil
-            ? DeinterlaceSequencer.still(frame, settings: snapshot.picture.deinterlace)
-            : frame
+        // PictureInPicturePresentation.deinterlaced(_:snapshot:) already decided deinterlacing
+        // from the stream's cadence history.
         guard let command = engine.renderPictureInPicture(
-            renderFrame, into: output, size: snapshot.outputSize, geometry: snapshot.geometry,
+            frame, into: output, size: snapshot.outputSize, geometry: snapshot.geometry,
             hints: snapshot.hints, picture: snapshot.picture, colorSpace: colorSpace,
             toneMapsToSDR: snapshot.toneMapsToSDR, frameBudget: snapshot.frameBudget
         ) else { return nil }
@@ -222,7 +219,7 @@ extension RenderingEngine {
         guard let command = render(
             frame, to: target, geometry: geometry, hints: hints, picture: picture
         ) else { return nil }
-        command.retain(untilCompleted: cvTexture, output)
+        command.retain(untilCompleted: cvTexture, output, textureCache)
         return command
     }
 }

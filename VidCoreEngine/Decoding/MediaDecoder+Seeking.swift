@@ -544,6 +544,8 @@ extension MediaDecoder {
         guard started else { throw CancellationError() }
         defer { performUnderLock { isSeeking = false } }
 
+        var firstBatch = 12
+        var skipCutoff: Double?
         if let kfIdx = videoPackets.lastIndex(where: {
             $0.isKeyframe && $0.presentationTime.isFinite && $0.presentationTime <= target
         }), kfIdx > 0 {
@@ -557,6 +559,28 @@ extension MediaDecoder {
             if canJump {
                 videoPackets.removeFirst(kfIdx)
                 await decoder.flushCodecBuffers()
+                // Only start reference tracking at a fresh random access point. Keep the
+                // covering packet even across a long gap in variable-frame-rate video.
+                if !decodesEL, videoInfo.frameRate > 0 {
+                    let latest = target + Self.seekTimestampTolerance
+                    var covering = -Double.infinity
+                    var throughTarget = 0
+                    for packet in videoPackets {
+                        let pts = packet.presentationTime
+                        if pts.isFinite, pts <= latest {
+                            covering = max(covering, pts)
+                            throughTarget += 1
+                        }
+                    }
+                    // Aim to get the first picture past the target plus VideoToolbox's
+                    // four-picture reorder window in one submission. Bound the work
+                    // between cancellation checks and the number of live surfaces.
+                    firstBatch = min(18, throughTarget + 5)
+                    if covering.isFinite {
+                        skipCutoff = min(covering, target - 2 / videoInfo.frameRate)
+                        await decoder.beginSkippingUnreferenced(from: videoPackets[0])
+                    }
+                }
             }
         }
 
@@ -583,10 +607,27 @@ extension MediaDecoder {
         var cursor = 0
         while selected == nil && cursor < videoPackets.count {
             try Task.checkCancellation()
-            let end = min(cursor + 12, videoPackets.count)
-            let batch = Array(videoPackets[cursor..<end])
+            let batchSize = cursor == 0 ? firstBatch : (skipCutoff == nil ? 12 : 6)
+            let end = min(cursor + batchSize, videoPackets.count)
+            var batch: [FFmpegDemuxerPacket]
+            if let skipCutoff {
+                // The anchor was already inspected and must always reach the decoder.
+                let rest = Array(videoPackets[max(1, cursor)..<end])
+                batch = await decoder.droppingUnreferenced(rest, before: skipCutoff).kept
+                if cursor == 0 { batch.insert(videoPackets[0], at: 0) }
+            } else {
+                batch = Array(videoPackets[cursor..<end])
+            }
             cursor = end
+            if batch.isEmpty { continue }
             for frame in await decoder.decodeVideoPackets(batch) ?? [] {
+                consider(frame)
+            }
+        }
+        if selected == nil {
+            await decoder.flushMediaDecoder()
+            while let frame = await decoder.drainVideoFrame() {
+                try Task.checkCancellation()
                 consider(frame)
             }
         }

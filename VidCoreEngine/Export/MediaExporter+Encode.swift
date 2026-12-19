@@ -15,6 +15,10 @@ extension MediaExporter {
         /// VideoToolbox's decode times are PTS in decode order, so a reordered picture's can
         /// pass its PTS; they are moved this far earlier, past the deepest reordering used.
         let decodeShift: CMTime
+        /// Generated or recognised subtitles, written alongside the video.
+        var text: ExportTextSubtitleWriter?
+        /// Source time of output zero.
+        var origin = 0.0
     }
 
     /// Where an encoded export's time goes, logged on finish; per-stage wait times overlap.
@@ -97,7 +101,7 @@ extension MediaExporter {
     }
 
     func exportEncoded(
-        decoder: MediaDecoder, source: ExportSource, range: ClosedRange<Double>,
+        decoder: MediaDecoder, source: ExportSource, range: ClosedRange<Double>, text: ExportTextSubtitleWriter?,
         progress: @Sendable (ExportProgress) -> Void
     ) async throws {
         guard let formatName = settings.container.muxerName else { return }
@@ -112,7 +116,8 @@ extension MediaExporter {
         let muxer = try FFmpegMuxer(url: writeURL, formatName: formatName)
         var state = MuxState(muxer: muxer, format: videoFormat(plan: plan, source: source, decoder: decoder),
             decodeShift: CMTime(
-                seconds: 4 / frameRate, preferredTimescale: FFmpegMuxerVideoFormat.encodedTimescale))
+                seconds: 4 / frameRate, preferredTimescale: FFmpegMuxerVideoFormat.encodedTimescale),
+            text: text, origin: range.lowerBound)
         do {
             let copied = copiedStreams(source)
             if !copied.isEmpty {
@@ -147,7 +152,8 @@ extension MediaExporter {
                     of: frame.presentationTime, next: upcoming.first?.presentationTime, range: range, frameRate: frameRate)
 
                 if presentsLikeSystem, let reconstructor,
-                   !CVBufferHasAttachment(frame.pixelBuffer, ColorDescription.bt2020ConstantLuminanceKey) {
+                   !CVBufferHasAttachment(frame.pixelBuffer, ColorDescription.bt2020ConstantLuminanceKey),
+                   !settings.picture.deinterlace.applies(to: frame) {
                     // The YCbCr + RPU playback gives the system Dolby Vision layer, never clipped by a draw.
                     let picture = settings.picture
                     let sourceTime = frame.presentationTime
@@ -169,6 +175,7 @@ extension MediaExporter {
                             }
                             return .failure(.missingDolbyVisionMetadata(time: sourceTime))
                         }))
+                    recordPicture(stages: Self.nativeDolbyVisionStages(for: picture))
                 } else {
                     // Profile 5/FEL pictures resolve to PQ first, as in playback. Without a neural
                     // model, reconstruction shares the renderer's command buffer so it chains
@@ -231,6 +238,7 @@ extension MediaExporter {
             try write(encoder.takeSamples(), extradata: encoder.extradata, state: &state)
             guard state.headerWritten else { throw ExportError.encoderProducedNoParameterSets }
             try muxer.copyPackets(through: .infinity)
+            try state.text?.finish(muxer)
             try muxer.finish()
             times.add(\.mux, since: muxStart)
             times.log(pictures: pictures, file: outputURL.lastPathComponent)
@@ -238,6 +246,24 @@ extension MediaExporter {
             muxer.abort()
             throw error
         }
+    }
+
+    private static func nativeDolbyVisionStages(for picture: VideoPictureAdjustments) -> [String] {
+        var stages: [String] = []
+        let processing = picture.processing
+        if processing.deblock != .off {
+            stages.append("Deblock \(processing.deblock.label)")
+        }
+        if processing.deband != .off {
+            stages.append("Deband \(processing.deband.label)")
+        }
+        if processing.sharpen != .off {
+            stages.append(processing.sharpenMode == .adaptive ? "AdaptiveSharpen" : "Sharpen")
+        }
+        if stages.isEmpty {
+            stages.append("Dolby Vision")
+        }
+        return stages
     }
 
     /// Maps a picture shown from `start` until `next` (or source end) into `range`, clipped
@@ -286,6 +312,7 @@ extension MediaExporter {
                 state.format.extradata = extradata
             }
             try state.muxer.addVideoStream(state.format)
+            try state.text?.add(to: state.muxer, origin: state.origin)
             try state.muxer.writeHeader()
             state.headerWritten = true
         }
@@ -306,6 +333,7 @@ extension MediaExporter {
                 try state.muxer.writeVideoPacket(
                     data, pts: pts.value, dts: dts.value, duration: max(ticks(sample.duration).value, 0),
                     keyframe: sample.isKeyframe)
+                try state.text?.write(through: dts.seconds, to: state.muxer)
                 try state.muxer.copyPackets(through: dts.seconds)
             }
         }

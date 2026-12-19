@@ -140,7 +140,7 @@ struct EBMLClusterExecutor {
             iterations &+= 1
             let elementStart = reader.absoluteOffset
             let idVINT = try await reader.readVINT()
-            if clusterContentEnd == nil, idVINT.rawID == ID.cluster.rawValue {
+            if clusterContentEnd == nil, MKVDemuxSession.ID.topLevel.contains(idVINT.rawID) {
                 try reader.seek(to: elementStart)
                 break
             }

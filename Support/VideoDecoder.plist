@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EXAppExtensionAttributes</key>
+	<dict>
+		<key>ClassImplementationID</key>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+		<key>EXExtensionPointIdentifier</key>
+		<string>com.apple.mediaextension.videodecoder</string>
+		<key>EXPrincipalClass</key>
+		<string>VCDecoderFactory</string>
+		<key>ObjectName</key>
+		<string>VidCore Video Decoder</string>
+		<key>CodecInfo</key>
+		<array>
+			<dict>
+				<key>CodecType</key>
+				<string>VC08</string>
+				<key>CodecName</key>
+				<string>VP8 (VidCore)</string>
+			</dict>
+<dict>
+				<key>CodecType</key>
+				<string>vp08</string>
+				<key>CodecName</key>
+				<string>VP8</string>
+			</dict>
+			<dict>
+				<key>CodecType</key>
+				<string>VC09</string>
+				<key>CodecName</key>
+				<string>VP9 (VidCore)</string>
+			</dict>
+			<dict>
+				<key>CodecType</key>
+				<string>VCA1</string>
+				<key>CodecName</key>
+				<string>AV1 (VidCore)</string>
+			</dict>
+		</array>
+	</dict>
+</dict>
+</plist>

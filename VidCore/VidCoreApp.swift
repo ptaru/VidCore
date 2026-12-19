@@ -8,6 +8,7 @@ struct VidCoreApp: App {
 
     init() {
         Preferences.register()
+        WindowShadow.removeInnerRim()
     }
 
     var body: some Scene {
@@ -19,6 +20,7 @@ struct VidCoreApp: App {
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About VidCore") { appDelegate.showAbout() }
+                Button("Check for Updates…") { UpdateController.shared.check() }
             }
             CommandGroup(after: .appSettings) {
                 Button("Install Command-Line Tool…") { CommandLineToolInstaller.install() }
@@ -27,6 +29,9 @@ struct VidCoreApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Open File…") { appDelegate.showOpenPanel() }
                     .keyboardShortcut("o", modifiers: .command)
+                Button("Open Network Location…") { appDelegate.openNetworkLocation() }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                PlaylistFileCommands(appDelegate: appDelegate)
 
                 let recents = RecentDocuments.shared.urls
                 Menu("Open Recent") {
@@ -73,7 +78,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(refreshAudioAfterWake), name: NSWorkspace.didWakeNotification, object: nil)
+        if !LaunchOptions.shared.isAutomated && NSClassFromString("XCTestCase") == nil {
+            UpdateController.shared.start()
+        }
         didFinishLaunching = true
+        let arguments = CommandLine.arguments
+        if let index = arguments.firstIndex(of: "--network-url"), index + 1 < arguments.count,
+           let url = networkURL(arguments[index + 1]) {
+            PlayerWindows.shared.open(url)
+        }
         openPendingURLs()
         // Give any file-open event queued by Launch Services a chance to create its player.
         DispatchQueue.main.async {
@@ -81,13 +94,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        UpdateController.shared.stop()
+    }
+
     @objc private func refreshAudioAfterWake(_ notification: Notification) {
         NotificationCenter.default.post(name: AudioOutputRouting.didWakeNotification, object: nil)
     }
 
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { showOpenPanel() }
         return flag
+    }
+
+    private func networkURL(_ text: String) -> URL? {
+        guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["http", "https", "rtsp"].contains(url.scheme?.lowercased() ?? ""),
+              url.host?.isEmpty == false else { return nil }
+        return url
+    }
+
+    func openNetworkLocation() {
+        openPanel?.cancel(nil)
+        let alert = NSAlert()
+        alert.messageText = "Open Network Location"
+        alert.informativeText = "Enter an HTTP, HTTPS or RTSP address."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 420, height: 24))
+        field.placeholderString = "https://example.com/video.mkv"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Open")
+        alert.addButton(withTitle: "Cancel")
+        while alert.runModal() == .alertFirstButtonReturn {
+            if let url = networkURL(field.stringValue) {
+                PlayerWindows.shared.open(url)
+                return
+            }
+            alert.informativeText = "Enter a valid HTTP, HTTPS or RTSP address."
+        }
     }
 
     func showOpenPanel() {
@@ -97,11 +143,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let panel = OpenFileHelper.makeVideoOpenPanel()
+        panel.allowsMultipleSelection = true
+        OpenFileHelper.allowPlaylistFiles(in: panel)
         openPanel = panel
         panel.begin { [weak self] response in
             guard let self else { return }
             self.openPanel = nil
-            if response == .OK, let url = panel.url { self.openMedia(url) }
+            if response == .OK { self.openMedia(panel.urls) }
         }
     }
 
@@ -126,16 +174,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func openPendingURLs() {
         guard didFinishLaunching else { return }
 
-        let urls = pendingURLs
+        var seen = Set<URL>()
+        let urls = pendingURLs.filter { seen.insert($0).inserted }
         pendingURLs.removeAll()
-        var openedURLs = Set<URL>()
-        for url in urls where openedURLs.insert(url).inserted {
-            openMedia(url)
-        }
+        openMedia(urls)
     }
 
     func openMedia(_ url: URL) {
-        BookmarkManager.shared.saveBookmark(for: url)
-        PlayerWindows.shared.open(url)
+        openMedia([url])
+    }
+
+    /// Several files opened together (a Finder selection, a drop on the Dock icon) make one playlist.
+    func openMedia(_ urls: [URL]) {
+        for url in urls { BookmarkManager.shared.saveBookmark(for: url) }
+        PlayerWindows.shared.open(urls)
+    }
+
+    func showAddToPlaylistPanel(for playlist: Playlist, in window: NSWindow?) {
+        let panel = OpenFileHelper.makeVideoOpenPanel()
+        panel.title = "Add to Playlist"
+        panel.prompt = "Add"
+        panel.allowsMultipleSelection = true
+        OpenFileHelper.allowPlaylistFiles(in: panel)
+        let handler: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK else { return }
+            let urls = panel.urls
+            for url in urls { BookmarkManager.shared.saveBookmark(for: url) }
+            Task { await playlist.add(urls) }
+        }
+        if let window { panel.beginSheetModal(for: window, completionHandler: handler) } else { panel.begin(completionHandler: handler) }
     }
 }

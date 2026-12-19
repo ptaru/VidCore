@@ -6,8 +6,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface DVDNavigation : NSObject <DiscNavigating>
 - (nullable instancetype)initWithURL:(NSURL *)url error:(NSError **)error;
-@property(nonatomic, readonly, nullable) NSString *playlistID;
-@property(nonatomic, readonly) NSInteger playlistRevision;
+@property(nonatomic, readonly, nullable) NSString *titleID;
+@property(nonatomic, readonly) NSInteger titleRevision;
 @property(nonatomic, readonly) NSInteger seekRevision;
 @property(nonatomic, readonly) double seekTime;
 @property(nonatomic, readonly) int audioPID;

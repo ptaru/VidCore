@@ -25,15 +25,20 @@ extension MediaExporter {
         let rate = min(max(settings.gif.frameRate, Self.gifFrameRates.lowerBound), Self.gifFrameRates.upperBound)
         var sampler = ExportFrameSampler(frameRate: rate)
         let reader = await ExportFrameReader(decoder: decoder, range: range)
-        let reconstructor = DolbyVisionReconstructor()
+        let reconstructor = DolbyVisionReconstructor(offline: true)
         let span = max(range.upperBound - range.lowerBound, 0.001)
         report(.encoding, fraction: 0, progress: progress)
         while let (frame, upcoming) = try await reader.next(lookahead: Self.lookahead) {
             try Task.checkCancellation()
             let end = upcoming.first.map { $0.presentationTime - range.lowerBound } ?? span
             guard let ticks = sampler.ticks(until: end) else { continue }
+            let resolved = await reconstructor.picture(for: frame)
+            if frame.enhancement != nil, !resolved.reconstructedSignal {
+                throw ExportError.processingFailed(
+                    time: frame.presentationTime, reason: "Dolby Vision FEL reconstruction failed.")
+            }
             let picture = try await renderer.gifPicture(
-                await reconstructor.picture(for: frame), upcoming: upcoming, dithers: settings.gif.dithers,
+                resolved, upcoming: upcoming, dithers: settings.gif.dithers,
                 quantizer: quantizer, frameIndex: UInt32(truncatingIfNeeded: pictures))
             recordPicture(stages: renderer.lastStages)
             try writer.addFrame(indices: picture.indices, palette: picture.palette, delay: sampler.delay(ticks))

@@ -44,6 +44,7 @@ enum PlaybackStatsRecorder {
             }
         }
 
+        var httpStatistics: [String: Double]?
         var file: String
         var requestedSeconds: Double
         var wallSeconds: Double
@@ -302,7 +303,8 @@ enum PlaybackStatsRecorder {
         let skips = await runSkipTest(viewModel, count: skipTestCount)
         let start = first.videoPresentation
         let summary = Summary(
-            file: viewModel.url.path,
+            httpStatistics: player.debugStats.httpStatistics,
+            file: viewModel.url.isFileURL ? viewModel.url.path : viewModel.url.host ?? "Network",
             requestedSeconds: seconds,
             wallSeconds: (ContinuousClock.now - started).seconds,
             startClock: startClock,

@@ -16,6 +16,30 @@ final class ScrubPreviewTests: XCTestCase {
         ("av1-hierarchical", [0.5, 2.37, 1.93, 3.5, 2.98, 0.04, 1.0, 2.5]),
     ]
 
+    func testBufferedForwardSeekMatchesFullDecode() async throws {
+        for (name, _) in Self.fixtures {
+            let buffered = try MediaDecoder(url: try fixture(name))
+            let full = try MediaDecoder(url: try fixture(name))
+            defer {
+                buffered.close()
+                full.close()
+            }
+            let session = try XCTUnwrap(full.makeScrubSession())
+            var packets: [FFmpegDemuxerPacket] = []
+            while let packet = try await buffered.demuxerActor.demuxNextPacket(videoOnly: true) {
+                if packet.isVideo { packets.append(packet) }
+            }
+            for target in [1.93, 2.5] {
+                var queue = packets
+                let result = try await buffered.seekForwardInBufferedPackets(to: target, videoPackets: &queue)
+                let picture = try XCTUnwrap(result, name)
+                let expected = try await preview(full, session, target, skipping: false, name)
+                XCTAssertEqual(picture.sourcePresentationTime, expected.sourcePresentationTime, accuracy: 0.001, name)
+                XCTAssertEqual(try samples(picture.pixelBuffer), try samples(expected.pixelBuffer), name)
+            }
+        }
+    }
+
     func testSurfaceScrubRateIsSymmetricAndIndependentOfEventFrequency() {
         for limit in [4.0, 9.0] {
             for hz in [60.0, 120.0] {

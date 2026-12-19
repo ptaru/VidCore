@@ -16,6 +16,10 @@ final class PhonePictureInPicture: NSObject {
     @ObservationIgnored private var systemWillStart = false
     /// Set when the app returns while PiP is starting; honoured once started.
     @ObservationIgnored private var stopAfterStart = false
+    @ObservationIgnored var onRestoreUserInterface: (() -> Void)?
+    @ObservationIgnored private var isRestoring = false
+    @ObservationIgnored private var pendingRestoreCompletion: ((Bool) -> Void)?
+    @ObservationIgnored private var restoreTimeoutTask: Task<Void, Never>?
 
     private(set) var isPossible = false
     private(set) var isActive = false
@@ -48,6 +52,7 @@ final class PhonePictureInPicture: NSObject {
         possibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] controller, _ in
             let possible = controller.isPictureInPicturePossible
             Task { @MainActor [weak self] in
+                Self.logger.info("PiP possible: \(possible, privacy: .public)")
                 self?.isPossible = possible
             }
         }
@@ -55,7 +60,10 @@ final class PhonePictureInPicture: NSObject {
 
     var expectsAutomaticStart: Bool {
         guard let controller, controller.canStartPictureInPictureAutomaticallyFromInline else { return false }
-        return controller.isPictureInPicturePossible && (player?.isPlaying ?? false)
+        // Not gated on isPictureInPicturePossible: it lags the standby layer by a moment after
+        // playback starts or a file loads, and a swipe then would pause instead of waiting.
+        // If PiP does not start, the background pause follows after its short grace period.
+        return player?.isPlaying ?? false
     }
 
     func toggle() {
@@ -72,9 +80,9 @@ final class PhonePictureInPicture: NSObject {
               controller.isPictureInPicturePossible, !controller.isPictureInPictureActive,
               Self.canStart(player) else { return }
         isStarting = true
+        isRestoring = false
         stopAfterStart = false
         systemWillStart = false
-        target?.setPictureInPictureActive(true)
         controller.startPictureInPicture()
         // The controller may never call back (e.g. app leaves foreground mid-start); don't leave
         // `isStarting` set forever. A system-accepted start (willStart) is left to finish so a
@@ -102,10 +110,18 @@ final class PhonePictureInPicture: NSObject {
     }
 
     func stopIfActive() {
-        guard let controller, isStartingOrActive || controller.isPictureInPictureActive else { return }
+        guard let controller, !isRestoring, isStartingOrActive || controller.isPictureInPictureActive else { return }
         Self.logger.info("Stopping PiP on return (starting: \(self.isStarting), active: \(controller.isPictureInPictureActive))")
         if isStarting && !controller.isPictureInPictureActive { stopAfterStart = true }
         controller.stopPictureInPicture()
+    }
+
+    private func completeRestore() {
+        restoreTimeoutTask?.cancel()
+        restoreTimeoutTask = nil
+        guard let completion = pendingRestoreCompletion else { return }
+        pendingRestoreCompletion = nil
+        completion(true)
     }
 
     func invalidatePlaybackState() {
@@ -163,8 +179,17 @@ extension PhonePictureInPicture: AVPictureInPictureControllerDelegate {
             systemWillStart = false
             isStarting = false
             isActive = false
+            isRestoring = false
             stopAfterStart = false
+            completeRestore()
             target?.setPictureInPictureActive(false)
+        }
+    }
+
+    nonisolated func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        MainActor.assumeIsolated {
+            isRestoring = true
+            target?.prepareForPictureInPictureRestore(nil)
         }
     }
 
@@ -175,7 +200,9 @@ extension PhonePictureInPicture: AVPictureInPictureControllerDelegate {
             systemWillStart = false
             isStarting = false
             isActive = false
+            isRestoring = false
             stopAfterStart = false
+            completeRestore()
             target?.setPictureInPictureActive(false)
             controller?.invalidatePlaybackState()
         }
@@ -183,9 +210,30 @@ extension PhonePictureInPicture: AVPictureInPictureControllerDelegate {
 
     nonisolated func pictureInPictureController(
         _ pictureInPictureController: AVPictureInPictureController,
-        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping @Sendable (Bool) -> Void
     ) {
-        completionHandler(true)
+        MainActor.assumeIsolated {
+            isRestoring = true
+            stopAfterStart = false
+            onRestoreUserInterface?()
+            completeRestore()
+            pendingRestoreCompletion = completionHandler
+            restoreTimeoutTask = Task { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(for: .milliseconds(250))
+                } catch {
+                    return
+                }
+                self?.completeRestore()
+            }
+            if let target {
+                target.prepareForPictureInPictureRestore { [weak self] in
+                    self?.completeRestore()
+                }
+            } else {
+                completeRestore()
+            }
+        }
     }
 }
 

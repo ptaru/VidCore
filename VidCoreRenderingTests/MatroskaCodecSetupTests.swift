@@ -43,8 +43,18 @@ final class MatroskaCodecSetupTests: XCTestCase {
         XCTAssertTrue(NativeMatroskaDemuxing.handles(URL(fileURLWithPath: "/nonexistent/name.mkv")))
     }
 
-    func testHEVCParameterSetsMissingFromHvcCAreTakenFromTheFirstPacket() {
-        var header = Data(repeating: 0, count: 23)
+    func testMPEG2SequenceExtradataFromPacketWithoutCodecPrivate() {
+        let headers = Data([
+            0, 0, 1, 0xB3, 0x78, 0x04, 0x38, 0x32, 0x49, 0x3E, 0x27, 0xA8,
+            0, 0, 1, 0xB5, 0x18, 0x2C, 0x00, 0x01, 0x00, 0x00,
+        ])
+        let packet = headers + Data([0, 0, 1, 0xB8, 0, 8, 0, 0, 0, 0, 1, 0x00])
+        XCTAssertEqual(MatroskaCodecSetup.mpeg2SequenceExtradata(fromPacket: packet), headers)
+        XCTAssertEqual(MatroskaCodecSetup.mpeg2SequenceExtradata(fromPacket: headers), headers)
+        XCTAssertNil(MatroskaCodecSetup.mpeg2SequenceExtradata(fromPacket: Data([0, 0, 1, 0x00, 0x57])))
+    }
+
+    func testHEVCParameterSetsMissingFromHvcCAreTakenFromTheFirstPacket() {        var header = Data(repeating: 0, count: 23)
         header[0] = 1
         header[21] = 0x03 // 4-byte NAL lengths
         XCTAssertTrue(MatroskaCodecSetup.hevcConfigurationLacksParameterSets(codecID: "V_MPEGH/ISO/HEVC", extradata: header))

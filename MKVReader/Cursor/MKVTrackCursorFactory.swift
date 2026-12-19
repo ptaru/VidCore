@@ -189,6 +189,7 @@ enum MKVTrackCursorFactory {
         trackReader: MKVTrackReader,
         formatReader: MKVFormatReader?,
         trackIndex: Int,
+        timeline: MKVTrackReader.SampleCoverageTimeline = .presentation,
         targetPresentationSeconds: Double?,
         snapshotAnchorPTS: Double?,
         startIndexResolver: @escaping @Sendable (MKVTrackReader.CursorCacheSnapshot) -> Int,
@@ -205,6 +206,7 @@ enum MKVTrackCursorFactory {
                 trackReader: trackReader,
                 formatReader: formatReader,
                 trackIndex: trackIndex,
+                timeline: timeline,
                 targetPresentationSeconds: targetPresentationSeconds,
                 snapshotAnchorPTS: snapshotAnchorPTS,
                 startIndexResolver: startIndexResolver,
@@ -217,6 +219,7 @@ enum MKVTrackCursorFactory {
         trackReader: MKVTrackReader,
         formatReader: MKVFormatReader,
         trackIndex: Int,
+        timeline: MKVTrackReader.SampleCoverageTimeline,
         targetPresentationSeconds: Double?,
         snapshotAnchorPTS: Double?,
         startIndexResolver: @escaping @Sendable (MKVTrackReader.CursorCacheSnapshot) -> Int,
@@ -229,7 +232,7 @@ enum MKVTrackCursorFactory {
                     trackIndex: trackIndex
                 )
                 let cacheSnapshot = try await cursorSession.bootstrap(
-                    timeline: .presentation,
+                    timeline: timeline,
                     targetSeconds: targetPresentationSeconds,
                     snapshotAnchorSeconds: snapshotAnchorPTS,
                     forceWindowReload: false,

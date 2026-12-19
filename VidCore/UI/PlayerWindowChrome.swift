@@ -2,25 +2,32 @@ import AppKit
 import SwiftUI
 import VidCoreEngine
 
-/// Routes scroll events over the player to trackpad scrubbing before other views see them.
-struct TrackpadScrubMonitor: NSViewRepresentable {
+/// Routes scroll and pinch events over the player to it before other views see them.
+struct TrackpadGestureMonitor: NSViewRepresentable {
     let onScroll: (NSEvent, Bool) -> Bool
+    let onMagnify: (NSEvent, Bool) -> Bool
 
     func makeNSView(context: Context) -> MonitorView {
-        MonitorView(onScroll: onScroll)
+        MonitorView(onScroll: onScroll, onMagnify: onMagnify)
     }
 
     func updateNSView(_ view: MonitorView, context: Context) {
         view.onScroll = onScroll
+        view.onMagnify = onMagnify
     }
 
     final class MonitorView: NSView {
         var onScroll: (NSEvent, Bool) -> Bool
+        var onMagnify: (NSEvent, Bool) -> Bool
         /// Set on the main actor; read only by `deinit`.
         private nonisolated(unsafe) var monitor: Any?
 
-        init(onScroll: @escaping (NSEvent, Bool) -> Bool) {
+        init(
+            onScroll: @escaping (NSEvent, Bool) -> Bool,
+            onMagnify: @escaping (NSEvent, Bool) -> Bool
+        ) {
             self.onScroll = onScroll
+            self.onMagnify = onMagnify
             super.init(frame: .zero)
         }
 
@@ -32,7 +39,7 @@ struct TrackpadScrubMonitor: NSViewRepresentable {
             super.viewDidMoveToWindow()
             removeMonitor()
             guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) { [weak self] event in
                 let handled = MainActor.assumeIsolated { self?.handle(event) == true }
                 return handled ? nil : event
             }
@@ -40,7 +47,12 @@ struct TrackpadScrubMonitor: NSViewRepresentable {
 
         private func handle(_ event: NSEvent) -> Bool {
             guard let window, event.window === window else { return false }
-            return onScroll(event, bounds.contains(convert(event.locationInWindow, from: nil)))
+            let isOverPlayer = bounds.contains(convert(event.locationInWindow, from: nil))
+            switch event.type {
+            case .scrollWheel: return onScroll(event, isOverPlayer)
+            case .magnify: return onMagnify(event, isOverPlayer)
+            default: return false
+            }
         }
 
         private func removeMonitor() {
@@ -51,6 +63,160 @@ struct TrackpadScrubMonitor: NSViewRepresentable {
         deinit {
             if let monitor { NSEvent.removeMonitor(monitor) }
         }
+    }
+}
+
+/// Resizes the player window or toggles full screen for a trackpad pinch, per the chosen action.
+@MainActor
+final class TrackpadPinchController {
+    private struct ResizeGesture {
+        /// The video area at the start, without a pinned sidebar.
+        let startContentSize: NSSize
+        /// Width of a pinned sidebar beside the video, which pinching leaves alone.
+        let trailingInset: CGFloat
+        let center: NSPoint
+        let visibleFrame: NSRect
+        var scale: CGFloat = 1
+    }
+
+    private enum Gesture {
+        case resizing(ResizeGesture)
+        case fullScreen(decided: Bool)
+        case passive
+    }
+
+    private var gesture: Gesture?
+    private var totalMagnification: CGFloat = 0
+
+    nonisolated init() {}
+
+    func handle(
+        _ event: NSEvent,
+        isOverPlayer: Bool,
+        action: PinchAction,
+        window: NSWindow?,
+        isFullScreen: Bool,
+        toggleFullScreen: @MainActor () -> Void
+    ) -> Bool {
+        guard action != .none else {
+            reset()
+            return false
+        }
+        let phase = event.phase
+        if phase.contains(.mayBegin) { return false }
+        let isEnd = phase.contains(.ended) || phase.contains(.cancelled)
+        let isStandalone = phase.isEmpty
+
+        if (phase.contains(.began) || isStandalone), gesture != nil {
+            finishGesture(window: window)
+        }
+        if gesture == nil {
+            guard isOverPlayer, !isEnd else { return false }
+            begin(action, window: window)
+        }
+        guard let current = gesture else { return false }
+        let shouldFinish = isEnd || isStandalone
+
+        var next = current
+        switch current {
+        case .resizing(var state):
+            state.scale += event.magnification
+            if let window, let frame = frame(for: state, in: window), frame != window.frame {
+                window.setFrame(frame, display: true)
+            }
+            next = .resizing(state)
+        case .fullScreen(let decided):
+            totalMagnification += event.magnification
+            var decidedNow = decided
+            if !decidedNow, totalMagnification != 0 {
+                decidedNow = true
+                let enlarging = totalMagnification > 0
+                let fullScreen = window?.styleMask.contains(.fullScreen) ?? isFullScreen
+                if enlarging != fullScreen { toggleFullScreen() }
+            }
+            next = .fullScreen(decided: decidedNow)
+        case .passive:
+            break
+        }
+
+        if shouldFinish {
+            finishGesture(window: window)
+        } else {
+            gesture = next
+        }
+        return true
+    }
+
+    private func begin(_ action: PinchAction, window: NSWindow?) {
+        switch action {
+        case .none:
+            gesture = .passive
+        case .fullScreen:
+            totalMagnification = 0
+            gesture = .fullScreen(decided: false)
+        case .resizeWindow:
+            guard let window, !window.styleMask.contains(.fullScreen),
+                let screen = window.screen ?? NSScreen.main
+            else {
+                gesture = .passive
+                return
+            }
+            let inset = (window.delegate as? PlayerWindowController)?.trailingInset ?? 0
+            var contentSize = window.contentRect(forFrameRect: window.frame).size
+            contentSize.width -= inset
+            guard contentSize.width > 0, contentSize.height > 0 else {
+                gesture = .passive
+                return
+            }
+            gesture = .resizing(ResizeGesture(
+                startContentSize: contentSize,
+                trailingInset: inset,
+                center: NSPoint(x: window.frame.midX, y: window.frame.midY),
+                visibleFrame: screen.visibleFrame
+            ))
+        }
+    }
+
+    /// Scales the video area; a pinned sidebar beside it keeps its width.
+    private func frame(for state: ResizeGesture, in window: NSWindow) -> NSRect? {
+        let inset = state.trailingInset
+        let start = state.startContentSize
+        let minimum = NSSize(width: window.contentMinSize.width - inset, height: window.contentMinSize.height)
+        var available = window.contentRect(forFrameRect: state.visibleFrame).size
+        available.width -= inset
+        let minScale = max(minimum.width / start.width, minimum.height / start.height)
+        let maxScale = min(available.width / start.width, available.height / start.height)
+        guard maxScale > 0 else { return nil }
+        var scale = min(max(state.scale, 0.01), maxScale)
+        if maxScale >= minScale { scale = max(scale, minScale) }
+        let contentSize = NSSize(width: start.width * scale + inset, height: start.height * scale)
+        var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: contentSize))
+        let visible = state.visibleFrame
+        frame.origin.x = clamp(
+            state.center.x - frame.width / 2, visible.minX, visible.maxX - frame.width)
+        frame.origin.y = clamp(
+            state.center.y - frame.height / 2, visible.minY, visible.maxY - frame.height)
+        return frame
+    }
+
+    private func clamp(_ value: CGFloat, _ lower: CGFloat, _ upper: CGFloat) -> CGFloat {
+        guard lower <= upper else { return lower }
+        return min(max(value, lower), upper)
+    }
+
+    private func finishGesture(window: NSWindow?) {
+        if let window, let gesture, case .resizing(let state) = gesture {
+            // Remembered sizes are the video's, without a pinned sidebar.
+            var size = window.contentRect(forFrameRect: window.frame).size
+            size.width -= state.trailingInset
+            Preferences.recordWindowSize(size)
+        }
+        reset()
+    }
+
+    private func reset() {
+        gesture = nil
+        totalMagnification = 0
     }
 }
 

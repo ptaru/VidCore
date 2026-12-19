@@ -189,6 +189,10 @@ struct VidPlayerDebugOverlay: View {
     private var pipelineTimingContent: some View {
         if let info = videoInfo {
             debugRow("Container", info.containerName)
+            if let http = debugStats?.httpStatistics {
+                debugRow("HTTP", String(format: "%.0f requests · %.1f MB received",
+                                        http["requests"] ?? 0, (http["receivedBytes"] ?? 0) / 1e6))
+            }
             if let demuxer = info.demuxer {
                 debugRow("Demuxer", demuxer.name,
                          color: demuxer.name == DemuxerSummary.nativeName ? .green : .white)

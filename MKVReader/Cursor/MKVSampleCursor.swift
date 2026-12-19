@@ -174,6 +174,17 @@ final class MKVSampleCursor: NSObject, MESampleCursor, @unchecked Sendable {
             completionHandler(timeline == .decode ? decodeTimeStamp : presentationTimeStamp, false, MEError(.invalidParameter))
             return true
         }
+        if delta == .zero {
+            let current: CMTime? = withStateLock {
+                guard let view = preparedView else { return nil }
+                return timeline == .decode ? view.projection.records[_currentIndex].dts : view.projection.records[_currentIndex].pts
+            }
+            guard let current else { return false }
+            endSequentialObservation()
+            diagnostics?.record("localTimeStep")
+            completionHandler(current, false, nil)
+            return true
+        }
         var invalidTarget = false
         let result: (CMTime, Bool)? = withStateLock {
             guard let view = preparedView else { return nil }
@@ -805,39 +816,46 @@ final class MKVSampleCursor: NSObject, MESampleCursor, @unchecked Sendable {
     private func timeStepDestination(target: CMTime, forward: Bool, timeline: MKVTrackReader.SampleCoverageTimeline,
                                      in state: CursorState) -> (index: Int, pinned: Bool)? {
         guard let bounds = traversableBounds(in: state, timeline: timeline) else { return nil }
-        let times = timeline == .decode ? state.decodeTimelineByDecodeIndex : state.presentationPTSByPosition
         func decodeIndex(at position: Int) -> Int {
             timeline == .decode ? position : state.presentationOrderDecodeIndices[position]
         }
-        let seconds = target.seconds
-        if seconds < times[bounds.lowerBound] {
+        func quantizedTime(at position: Int) -> CMTime {
+            let index = decodeIndex(at: position)
+            if let view = state.preparedView {
+                return timeline == .decode ? view.projection.records[index].dts : view.projection.records[index].pts
+            }
+            return timeline == .decode
+                ? normalizedDecodeTimestamp(seconds: state.decodeTimelineByDecodeIndex[index], sampleIndex: index)
+                : normalizedPresentationTimestamp(seconds: state.samples[index].pts, sampleIndex: index)
+        }
+        if CMTimeCompare(target, quantizedTime(at: bounds.lowerBound)) < 0 {
             return state.reachesTrackHead ? (decodeIndex(at: bounds.lowerBound), true) : nil
         }
-        if seconds > times[bounds.upperBound] {
+        let upperTime = quantizedTime(at: bounds.upperBound)
+        if CMTimeCompare(target, upperTime) > 0 {
             // Until the tail is proven, an unseen sample can change the floor.
             guard state.reachesTrackTail else { return nil }
             let index = decodeIndex(at: bounds.upperBound)
-            let start = timeline == .decode ? normalizedDecodeTimestamp(seconds: times[bounds.upperBound], sampleIndex: index) :
-                normalizedPresentationTimestamp(seconds: state.samples[index].pts, sampleIndex: index)
             let sample = state.samples[index]
             let duration: CMTime
             if timeline == .decode {
                 duration = state.preparedView?.projection.records[index].duration ??
-                    sample.readerDecodeDuration(from: start) { sampleTime(seconds: $0, scale: timescale) }
+                    sample.readerDecodeDuration(from: upperTime) { sampleTime(seconds: $0, scale: timescale) }
             } else {
                 duration = normalizedSampleDuration(seconds: sample.duration, sampleIndex: index)
             }
-            return (index, target > start + duration)
+            return (index, CMTimeCompare(target, upperTime + duration) > 0)
         }
         var low = bounds.lowerBound
         var high = bounds.upperBound + 1
         while low < high {
             let mid = low + (high - low) / 2
-            let before = forward ? times[mid] < seconds : times[mid] <= seconds
+            let cmp = CMTimeCompare(quantizedTime(at: mid), target)
+            let before = forward ? cmp < 0 : cmp <= 0
             if before { low = mid + 1 } else { high = mid }
         }
         // Forward steps keep the first equal timestamp, backward steps the last; between timestamps both choose the floor.
-        let position = forward && low <= bounds.upperBound && times[low] == seconds ? low : low - 1
+        let position = forward && low <= bounds.upperBound && CMTimeCompare(quantizedTime(at: low), target) == 0 ? low : low - 1
         return (decodeIndex(at: position), false)
     }
 
@@ -851,6 +869,10 @@ final class MKVSampleCursor: NSObject, MESampleCursor, @unchecked Sendable {
                 guard state.hasSamples else { throw MEError(.noSamples) }
                 let initial = timeline == .decode ? self.decodeTimestamp(for: state) : self.presentationTimestamp(for: state)
                 guard delta.isNumeric, delta.seconds.isFinite else { throw MEError(.invalidParameter) }
+                if delta == .zero {
+                    completionHandler(timeline == .decode ? self.decodeTimeStamp : self.presentationTimeStamp, false, nil)
+                    return
+                }
                 let target = initial + delta
                 guard target.seconds.isFinite else { throw MEError(.invalidParameter) }
                 for attempt in 0...self.expansionPolicy.maxAttempts {

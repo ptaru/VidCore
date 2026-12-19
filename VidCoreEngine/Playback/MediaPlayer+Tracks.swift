@@ -42,7 +42,7 @@ extension MediaPlayer {
         else { return }
 
         let url = previous.url
-        let playlistID = previous.selectedPlaylistID
+        let titleID = previous.selectedTitleID
         let track = videoTracks[index]
         let externalAudio = selectedExternalAudioTrack
         let audioStream = externalAudio == nil && audioTracks.indices.contains(selectedAudioTrackIndex)
@@ -65,7 +65,7 @@ extension MediaPlayer {
             replacement = try await Task.detached {
                 try MediaDecoder(
                     url: url, videoStreamIndex: track.streamIndex,
-                    presentation: track.presentation, playlistID: playlistID, nativePlanarPlayback: true
+                    presentation: track.presentation, titleID: titleID, nativePlanarPlayback: true
                 )
             }.value
             do {
@@ -153,7 +153,7 @@ extension MediaPlayer {
     }
 
     public var canSwitchTracks: Bool {
-        guard !isSwitchingVideoTrack, !isScrubbing else { return false }
+        guard canSeek, !isSwitchingVideoTrack, !isScrubbing else { return false }
         return switch state {
         case .ready, .playing, .paused, .finished: true
         default: false
@@ -180,8 +180,13 @@ extension MediaPlayer {
             return
         }
         externalAudioResyncTask?.cancel()
-        await beginScrub()
-        if await decoder.switchAudioTrack(to: track.streamIndex) {
+        startScrub()
+        let generation = scrubGeneration
+        await scrubPreparationTask?.value
+        guard scrubGeneration == generation, self.decoder === decoder else { return }
+        let switched = await decoder.switchAudioTrack(to: track.streamIndex)
+        guard scrubGeneration == generation, self.decoder === decoder else { return }
+        if switched {
             selectedAudioTrackIndex = index
             videoInfo = decoder.videoInfo
         }

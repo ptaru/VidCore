@@ -34,7 +34,7 @@ struct DiscNotice: Equatable, Identifiable {
 
 private actor DiscMenuSession {
     struct Update: Sendable {
-        let playlist: String?
+        let title: String?
         let seek: Double?
         let audioPID: Int
         let subtitlePID: Int
@@ -56,7 +56,7 @@ private actor DiscMenuSession {
     // The navigators are not thread-safe; this actor is their only owner.
     private let nav: any DiscNavigating
     private let isDVD: Bool
-    private var playlistRevision = 0
+    private var titleRevision = 0
     private var seekRevision = 0
     private var overlayRevision = 0
 
@@ -77,7 +77,7 @@ private actor DiscMenuSession {
     func update(at time: Double) -> Update {
         nav.advance(toTime: time)
         let result = Update(
-            playlist: playlistRevision == nav.playlistRevision ? nil : nav.playlistID,
+            title: titleRevision == nav.titleRevision ? nil : nav.titleID,
             seek: seekRevision == nav.seekRevision ? nil : nav.seekTime,
             audioPID: Int(nav.audioPID),
             subtitlePID: Int(nav.subtitlePID),
@@ -86,7 +86,7 @@ private actor DiscMenuSession {
             state: state(),
             failure: nav.failure
         )
-        playlistRevision = nav.playlistRevision
+        titleRevision = nav.titleRevision
         seekRevision = nav.seekRevision
         overlayRevision = nav.overlayRevision
         return result
@@ -128,7 +128,7 @@ final class DiscMenuController {
 
     @ObservationIgnored private var session: DiscMenuSession?
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var restore: (playlist: String?, time: Double, playing: Bool)?
+    @ObservationIgnored private var restore: (title: String?, time: Double, playing: Bool)?
     @ObservationIgnored private var pendingHover: CGPoint?
     @ObservationIgnored private var hoverTask: Task<Void, Never>?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
@@ -172,7 +172,7 @@ final class DiscMenuController {
         await running?.value
         guard !viewModel.didCleanup else { return }
         if restore == nil {
-            restore = (viewModel.selectedPlaylistID, viewModel.currentTime, viewModel.isPlaying)
+            restore = (viewModel.selectedTitleID, viewModel.currentTime, viewModel.isPlaying)
         }
         launch(for: viewModel, openMenu: false)
     }
@@ -181,7 +181,7 @@ final class DiscMenuController {
         guard task == nil else { return }
         let folder = viewModel.url
         if restore == nil {
-            restore = (viewModel.selectedPlaylistID, viewModel.currentTime, viewModel.isPlaying)
+            restore = (viewModel.selectedTitleID, viewModel.currentTime, viewModel.isPlaying)
         }
         task = Task { [weak self, weak viewModel] in
             do {
@@ -244,40 +244,40 @@ final class DiscMenuController {
     private func run(session: DiscMenuSession, for viewModel: PlayerViewModel) async {
         defer { if self.session === session { task = nil } }
         let folder = viewModel.url
-        var hasLoadedMenuPlaylist = false
+        var hasLoadedMenuTitle = false
         var notifiedFinished = false
         var audioPID = -1
         var subtitlePID = -1
         do {
             while !Task.isCancelled {
-                let update = await session.update(at: hasLoadedMenuPlaylist ? viewModel.currentTime : 0)
+                let update = await session.update(at: hasLoadedMenuTitle ? viewModel.currentTime : 0)
                 if let failure = update.failure {
                     throw CocoaError(.fileReadUnknown, userInfo: [NSLocalizedDescriptionKey: failure])
                 }
                 if state != update.state { state = update.state }
-                if let playlist = update.playlist {
-                    let preserveFrame = hasLoadedMenuPlaylist
+                if let title = update.title {
+                    let preserveFrame = hasLoadedMenuTitle
                     viewModel.discMenuActive = true
-                    hasLoadedMenuPlaylist = true
+                    hasLoadedMenuTitle = true
                     notifiedFinished = false
                     await viewModel.player.close(preservingLastFrame: preserveFrame)
                     guard !Task.isCancelled else { return }
                     try await viewModel.player.load(
-                        url: folder, playlistID: angleVariant(of: playlist, for: viewModel),
+                        url: folder, titleID: angleVariant(of: title, for: viewModel),
                         preservingLastFrame: preserveFrame)
                     guard !Task.isCancelled else { return }
                     viewModel.discMenuOverlay = nil
                     viewModel.play()
                     NowPlayingManager.shared.update(from: viewModel)
                 }
-                if hasLoadedMenuPlaylist, let decoder = viewModel.player.decoder {
+                if hasLoadedMenuTitle, let decoder = viewModel.player.decoder {
                     let streams = decoder.discStreamsByPID
-                    if (update.playlist != nil || audioPID != update.audioPID),
+                    if (update.title != nil || audioPID != update.audioPID),
                        let stream = streams[update.audioPID],
                        let index = viewModel.player.audioTracks.firstIndex(where: { $0.streamIndex == stream }) {
                         await viewModel.player.selectAudioTrack(at: index)
                     }
-                    if update.playlist != nil || subtitlePID != update.subtitlePID {
+                    if update.title != nil || subtitlePID != update.subtitlePID {
                         let index = streams[update.subtitlePID].flatMap { stream in
                             viewModel.player.subtitleTracks.firstIndex { $0.streamIndex == stream }
                         } ?? -1
@@ -286,7 +286,7 @@ final class DiscMenuController {
                     audioPID = update.audioPID
                     subtitlePID = update.subtitlePID
                 }
-                if let seek = update.seek, hasLoadedMenuPlaylist, abs(seek - viewModel.currentTime) > 0.1 {
+                if let seek = update.seek, hasLoadedMenuTitle, abs(seek - viewModel.currentTime) > 0.1 {
                     await viewModel.player.seek(to: seek)
                 }
                 if update.overlayChanged {
@@ -303,7 +303,7 @@ final class DiscMenuController {
                     await viewModel.player.seek(to: 0)
                     viewModel.play()
                 } else if viewModel.discMenuOverlay == nil,
-                          hasLoadedMenuPlaylist,
+                          hasLoadedMenuTitle,
                           viewModel.playbackState == .finished,
                           !notifiedFinished {
                     notifiedFinished = true
@@ -326,9 +326,9 @@ final class DiscMenuController {
         }
     }
 
-    private func angleVariant(of playlist: String, for viewModel: PlayerViewModel) -> String {
-        guard angle > 1 else { return playlist }
-        return viewModel.discTitles.first { $0.playlistName == playlist && $0.angle == angle }?.id ?? playlist
+    private func angleVariant(of title: String, for viewModel: PlayerViewModel) -> String {
+        guard angle > 1 else { return title }
+        return viewModel.discTitles.first { $0.titleName == title && $0.angle == angle }?.id ?? title
     }
 
     private func restorePlayback(for viewModel: PlayerViewModel) async {
@@ -337,7 +337,7 @@ final class DiscMenuController {
         await viewModel.player.close()
         guard !viewModel.didCleanup else { return }
         do {
-            try await viewModel.player.load(url: viewModel.url, playlistID: previous.playlist)
+            try await viewModel.player.load(url: viewModel.url, titleID: previous.title)
             if !viewModel.didCleanup {
                 if previous.time > 0 { await viewModel.player.seek(to: previous.time) }
                 if previous.playing { viewModel.play() }
@@ -491,7 +491,7 @@ final class DiscMenuController {
         await viewModel.player.close(preservingLastFrame: true)
         guard !viewModel.didCleanup else { return }
         do {
-            try await viewModel.player.load(url: viewModel.url, playlistID: title.id, preservingLastFrame: true)
+            try await viewModel.player.load(url: viewModel.url, titleID: title.id, preservingLastFrame: true)
             await viewModel.player.seek(to: position)
             if playing { viewModel.play() }
         } catch {

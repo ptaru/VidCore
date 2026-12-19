@@ -54,133 +54,147 @@ struct VideoAdjustmentsView: View {
     private var processing: some View {
         NavigationStack {
             Form {
-                if let viewModel, !profiles.isEmpty {
-                    Section("Profile") {
-                        Picker("Profile", selection: Binding(
-                            get: { viewModel.activeProfileID },
-                            set: { newID in
-                                let selected = newID.flatMap { id in profiles.first { $0.id == id } }
-                                viewModel.selectProcessingProfile(selected)
-                            }
-                        )) {
-                            Text("Default").tag(UUID?.none)
-                            ForEach(profiles) { profile in
-                                Text(profile.name).tag(Optional(profile.id))
-                            }
-                        }
-
-                        if player.pictureAdjustments.processing != viewModel.effectiveBaseProcessing {
-                            HStack {
-                                Text("Modified from profile")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Button("Reset") {
-                                    let selected = viewModel.activeProfileID.flatMap { id in
-                                        profiles.first { $0.id == id }
-                                    }
-                                    viewModel.selectProcessingProfile(selected)
-                                }
-                                .controlSize(.small)
-                            }
-                        }
-                    }
-                }
-
-                Section {
-                    Toggle("Split-Screen A/B Compare", isOn: Binding(
-                        get: { player.pictureAdjustments.comparison.isSplit },
-                        set: { player.pictureAdjustments.comparison = $0 ? .split(0.5) : .off }
-                    ))
-                    #if os(iOS)
-                    if case .split(let position) = player.pictureAdjustments.comparison {
-                        LabeledContent("Divider Position") {
-                            Slider(value: Binding(get: { position },
-                                                  set: { player.pictureAdjustments.comparison = .split($0) }),
-                                   in: 0.02...0.98)
-                        }
-                    }
-                    #endif
-                } header: {
-                    Text("Compare")
-                } footer: {
-                    #if os(macOS)
-                    Text("Drag the divider in the player window to compare the original fast path (left) against active processing (right). Hold \\ in the player window to temporarily bypass processing.")
-                        .foregroundStyle(.secondary)
-                    #else
-                    Text("Drag the divider on the picture to compare the original fast path (left) against active processing (right). Hold the Bypass control on the picture, or hold \\ with a hardware keyboard, to temporarily show the original.")
-                        .foregroundStyle(.secondary)
-                    #endif
-                }
-
-                Section {
-                    if let progress = player.watermarkEstimationProgress {
-                        HStack {
-                            ProgressView(value: progress)
-                            Button("Cancel") { player.cancelWatermarkEstimation() }
-                        }
-                    } else {
-                        Button(player.pictureAdjustments.watermarkMatte == nil
-                               ? "Select Watermark Region…"
-                               : "Reselect Watermark Region…") {
-                            player.isSelectingWatermarkRegion = true
-                        }
-                        .disabled(player.sourceURL == nil)
-                    }
-                    if let matte = player.pictureAdjustments.watermarkMatte {
-                        LabeledContent("Strength") {
-                            HStack {
-                                Slider(
-                                    value: Binding(
-                                        get: { Double(matte.strength) },
-                                        set: { player.pictureAdjustments.watermarkMatte?.strength = Float($0) }
-                                    ),
-                                    in: Double(WatermarkMatte.strengthRange.lowerBound)...Double(WatermarkMatte.strengthRange.upperBound)
-                                )
-                                Text("\(Int((matte.strength * 100).rounded()))%")
-                                    .monospacedDigit()
-                                    .frame(width: 40, alignment: .trailing)
-                            }
-                        }
-                        .help("Raise if the watermark is still faintly visible; lower if its letters look darker than the background.")
-                        Button("Remove Watermark Matte", role: .destructive) {
-                            player.clearWatermark()
-                        }
-                    }
-                    if let error = player.watermarkError {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                } header: {
-                    Text("Watermark Removal")
-                } footer: {
-                    #if os(macOS)
-                    Text("Drag a box around a static translucent logo in the player window. VidCore samples frames in the background to estimate and invert its alpha matte without blurring. Adjust Strength if traces of the logo remain or its outline turns dark.")
-                        .foregroundStyle(.secondary)
-                    #else
-                    Text("Drag a box around a static translucent logo on the picture. VidCore samples frames in the background to estimate and invert its alpha matte without blurring. Adjust Strength if traces of the logo remain or its outline turns dark.")
-                        .foregroundStyle(.secondary)
-                    #endif
-                }
-
-                VideoProcessingControls(
-                    settings: $player.pictureAdjustments.processing,
-                    context: processingContext,
-                    usesInlineNavigation: true
-                )
-
-                Section {
-                    Button("Reset Processing to Defaults") {
-                        player.pictureAdjustments.processing = Preferences.processing
-                    }
-                    .disabled(player.pictureAdjustments.processing == Preferences.processing)
-                }
+                VideoProcessingFormSections(player: player, viewModel: viewModel)
             }
             .formStyle(.grouped)
-            .onAppear {
-                profiles = Preferences.processingProfiles
+        }
+    }
+}
+
+/// Processing profile, A/B compare, watermark removal, and processing controls shared by
+/// `VideoAdjustmentsView` and the macOS Tracks sidebar.
+struct VideoProcessingFormSections: View {
+    @Bindable var player: MediaPlayer
+    var viewModel: PlayerViewModel? = nil
+    @State private var profiles = Preferences.processingProfiles
+
+    var body: some View {
+        Group {
+            if let viewModel, !profiles.isEmpty {
+                Section("Profile") {
+                    Picker("Profile", selection: Binding(
+                        get: { viewModel.activeProfileID },
+                        set: { newID in
+                            let selected = newID.flatMap { id in profiles.first { $0.id == id } }
+                            viewModel.selectProcessingProfile(selected)
+                        }
+                    )) {
+                        Text("Default").tag(UUID?.none)
+                        ForEach(profiles) { profile in
+                            Text(profile.name).tag(Optional(profile.id))
+                        }
+                    }
+
+                    if player.pictureAdjustments.processing != viewModel.effectiveBaseProcessing {
+                        HStack {
+                            Text("Modified from profile")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Reset") {
+                                let selected = viewModel.activeProfileID.flatMap { id in
+                                    profiles.first { $0.id == id }
+                                }
+                                viewModel.selectProcessingProfile(selected)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
             }
+
+            Section {
+                Toggle("Split-Screen A/B Compare", isOn: Binding(
+                    get: { player.pictureAdjustments.comparison.isSplit },
+                    set: { player.pictureAdjustments.comparison = $0 ? .split(0.5) : .off }
+                ))
+                #if os(iOS)
+                if case .split(let position) = player.pictureAdjustments.comparison {
+                    LabeledContent("Divider Position") {
+                        Slider(value: Binding(get: { position },
+                                              set: { player.pictureAdjustments.comparison = .split($0) }),
+                               in: 0.02...0.98)
+                    }
+                }
+                #endif
+            } header: {
+                Text("Compare")
+            } footer: {
+                #if os(macOS)
+                Text("Drag the divider in the player window to compare the original fast path (left) against active processing (right). Hold \\ in the player window to temporarily bypass processing.")
+                    .foregroundStyle(.secondary)
+                #else
+                Text("Drag the divider on the picture to compare the original fast path (left) against active processing (right). Hold the Bypass control on the picture, or hold \\ with a hardware keyboard, to temporarily show the original.")
+                    .foregroundStyle(.secondary)
+                #endif
+            }
+
+            Section {
+                if let progress = player.watermarkEstimationProgress {
+                    HStack {
+                        ProgressView(value: progress)
+                        Button("Cancel") { player.cancelWatermarkEstimation() }
+                    }
+                } else {
+                    Button(player.pictureAdjustments.watermarkMatte == nil
+                           ? "Select Watermark Region…"
+                           : "Reselect Watermark Region…") {
+                        player.isSelectingWatermarkRegion = true
+                    }
+                    .disabled(player.sourceURL == nil)
+                }
+                if let matte = player.pictureAdjustments.watermarkMatte {
+                    LabeledContent("Strength") {
+                        HStack {
+                            Slider(
+                                value: Binding(
+                                    get: { Double(matte.strength) },
+                                    set: { player.pictureAdjustments.watermarkMatte?.strength = Float($0) }
+                                ),
+                                in: Double(WatermarkMatte.strengthRange.lowerBound)...Double(WatermarkMatte.strengthRange.upperBound)
+                            )
+                            Text("\(Int((matte.strength * 100).rounded()))%")
+                                .monospacedDigit()
+                                .frame(width: 40, alignment: .trailing)
+                        }
+                    }
+                    .help("Raise if the watermark is still faintly visible; lower if its letters look darker than the background.")
+                    Button("Remove Watermark Matte", role: .destructive) {
+                        player.clearWatermark()
+                    }
+                }
+                if let error = player.watermarkError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            } header: {
+                Text("Watermark Removal")
+            } footer: {
+                #if os(macOS)
+                Text("Drag a box around a static translucent logo in the player window. VidCore samples frames in the background to estimate and invert its alpha matte without blurring. Adjust Strength if traces of the logo remain or its outline turns dark.")
+                    .foregroundStyle(.secondary)
+                #else
+                Text("Drag a box around a static translucent logo on the picture. VidCore samples frames in the background to estimate and invert its alpha matte without blurring. Adjust Strength if traces of the logo remain or its outline turns dark.")
+                    .foregroundStyle(.secondary)
+                #endif
+            }
+
+            VideoProcessingControls(
+                settings: $player.pictureAdjustments.processing,
+                context: processingContext,
+                usesInlineNavigation: true
+            )
+
+            Section {
+                Button("Reset Processing to Defaults") {
+                    player.pictureAdjustments.processing = Preferences.processing
+                }
+                .disabled(player.pictureAdjustments.processing == Preferences.processing)
+            }
+        }
+        .onAppear {
+            profiles = Preferences.processingProfiles
         }
     }
 

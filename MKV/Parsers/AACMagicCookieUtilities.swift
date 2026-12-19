@@ -55,10 +55,10 @@ public enum AACMagicCookieUtilities {
     }
 
     private static func appendMPEG4DescriptorLength(_ length: Int, to data: inout Data) {
-        // Use 4-byte descriptor length form to mirror cookies seen in MP4 tracks.
-        data.append(0x80)
-        data.append(0x80)
-        data.append(0x80)
+        // Use 4-byte expandable descriptor length form (ISO/IEC 14496-1 §8.3.3) to mirror MP4 tracks.
+        data.append(0x80 | UInt8((length >> 21) & 0x7F))
+        data.append(0x80 | UInt8((length >> 14) & 0x7F))
+        data.append(0x80 | UInt8((length >> 7) & 0x7F))
         data.append(UInt8(length & 0x7F))
     }
 

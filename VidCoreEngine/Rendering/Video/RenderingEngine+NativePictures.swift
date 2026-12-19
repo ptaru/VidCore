@@ -54,7 +54,7 @@ extension RenderingEngine {
             threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1)
         )
         encoder.endEncoding()
-        command.retain(untilCompleted: textures, base, output)
+        command.retain(untilCompleted: textures, base, output, textureCache)
         flushTextureCacheIfNeeded()
 
         CVBufferSetAttachment(output, kCVImageBufferChromaLocationTopFieldKey,
@@ -114,7 +114,7 @@ extension RenderingEngine {
             threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1)
         )
         encoder.endEncoding()
-        command.retain(untilCompleted: textures, base, el, output)
+        command.retain(untilCompleted: textures, base, el, output, textureCache)
         flushTextureCacheIfNeeded()
         CVBufferSetAttachment(output, kCVImageBufferChromaLocationTopFieldKey,
                               kCVImageBufferChromaLocation_Left, .shouldPropagate)
@@ -161,7 +161,7 @@ extension RenderingEngine {
             threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1)
         )
         encoder.endEncoding()
-        command.retain(untilCompleted: textures, base, output)
+        command.retain(untilCompleted: textures, base, output, textureCache)
         flushTextureCacheIfNeeded()
         return EncodedPicture(pixelBuffer: output, commandBuffer: command)
     }
@@ -232,7 +232,7 @@ extension RenderingEngine {
             threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1)
         )
         encoder.endEncoding()
-        command.retain(untilCompleted: textures, base, output)
+        command.retain(untilCompleted: textures, base, output, textureCache)
         flushTextureCacheIfNeeded()
         return EncodedPicture(pixelBuffer: output, commandBuffer: command)
     }
@@ -347,7 +347,7 @@ extension RenderingEngine {
         )
         encoder.endEncoding()
         let textures = source + destination
-        command.retain(untilCompleted: textures, processed.texture, base, output)
+        command.retain(untilCompleted: textures, processed.texture, base, output, textureCache)
         flushTextureCacheIfNeeded()
         return EncodedPicture(pixelBuffer: output, commandBuffer: command)
     }

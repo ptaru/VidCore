@@ -2,6 +2,8 @@ import AppKit
 import AVFoundation
 import Foundation
 import MediaToolbox
+import MediaCore
+import VideoToolbox
 import QuickLookThumbnailing
 import QuickLookUI
 import UniformTypeIdentifiers
@@ -137,10 +139,21 @@ enum QuickLookExtensionStatus: Sendable, Equatable {
     case notBundled
 }
 
+enum SpotlightImporterStatus: Sendable, Equatable {
+    case checking
+    /// The importer handled the probe file.
+    case enabled
+    /// The importer did not handle the probe file in time. Switched off, not yet loaded by mds
+    /// (both need mds to restart), or Spotlight is busy; with the switch off mds skips the file.
+    case notDetected
+    case notBundled
+}
+
 enum SystemIntegration {
     static let mkvReaderExtensionRelativePath = "Contents/Extensions/MKVReader.appex"
     static let quickLookPreviewRelativePath = "Contents/PlugIns/VidCoreQuickLook.appex"
     static let quickLookThumbnailRelativePath = "Contents/PlugIns/VidCoreThumbnail.appex"
+    static let spotlightImporterRelativePath = "Contents/Library/Spotlight/VidCoreSpotlight.mdimporter"
     private static let mkvReaderExtensionID = "uk.tarun.vidcore.reader"
 
     @concurrent
@@ -267,6 +280,56 @@ enum SystemIntegration {
         return received ? .enabled : .disabled
     }
 
+    /// Writes a probe file holding a random token where Spotlight indexes the app's container
+    /// (not Caches, which it skips), then waits for the importer to echo the token as the title.
+    @MainActor
+    static func probeSpotlightImporterStatus() async -> SpotlightImporterStatus {
+        guard isExtensionBundled(relativePath: spotlightImporterRelativePath) else {
+            return .notBundled
+        }
+        let token = "vidcore-spotlight-probe-\(UUID().uuidString)"
+        guard let fileURL = await writeSpotlightProbeFile(token: token) else {
+            return .notDetected
+        }
+        let waiter = SpotlightProbeWaiter()
+        let status = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<SpotlightImporterStatus, Never>) in
+                waiter.start(token: token, fileURL: fileURL, continuation: continuation)
+            }
+        } onCancel: {
+            Task { @MainActor in
+                waiter.cancel()
+            }
+        }
+        await removeFile(at: fileURL)
+        return status
+    }
+
+    @concurrent
+    private static func writeSpotlightProbeFile(token: String) async -> URL? {
+        let fileManager = FileManager.default
+        guard let support = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let folder = support.appendingPathComponent("SpotlightProbe", isDirectory: true)
+        // Clear files left by an interrupted probe, but not those of a probe still running.
+        let stale = Date().addingTimeInterval(-60)
+        let leftovers = (try? fileManager.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for url in leftovers {
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if (modified ?? .distantPast) < stale { try? fileManager.removeItem(at: url) }
+        }
+        do {
+            try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+            let fileURL = folder.appendingPathComponent("\(token).vidcorespotlightprobe")
+            try Data(token.utf8).write(to: fileURL, options: .atomic)
+            return fileURL
+        } catch {
+            return nil
+        }
+    }
+
     @concurrent
     private static func writePreviewProbeFile(token: String) async -> URL? {
         let tempURL = FileManager.default.temporaryDirectory
@@ -282,6 +345,73 @@ enum SystemIntegration {
     @concurrent
     private static func removeFile(at url: URL) async {
         try? FileManager.default.removeItem(at: url)
+    }
+
+    @concurrent
+    static func probeVideoDecoderStatus() async -> MediaExtensionStatus {
+        guard isExtensionBundled(relativePath: "Contents/Extensions/VideoDecoder.appex") else {
+            return .notBundled
+        }
+        guard #available(macOS 15, *) else { return .requiresMacOS15 }
+        // Only VidCore claims VC08, so it identifies this decoder unambiguously.
+        VTRegisterProfessionalVideoWorkflowVideoDecoders()
+        var format: CMFormatDescription?
+        guard let subtype = "VC08".fourCharCode,
+              CMVideoFormatDescriptionCreate(allocator: nil, codecType: subtype, width: 16, height: 16,
+                                             extensions: nil, formatDescriptionOut: &format) == noErr,
+              let format else { return .notActive }
+        var properties: CFDictionary?
+        switch __VTCopyVideoDecoderExtensionProperties(format, &properties) {
+        case kVTExtensionDisabledErr: return .disabled
+        case kVTExtensionConflictErr: return .conflict
+        case noErr: break
+        default: return .notActive
+        }
+        let values = properties as NSDictionary?
+        guard let id = values?[VTExtensionPropertiesKey.extensionIdentifier.rawValue] as? String,
+              let url = values?[VTExtensionPropertiesKey.containingBundleURL.rawValue] as? URL else {
+            return .notActive
+        }
+        guard id == "uk.tarun.vidcore.videodecoder.software" else {
+            return .handledByOther(
+                appName: values?[VTExtensionPropertiesKey.containingBundleName.rawValue] as? String ?? url.lastPathComponent,
+                extensionName: values?[VTExtensionPropertiesKey.extensionName.rawValue] as? String ?? id)
+        }
+        return url.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL
+            ? .enabled : .enabledFromOtherCopy(path: url.path)
+    }
+
+    /// Use a fresh local asset for each exchange to avoid cached metadata.
+    /// Confirm writes in a second reader instance before displaying success.
+    @available(macOS 15, *)
+    @concurrent
+    static func readerSettings(applying change: MCReaderCodecSettings? = nil) async throws -> MCReaderCodecSettings {
+        MTRegisterProfessionalVideoWorkflowFormatReaders()
+        if let change {
+            _ = try await exchangeSettings(try JSONEncoder().encode(change))
+        }
+        let current = try await exchangeSettings(MCReaderCodecSettings.query)
+        if let change, change.standardAV1 != current.standardAV1 || change.standardVP9 != current.standardVP9 {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        return current
+    }
+
+    @available(macOS 15, *)
+    private static func exchangeSettings(_ request: Data) async throws -> MCReaderCodecSettings {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VidCore-\(UUID()).vcconfig")
+        try request.write(to: file, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let asset = AVURLAsset(url: file)
+        let metadata = try await asset.load(.commonMetadata)
+        guard let props = asset.mediaExtensionProperties, classify(props) == .enabled,
+              let item = metadata.first(where: { $0.identifier == .commonIdentifierTitle }),
+              let title = try await item.load(.stringValue),
+              title.utf8.count <= MCReaderCodecSettings.maxBytes else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return try JSONDecoder().decode(MCReaderCodecSettings.self, from: Data(title.utf8))
     }
 
     @concurrent
@@ -492,5 +622,67 @@ private final class PreviewProbeWaiter {
         timeoutTask?.cancel()
         timeoutTask = nil
         continuation.resume(returning: result)
+    }
+}
+
+/// Main-actor only: NSMetadataQuery delivers its notifications on the main run loop.
+@MainActor
+private final class SpotlightProbeWaiter {
+    private var continuation: CheckedContinuation<SpotlightImporterStatus, Never>?
+    private var query: NSMetadataQuery?
+    private var observers: [NSObjectProtocol] = []
+    private var timeoutTask: Task<Void, Never>?
+    private var token = ""
+
+    func start(token: String, fileURL: URL, continuation: CheckedContinuation<SpotlightImporterStatus, Never>) {
+        self.continuation = continuation
+        self.token = token
+        let query = NSMetadataQuery()
+        query.predicate = NSPredicate(format: "%K == %@", NSMetadataItemFSNameKey, fileURL.lastPathComponent)
+        query.searchScopes = [fileURL.deletingLastPathComponent()]
+        self.query = query
+        for name in [Notification.Name.NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: query, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.check()
+                }
+            })
+        }
+        // Indexing took about 2 s in testing; the importer runs just after.
+        timeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled, let self else { return }
+            self.complete(.notDetected)
+        }
+        if !query.start() { complete(.notDetected) }
+    }
+
+    func cancel() {
+        complete(.notDetected)
+    }
+
+    private func check() {
+        guard let query else { return }
+        query.disableUpdates()
+        defer { query.enableUpdates() }
+        for index in 0..<query.resultCount {
+            guard let item = query.result(at: index) as? NSMetadataItem else { continue }
+            if item.value(forAttribute: kMDItemTitle as String) as? String == token {
+                complete(.enabled)
+                return
+            }
+        }
+    }
+
+    private func complete(_ status: SpotlightImporterStatus) {
+        guard let continuation else { return }
+        self.continuation = nil
+        query?.stop()
+        query = nil
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers = []
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        continuation.resume(returning: status)
     }
 }

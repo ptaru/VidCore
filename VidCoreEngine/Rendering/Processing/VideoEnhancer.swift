@@ -82,9 +82,28 @@ actor VideoEnhancer {
     /// time a raise has to be taken back so the rate doesn't oscillate.
     private var raiseAfterPairs = 48
     private var lastStepRaised = false
+    /// Serializes `process` and `enhanceStill` across `await` suspension points so
+    /// `VTFrameProcessor` sessions are never invoked concurrently or released mid-flight.
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
     private(set) var label = ""
     /// The rate frames are being interpolated to, or 0 when they aren't.
     private(set) var interpolationRate = 0.0
+
+    private func acquireExecution() async {
+        if busy {
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        busy = true
+    }
+
+    private func releaseExecution() {
+        if waiters.isEmpty {
+            busy = false
+        } else {
+            waiters.removeFirst().resume()
+        }
+    }
 
     /// Forgets neighbouring frames, after a seek or flush.
     private func reset() {
@@ -118,12 +137,17 @@ actor VideoEnhancer {
     /// The frames to queue for `frame`: interpolated frames ahead of it, then the
     /// frame itself, each denoised and upscaled as requested.
     func process(_ frame: VideoFrame, request: VideoEnhancementRequest, generation: Int) async -> [VideoFrame] {
+        await acquireExecution()
+        defer { releaseExecution() }
         // A new queue generation follows a seek or flush: neighbours no longer apply.
         guard generation >= self.generation, !Task.isCancelled else { return [] }
         if generation != self.generation {
             self.generation = generation
             reset()
         }
+        if request.denoise == .off { denoiser = nil }
+        if request.upscale <= 1 { scaler = nil }
+        if request.interpolationRate <= 0 { interpolator = nil }
         guard request.isActive, frame.acceptsEnhancement else {
             // Say why requested processing isn't applied, rather than nothing.
             let newLabel = request.isActive ? "Skipped: interlaced, combed or Dolby Vision" : ""
@@ -212,7 +236,11 @@ actor VideoEnhancer {
     func enhanceStill(
         _ frame: VideoFrame, request: VideoEnhancementRequest, generation: Int
     ) async -> (frame: VideoFrame, label: String)? {
+        await acquireExecution()
+        defer { releaseExecution() }
         guard generation >= self.generation, !Task.isCancelled else { return nil }
+        if request.denoise == .off { denoiser = nil }
+        if request.upscale <= 1 { scaler = nil }
         guard request.isActive, frame.acceptsEnhancement else {
             let newLabel = request.isActive ? "Skipped: interlaced, combed or Dolby Vision" : ""
             return (frame, newLabel)
@@ -221,7 +249,7 @@ actor VideoEnhancer {
         var current = frame
         var stages: [String] = []
         if request.denoise != .off {
-            let denoised = await denoise(frame, strength: request.denoise.denoiseStrength)
+            let denoised = await denoise(frame, strength: request.denoise.denoiseStrength, spatialOnly: true)
             guard generation >= self.generation, !Task.isCancelled else { return nil }
             if let denoised {
                 current = denoised
@@ -242,7 +270,7 @@ actor VideoEnhancer {
     // MARK: - Stages
 
     @available(macOS 26.0, *)
-    private func denoise(_ frame: VideoFrame, strength: Float) async -> VideoFrame? {
+    private func denoise(_ frame: VideoFrame, strength: Float, spatialOnly: Bool = false) async -> VideoFrame? {
         #if targetEnvironment(simulator)
         // The Simulator SDK has no VideoToolbox frame processors; playback continues unenhanced.
         return nil
@@ -276,14 +304,15 @@ actor VideoEnhancer {
               let sourceFrame = VTFrameProcessorFrame(buffer: input, presentationTimeStamp: frame.time),
               let destinationFrame = VTFrameProcessorFrame(buffer: destination, presentationTimeStamp: frame.time)
         else { return nil }
-        let previous = previousSources.suffix(stage.previousFrameCount).compactMap { previous in
+        let previous: [VTFrameProcessorFrame] = spatialOnly ? [] : previousSources.suffix(stage.previousFrameCount).compactMap { previous in
             sourcePixels(previous.pixelBuffer, for: stage).flatMap {
                 VTFrameProcessorFrame(buffer: $0, presentationTimeStamp: previous.time)
             }
         }
         guard let parameters = VTTemporalNoiseFilterParameters(
                 sourceFrame: sourceFrame, nextFrames: [], previousFrames: previous.reversed(),
-                destinationFrame: destinationFrame, filterStrength: strength, hasDiscontinuity: hasDiscontinuity),
+                destinationFrame: destinationFrame, filterStrength: strength,
+                hasDiscontinuity: spatialOnly || hasDiscontinuity),
               await run(stage, parameters)
         else { return nil }
         CVBufferPropagateAttachments(source, destination)
@@ -628,7 +657,8 @@ private struct StageGovernor {
     }
 
     mutating func record(_ elapsed: Double, interval: Double) {
-        guard interval > 0, interval < 0.25 else { return }
+        // Ignore sub-4ms PTS jitter so tiny intervals neither overflow Int nor pause for millions of frames.
+        guard interval >= 1.0 / 240.0, interval < 0.25 else { return }
         let share = elapsed / interval
         // The first frames after a start include the model warming up.
         load = samples <= 4 ? share : 0.9 * load + 0.1 * share

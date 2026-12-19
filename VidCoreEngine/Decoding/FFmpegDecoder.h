@@ -13,6 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) double frameRate;
 @property(nonatomic, assign) double duration;
 @property(nonatomic, copy) NSString *codecName;
+/// False for VideoToolbox's software MPEG-2 decoder on Apple silicon.
 @property(nonatomic, assign) BOOL isHardwareAccelerated;
 /// Decoder used (e.g. "videotoolbox", "h264").
 @property(nonatomic, copy) NSString *decoderName;
@@ -219,6 +220,10 @@ NS_SWIFT_SENDABLE
 
 - (nullable NSArray<FFmpegVideoFrame *> *)decodeVideoPackets:
     (NSArray<FFmpegDemuxerPacket *> *)packets;
+
+/// Drains any hardware-decoded frames held in the VideoToolbox reorder window without resetting
+/// the codec state. Returns `nil` on software decoders.
+- (nullable NSArray<FFmpegVideoFrame *> *)drainVideoReorderWindow;
 
 /// With codecs like TrueHD, a single packet may produce multiple frames.
 - (nullable NSArray<FFmpegAudioFrame *> *)decodeAudioPacketWithAllFrames:

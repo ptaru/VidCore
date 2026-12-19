@@ -31,6 +31,7 @@ actor AirPlayHLSStream: AirPlayStreamSource {
     private var idleMonitor: Task<Void, Never>?
     /// Builds the first re-encoded variant's first segment beside a stream copy.
     private var fallbackWarmUp: Task<Void, Never>?
+    private var isStopped = false
 
     private init(
         info: AirPlayHLSStreamInfo, iFrameVariants: [AirPlayPlaylistBuilder.IFrameVariant],
@@ -593,6 +594,8 @@ actor AirPlayHLSStream: AirPlayStreamSource {
     }
 
     func stop() async {
+        guard !isStopped else { return }
+        isStopped = true
         cancelBackgroundWork()
         for rendition in renditions.values {
             await rendition.release()

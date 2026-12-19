@@ -173,7 +173,7 @@ extension MKVDemuxSession {
             id = try? reader.readVINT()
             size = try? reader.readVINT()
         }
-        guard let id, id.rawID == ID.clusterTimestamp, let size, (1...8).contains(size.value),
+        guard let id, id.rawID == ID.clusterTimestamp, let size, (0...8).contains(size.value),
               reader.offset + Int(size.value) <= probe.count else { return nil }
         let start = probe.startIndex + reader.offset
         let value = probe[start..<(start + Int(size.value))].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }

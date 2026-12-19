@@ -10,6 +10,7 @@ enum Preferences {
         static let rememberVolume = "rememberVolume"
         static let doubleClickToFullScreen = "doubleClickToFullScreen"
         static let singleClickToPause = "singleClickToPause"
+        static let pinchAction = "pinchAction"
         static let showTimelinePreviews = "showTimelinePreviews"
         static let volume = "playbackVolume"
         static let newWindowSize = "newWindowSize"
@@ -17,6 +18,15 @@ enum Preferences {
         static let warnAboutUnsavedEdits = "warnAboutUnsavedEdits"
         static let windowWidth = "playerWindowWidth"
         static let windowHeight = "playerWindowHeight"
+        static let playlistEndAction = "playlistEndAction"
+        static let showUpNext = "playlistShowUpNext"
+        static let openFilesAsPlaylist = "openFilesAsPlaylist"
+        static let playlistNavigationButtons = "playlistNavigationButtons"
+        static let playlistSidebarWidth = "playlistSidebarWidth"
+        /// The playlist sits beside the video, widening the window, instead of floating over it.
+        static let playlistSidebarPinned = "playlistSidebarPinned"
+        /// Last selected tab in the trailing Tracks sidebar.
+        static let trackSidebarTab = "trackSidebarTab"
 
         static let deinterlaceMode = "defaultDeinterlaceMode"
         static let deinterlaceRate = "defaultDeinterlaceRate"
@@ -27,11 +37,13 @@ enum Preferences {
         static let hardwareDecodeVP9 = "hardwareDecodeVP9"
         static let hardwareDecodeAV1 = "hardwareDecodeAV1"
         static let hardwareDecodeProRes = "hardwareDecodeProRes"
+        static let hardwareDecodeMPEG2 = "hardwareDecodeMPEG2"
         static let hardwareDecodeExportH264 = "hardwareDecodeExportH264"
         static let hardwareDecodeExportHEVC = "hardwareDecodeExportHEVC"
         static let hardwareDecodeExportVP9 = "hardwareDecodeExportVP9"
         static let hardwareDecodeExportAV1 = "hardwareDecodeExportAV1"
         static let hardwareDecodeExportProRes = "hardwareDecodeExportProRes"
+        static let hardwareDecodeExportMPEG2 = "hardwareDecodeExportMPEG2"
         static let hardwareEncodeH264 = "hardwareEncodeH264"
         static let hardwareEncodeHEVC = "hardwareEncodeHEVC"
         static let hardwareEncodeProRes = "hardwareEncodeProRes"
@@ -81,6 +93,7 @@ enum Preferences {
         static func subtitleEdgeStyle(secondary: Bool) -> String { secondary ? "secondarySubtitleEdgeStyle" : "subtitleEdgeStyle" }
 
         static let includeSubtitlesInScreenshots = "includeSubtitlesInScreenshots"
+        static let subtitleOCRAccuracy = SubtitleOCRAccuracy.preferenceKey
 
         /// AirPlay options removed when HLS began offering every variant, plus the delivery
         /// choice; cleared from stored settings at launch.
@@ -98,12 +111,14 @@ enum Preferences {
         /// Keys each Settings pane's Restore Defaults clears.
         static let general = [
             resumePlayback, rememberVolume, doubleClickToFullScreen, singleClickToPause,
-            showTimelinePreviews, newWindowSize, lockAspectRatio, warnAboutUnsavedEdits,
+            pinchAction, showTimelinePreviews, newWindowSize, lockAspectRatio, warnAboutUnsavedEdits,
+            playlistEndAction, showUpNext, openFilesAsPlaylist, playlistNavigationButtons,
         ]
         static let video = [
-            hardwareDecodeH264, hardwareDecodeHEVC, hardwareDecodeVP9, hardwareDecodeAV1, hardwareDecodeProRes,
+            hardwareDecodeH264, hardwareDecodeHEVC, hardwareDecodeVP9, hardwareDecodeAV1,
+            hardwareDecodeProRes, hardwareDecodeMPEG2,
             hardwareDecodeExportH264, hardwareDecodeExportHEVC, hardwareDecodeExportVP9,
-            hardwareDecodeExportAV1, hardwareDecodeExportProRes,
+            hardwareDecodeExportAV1, hardwareDecodeExportProRes, hardwareDecodeExportMPEG2,
             hardwareEncodeH264, hardwareEncodeHEVC, hardwareEncodeProRes,
             deinterlaceMode, deinterlaceRate, deinterlaceInterpolation, deinterlaceDominance,
             nativeMatroskaDemuxing,
@@ -162,10 +177,15 @@ enum Preferences {
             Key.rememberVolume: true,
             Key.doubleClickToFullScreen: true,
             Key.singleClickToPause: false,
+            Key.pinchAction: PinchAction.resizeWindow.rawValue,
             Key.showTimelinePreviews: true,
             Key.lockAspectRatio: true,
             Key.warnAboutUnsavedEdits: false,
             Key.newWindowSize: NewWindowSize.standard.rawValue,
+            Key.playlistEndAction: PlaylistEndAction.playNextInFolder.rawValue,
+            Key.showUpNext: true,
+            Key.openFilesAsPlaylist: true,
+            Key.playlistNavigationButtons: PlaylistNavigationButtons.hidden.rawValue,
             Key.volume: 1.0,
             Key.deinterlaceMode: VideoDeinterlaceMode.automatic.rawValue,
             Key.deinterlaceRate: VideoDeinterlaceRate.field.rawValue,
@@ -176,11 +196,13 @@ enum Preferences {
             Key.hardwareDecodeVP9: true,
             Key.hardwareDecodeAV1: true,
             Key.hardwareDecodeProRes: true,
+            Key.hardwareDecodeMPEG2: false,
             Key.hardwareDecodeExportH264: true,
             Key.hardwareDecodeExportHEVC: true,
             Key.hardwareDecodeExportVP9: false,
             Key.hardwareDecodeExportAV1: true,
             Key.hardwareDecodeExportProRes: true,
+            Key.hardwareDecodeExportMPEG2: false,
             Key.hardwareEncodeH264: true,
             Key.hardwareEncodeHEVC: true,
             Key.hardwareEncodeProRes: true,
@@ -194,10 +216,17 @@ enum Preferences {
             Key.subtitleTextOpacity(secondary: true): 1.0,
             Key.subtitleBackgroundOpacity(secondary: true): 0.6,
             Key.includeSubtitlesInScreenshots: true,
+            Key.subtitleOCRAccuracy: SubtitleOCRAccuracy.fast.rawValue,
         ])
     }
 
     static var resumePlayback: Bool { defaults.bool(forKey: Key.resumePlayback) }
+
+    static var playlistEndAction: PlaylistEndAction {
+        defaults.string(forKey: Key.playlistEndAction).flatMap(PlaylistEndAction.init(rawValue:)) ?? .playNextInFolder
+    }
+    static var showsUpNext: Bool { defaults.bool(forKey: Key.showUpNext) }
+    static var opensFilesAsPlaylist: Bool { defaults.bool(forKey: Key.openFilesAsPlaylist) }
 
     static var lockAspectRatio: Bool { defaults.bool(forKey: Key.lockAspectRatio) }
     /// Off makes windows behave as a player: edits never mark a window edited or ask to be saved.
@@ -366,6 +395,21 @@ enum Preferences {
     }
 }
 
+/// What a two-finger pinch on the trackpad does over the player.
+enum PinchAction: String, CaseIterable {
+    case resizeWindow
+    case fullScreen
+    case none
+
+    var label: String {
+        switch self {
+        case .resizeWindow: "Resize window"
+        case .fullScreen: "Toggle full screen"
+        case .none: "Nothing"
+        }
+    }
+}
+
 enum NewWindowSize: String, CaseIterable {
     /// The default window size, reshaped to the video's aspect ratio.
     case standard
@@ -379,6 +423,38 @@ enum NewWindowSize: String, CaseIterable {
         case .standard: "Default size"
         case .video: "Video size"
         case .last: "Last window size"
+        }
+    }
+}
+
+/// What a window does when its last playlist item, or a lone file, ends.
+enum PlaylistEndAction: String, CaseIterable, Identifiable {
+    case stop
+    case playNextInFolder
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .stop: "Stop"
+        case .playNextInFolder: "Play next file in folder"
+        }
+    }
+}
+
+/// How Previous and Next buttons appear in the playback controls during a playlist.
+enum PlaylistNavigationButtons: String, CaseIterable, Identifiable {
+    case hidden
+    case besideSkip
+    case replaceSkip
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .hidden: "Don’t show"
+        case .besideSkip: "Show beside skip buttons"
+        case .replaceSkip: "Replace skip buttons"
         }
     }
 }

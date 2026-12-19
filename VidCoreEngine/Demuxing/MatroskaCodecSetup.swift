@@ -70,6 +70,35 @@ enum MatroskaCodecSetup {
         return extradata[extradata.startIndex + 22] == 0
     }
 
+    /// Sequence header and its extensions from the start of an MPEG-2 packet, for Matroska
+    /// V_MPEG2 tracks without CodecPrivate (as FFmpeg's Matroska muxer writes). Nil when the
+    /// packet reaches its picture or slices without a sequence header.
+    static func mpeg2SequenceExtradata(fromPacket packet: Data) -> Data? {
+        let bytes = [UInt8](packet)
+        var start: Int?
+        var index = 0
+        while index + 4 <= bytes.count {
+            guard bytes[index] == 0, bytes[index + 1] == 0, bytes[index + 2] == 1 else {
+                index += 1
+                continue
+            }
+            let code = bytes[index + 3]
+            let isSlice = code >= 0x01 && code <= 0xAF
+            if let start {
+                if code == 0xB8 || code == 0x00 || isSlice {
+                    return start < index ? Data(bytes[start..<index]) : nil
+                }
+            } else if code == 0xB3 {
+                start = index
+            } else if code == 0x00 || isSlice {
+                return nil
+            }
+            index += 4
+        }
+        if let start, start < bytes.count { return Data(bytes[start...]) }
+        return nil
+    }
+
     /// hvcC header with VPS/SPS/PPS arrays added from a length-prefixed packet; nil if packet
     /// lacks an SPS or PPS.
     static func hevcConfiguration(_ header: Data, addingParameterSetsFrom packet: Data) -> Data? {

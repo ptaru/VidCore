@@ -101,8 +101,9 @@ final class ModelPackStore {
         installed = Self.readInstalled()
     }
 
-    nonisolated static func fileURL(_ path: String) -> URL {
-        URL(string: "https://huggingface.co/\(repository)/resolve/\(revision)/\(path)")!
+    nonisolated static func fileURL(_ path: String) -> URL? {
+        let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
+        return URL(string: "https://huggingface.co/\(repository)/resolve/\(revision)/\(encoded)")
     }
 
     nonisolated private static var installedURL: URL {
@@ -147,7 +148,10 @@ final class ModelPackStore {
         defer { isLoadingManifest = false }
         installed = Self.readInstalled()
         do {
-            var request = URLRequest(url: Self.fileURL("manifest.json"))
+            guard let url = Self.fileURL("manifest.json") else {
+                throw URLError(.badURL)
+            }
+            var request = URLRequest(url: url)
             request.cachePolicy = .reloadIgnoringLocalCacheData
             let (data, response) = try await URLSession.shared.data(for: request)
             try Self.check(response)
@@ -216,8 +220,11 @@ final class ModelPackStore {
                 self.states[packID] = .downloading(fraction: fraction)
             }
         }
+        guard let url = Self.fileURL(pack.archive) else {
+            throw URLError(.badURL)
+        }
         let (tempURL, response) = try await URLSession.shared.download(
-            from: Self.fileURL(pack.archive), delegate: delegate)
+            from: url, delegate: delegate)
         try Self.check(response)
 
         // The system deletes the temporary file once this returns to the run loop, so keep it.

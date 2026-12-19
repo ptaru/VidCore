@@ -2,7 +2,7 @@ import Foundation
 import VidCoreEngine
 
 /// Saved positions and disc titles, using the Mac `PlaybackHistoryManager`'s keys and rules:
-/// standardised path, or base64 path+NUL+playlist for a title, capped at 200 entries.
+/// standardised path, or base64 path+NUL+title for a title, capped at 200 entries.
 @MainActor
 final class PhonePlaybackHistory {
     static let shared = PhonePlaybackHistory()
@@ -29,10 +29,10 @@ final class PhonePlaybackHistory {
     }
 
     /// Remembers the disc title last watched under the disc's own menu, for continue.
-    func saveLastDiscTitle(_ playlist: String?, for url: URL) {
+    func saveLastDiscTitle(_ title: String?, for url: URL) {
         var titles = defaults.dictionary(forKey: Self.lastDiscTitlesKey) as? [String: String] ?? [:]
         let key = url.standardizedFileURL.path
-        titles[key] = playlist
+        titles[key] = title
         if titles.count > Self.maxResumeCount, let first = titles.keys.first(where: { $0 != key }) {
             titles.removeValue(forKey: first)
         }
@@ -45,9 +45,9 @@ final class PhonePlaybackHistory {
         return titles?[url.standardizedFileURL.path]
     }
 
-    func savePosition(_ seconds: Double, duration: Double, for url: URL, playlist: String? = nil) {
+    func savePosition(_ seconds: Double, duration: Double, for url: URL, title: String? = nil) {
         guard duration.isFinite, duration > 30, seconds.isFinite else { return }
-        let path = resumeKey(for: url, playlist: playlist)
+        let path = resumeKey(for: url, title: title)
         var positions = defaults.dictionary(forKey: Self.resumePositionsKey) as? [String: Double] ?? [:]
 
         if seconds < 5 || seconds >= duration - 10 {
@@ -64,22 +64,22 @@ final class PhonePlaybackHistory {
         defaults.set(positions, forKey: Self.resumePositionsKey)
     }
 
-    func savedPosition(for url: URL, playlist: String? = nil) -> Double? {
+    func savedPosition(for url: URL, title: String? = nil) -> Double? {
         guard Preferences.resumePlayback else { return nil }
-        let path = resumeKey(for: url, playlist: playlist)
+        let path = resumeKey(for: url, title: title)
         let positions = defaults.dictionary(forKey: Self.resumePositionsKey) as? [String: Double]
         if let saved = positions?[path] { return saved }
         // Older iOS builds stored plain-file positions under `resume.<path>`.
-        guard playlist == nil else { return nil }
+        guard title == nil else { return nil }
         let legacy = defaults.double(forKey: Self.legacyResumePrefix + url.path)
         return legacy > 0 ? legacy : nil
     }
 
-    private func resumeKey(for url: URL, playlist: String?) -> String {
+    private func resumeKey(for url: URL, title: String?) -> String {
         let path = url.standardizedFileURL.path
-        guard let playlist else { return path }
+        guard let title else { return path }
         // A NUL separates the two components and cannot occur in a file path.
-        return Data((path + "\0" + playlist).utf8).base64EncodedString()
+        return Data((path + "\0" + title).utf8).base64EncodedString()
     }
 }
 
@@ -98,21 +98,21 @@ extension PhoneSession {
         if discMenuActive {
             // Under the disc's menu, remember the title being watched (not a menu clip).
             guard discMenuOverlay == nil, (discMenu.state?.titleNumber ?? 0) > 0,
-                  let title = selectedDiscTitle?.playlistName else { return }
-            history.savePosition(seconds, duration: duration, for: url, playlist: title)
+                  let title = selectedDiscTitle?.titleName else { return }
+            history.savePosition(seconds, duration: duration, for: url, title: title)
             history.saveLastDiscTitle(title, for: url)
             return
         }
-        history.savePosition(seconds, duration: duration, for: url, playlist: selectedDiscTitle?.playlistName)
+        history.savePosition(seconds, duration: duration, for: url, title: selectedDiscTitle?.titleName)
     }
 
-    func savedPlaybackPosition(for url: URL, playlist: String? = nil) -> Double? {
-        PhonePlaybackHistory.shared.savedPosition(for: url, playlist: playlist)
+    func savedPlaybackPosition(for url: URL, title: String? = nil) -> Double? {
+        PhonePlaybackHistory.shared.savedPosition(for: url, title: title)
     }
 
     /// Position to resume from, or nil if none or too near the end; call after load so `duration` is known.
-    func resumePlaybackPositionIfAny(for url: URL, playlist: String? = nil) -> Double? {
-        guard let time = savedPlaybackPosition(for: url, playlist: playlist),
+    func resumePlaybackPositionIfAny(for url: URL, title: String? = nil) -> Double? {
+        guard let time = savedPlaybackPosition(for: url, title: title),
               time > 0, time < duration - 5 else { return nil }
         return time
     }
@@ -121,7 +121,7 @@ extension PhoneSession {
     func offerContinueLastDiscTitle(for url: URL) {
         let history = PhonePlaybackHistory.shared
         guard let title = history.lastDiscTitle(for: url),
-              let time = history.savedPosition(for: url, playlist: title) else { return }
+              let time = history.savedPosition(for: url, title: title) else { return }
         discMenu.offerContinue(title: title, at: time)
     }
 

@@ -157,16 +157,8 @@ public actor PacketQueue {
     /// Closes the queue, waking all waiters.
     public func close() {
         isClosed = true
-
-        for (_, consumer) in waitingConsumers {
-            consumer.resume(returning: nil)
-        }
-        waitingConsumers.removeAll()
-
-        for (_, producer) in waitingProducers {
-            producer.resume()
-        }
-        waitingProducers.removeAll()
+        wakeConsumersAndProducers()
+        wakeResumers()
     }
 
     public func reset() {
@@ -174,16 +166,8 @@ public actor PacketQueue {
         headIndex = 0
         isClosed = false
         isSuspended = false
-
-        for (_, consumer) in waitingConsumers {
-            consumer.resume(returning: nil)
-        }
-        waitingConsumers.removeAll()
-
-        for (_, producer) in waitingProducers {
-            producer.resume()
-        }
-        waitingProducers.removeAll()
+        wakeConsumersAndProducers()
+        wakeResumers()
     }
 
     private var waitingResumers: [(UUID, CheckedContinuation<Void, Never>)] = []
@@ -191,18 +175,27 @@ public actor PacketQueue {
     /// Waiting operations will return immediately with `nil`.
     public func suspend() {
         isSuspended = true
+        wakeConsumersAndProducers()
+    }
+
+    public func resume() {
+        isSuspended = false
+        wakeResumers()
+    }
+
+    private func wakeConsumersAndProducers() {
         for (_, consumer) in waitingConsumers {
             consumer.resume(returning: nil)
         }
         waitingConsumers.removeAll()
+
         for (_, producer) in waitingProducers {
             producer.resume()
         }
         waitingProducers.removeAll()
     }
 
-    public func resume() {
-        isSuspended = false
+    private func wakeResumers() {
         for (_, resumer) in waitingResumers {
             resumer.resume()
         }
@@ -210,12 +203,12 @@ public actor PacketQueue {
     }
 
     public func waitUntilResumed() async {
-        guard isSuspended else { return }
+        guard isSuspended && !isClosed else { return }
 
         let waiterID = UUID()
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                if !isSuspended {
+                if !isSuspended || isClosed {
                     continuation.resume()
                 } else {
                     waitingResumers.append((waiterID, continuation))

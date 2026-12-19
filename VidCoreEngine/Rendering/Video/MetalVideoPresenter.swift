@@ -224,23 +224,34 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
     }
 
     func setCropAspectCallback(_ callback: (@MainActor @Sendable (Double) -> Void)?) {
-        guard let callback else {
-            engine?.onCropAspectChanged = nil
-            return
+        let onCropAspectChanged: (@Sendable (Double) -> Void)?
+        let onBlackBarsUpdated: (@Sendable () -> Void)?
+        if let callback {
+            onCropAspectChanged = { aspect in
+                Task { @MainActor in callback(aspect) }
+            }
+            onBlackBarsUpdated = { [weak self] in
+                guard let self else { return }
+                self.state.withLockUnchecked { $0.needsRedraw = true }
+                self.scheduleDisplayLinkUpdate()
+            }
+        } else {
+            onCropAspectChanged = nil
+            onBlackBarsUpdated = nil
         }
-        engine?.onCropAspectChanged = { aspect in
-            Task { @MainActor in callback(aspect) }
-        }
-        engine?.onBlackBarsUpdated = { [weak self] in
-            guard let self else { return }
-            self.state.withLockUnchecked { $0.needsRedraw = true }
-            self.scheduleDisplayLinkUpdate()
+        renderThread.perform { [weak self] in
+            guard let engine = self?.engine else { return }
+            engine.onCropAspectChanged = onCropAspectChanged
+            engine.onBlackBarsUpdated = onBlackBarsUpdated
         }
     }
 
     func setFillsBounds(_ fill: Bool) {
-        engine?.fillsBounds = fill
-        state.withLockUnchecked { $0.needsRedraw = true }
+        state.withLockUnchecked {
+            guard $0.fillsBounds != fill else { return }
+            $0.fillsBounds = fill
+            $0.needsRedraw = true
+        }
         scheduleDisplayLinkUpdate()
     }
 
@@ -996,6 +1007,7 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
             work.isCovered = state.isCovered
             work.pointScale = state.pointScale
             work.framing = state.framing
+            work.fillsBounds = state.fillsBounds
             work.frameBudget = state.refreshInterval
             if frame?.reconstruction == nil { work.blend = blend }
             if state.surfaceWindow == nil {
@@ -1028,6 +1040,7 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
         var queueGeneration = 0
         var pointScale = 1.0
         var framing = VideoViewFraming.fit
+        var fillsBounds = false
         /// The display's refresh interval, which the frame's GPU work must fit in.
         var frameBudget: Double?
         /// The next frame and its weight, for smooth motion.
@@ -1074,6 +1087,7 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
                 frameBudget: work.frameBudget
             )
             target.framing = work.framing
+            engine.fillsBounds = work.fillsBounds
             engine.isPaused = state.withLockUnchecked {
                 ($0.clock?.mediaTime(atHostTime: CACurrentMediaTime()).rate ?? 0) == 0
             }

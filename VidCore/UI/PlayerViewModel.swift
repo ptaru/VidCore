@@ -34,6 +34,7 @@ class PlayerViewModel {
     /// The edits the newest undo step returns from.
     @ObservationIgnored var committedEdits = PlayerEdits()
     @ObservationIgnored var editCommitTask: Task<Void, Never>?
+    @ObservationIgnored var saveTask: Task<Void, Never>?
     @ObservationIgnored var isRestoringVideoTrack = false
 
     /// Whether file-changing edits differ from last save; delays undo but don't count.
@@ -69,7 +70,7 @@ class PlayerViewModel {
     var savingController: ExportController?
 
     var canExport: Bool {
-        !discMenuActive && !isSwitchingDiscTitle && videoInfo != nil && duration.isFinite && duration > 0
+        url.isFileURL && !discMenuActive && !isSwitchingDiscTitle && videoInfo != nil && duration.isFinite && duration > 0
             && exportController == nil && savingController == nil
     }
 
@@ -107,8 +108,8 @@ class PlayerViewModel {
 
     var isScrubbing: Bool = false
     private(set) var userManuallyPaused: Bool = false
-    private var isKeySeeking = false
-    private var isKeyFrameStepping = false
+    private(set) var isKeySeeking = false
+    private(set) var isKeyFrameStepping = false
     /// Where skips and key seeks add up to until their seek lands.
     private(set) var pendingSeekTarget: Double?
     private var seekGeneration: UInt64 = 0
@@ -118,6 +119,7 @@ class PlayerViewModel {
     @ObservationIgnored private var videoAdjustmentsPanel: NSPanel?
     @ObservationIgnored lazy var pictureInPicture = PlayerPictureInPicture(viewModel: self)
     @ObservationIgnored lazy var airPlay = AirPlayController(viewModel: self)
+    let subtitleSearch = SubtitleSearchModel()
 
     // MARK: - Passthrough Properties
 
@@ -471,6 +473,31 @@ class PlayerViewModel {
         }
     }
 
+    // MARK: - Playlist
+
+    /// The window's playlist; set by the window before the file loads.
+    @ObservationIgnored weak var playlist: Playlist?
+    /// Height the visible controls take from the bottom of the video, for overlays that sit above them.
+    var controlsClearance: CGFloat = 0
+    /// True while the next item loads: this player keeps its last picture on screen, without controls.
+    var isHandingOver = false
+
+    /// Whether Previous does anything: restart this item, or go back in the playlist.
+    var showsItemNavigation: Bool { playlist?.isActive == true }
+
+    /// Previous restarts the item once it is a few seconds in, as music players do.
+    func previousItem() {
+        if currentTime > 3 || playlist?.hasPrevious != true {
+            Task { await seek(to: player.playbackRange.lowerBound) }
+        } else {
+            playlist?.goBack()
+        }
+    }
+
+    func nextItem() {
+        playlist?.advance(.user)
+    }
+
     let discMenu = DiscMenuController()
     var discMenuActive = false
     var discPopupMenuAvailable = false
@@ -478,19 +505,19 @@ class PlayerViewModel {
     private(set) var didCleanup = false
     private(set) var isSwitchingDiscTitle = false
     var discTitles: [MediaDecoder.DiscTitle] { player.decoder?.discTitles ?? [] }
-    var selectedPlaylistID: String? { player.decoder?.selectedPlaylistID }
+    var selectedTitleID: String? { player.decoder?.selectedTitleID }
     var supportsDiscMenu: Bool { player.decoder?.supportsDiscMenu ?? false }
     var selectedDiscTitle: MediaDecoder.DiscTitle? {
-        discTitles.first { $0.id == selectedPlaylistID }
+        discTitles.first { $0.id == selectedTitleID }
     }
 
     func selectDiscTitle(_ id: String) async {
-        guard !didCleanup, !isSwitchingDiscTitle, player.canSwitchTracks, id != selectedPlaylistID,
+        guard !didCleanup, !isSwitchingDiscTitle, player.canSwitchTracks, id != selectedTitleID,
             let destination = discTitles.first(where: { $0.id == id }),
             confirmDiscardingEdits(for: "switching titles")
         else { return }
 
-        let previous = selectedPlaylistID
+        let previous = selectedTitleID
         let position = currentTime
         let history = PlaybackHistoryManager.shared
         let wasInDiscMenu = discMenuActive
@@ -500,17 +527,17 @@ class PlayerViewModel {
             discMenuActive = false
             discPopupMenuAvailable = false
         } else if let source = selectedDiscTitle {
-            history.savePosition(position, duration: duration, for: url, playlist: source.playlistName)
+            history.savePosition(position, duration: duration, for: url, title: source.titleName)
         }
-        let resume = !wasInDiscMenu && selectedDiscTitle?.playlistName == destination.playlistName
-            ? position : history.savedPosition(for: url, playlist: destination.playlistName)
+        let resume = !wasInDiscMenu && selectedDiscTitle?.titleName == destination.titleName
+            ? position : history.savedPosition(for: url, title: destination.titleName)
         let wasPlaying = isPlaying
         isSwitchingDiscTitle = true
         defer { isSwitchingDiscTitle = false }
         await player.close()
         guard !didCleanup else { return }
         do {
-            try await player.load(url: url, playlistID: id)
+            try await player.load(url: url, titleID: id)
             if !didCleanup, let resume, resume < duration {
                 await player.seek(to: resume)
             }
@@ -518,7 +545,7 @@ class PlayerViewModel {
             await player.close()
             guard !didCleanup else { return }
             do {
-                try await player.load(url: url, playlistID: previous)
+                try await player.load(url: url, titleID: previous)
                 if !didCleanup { await player.seek(to: position) }
             } catch {
                 print("PlayerViewModel: Failed to restore disc title: \(error.localizedDescription)")
@@ -596,6 +623,7 @@ class PlayerViewModel {
         let generation = seekGeneration
         Task { @MainActor in
             await player.endScrub()
+            guard !didCleanup else { return }
             if seekGeneration == generation {
                 pendingSeekTarget = nil
             }
@@ -616,6 +644,7 @@ class PlayerViewModel {
     }
 
     private func beginSkip(by delta: Double) -> UInt64? {
+        guard url.isFileURL || player.canSeek else { return nil }
         guard !isScrubbing, !isTrackpadScrubbing, !isKeySeeking, !isKeyFrameStepping, duration > 0, duration.isFinite else { return nil }
         guard discMenu.allows(.timeSearch) else { return nil }
         seekGeneration &+= 1
@@ -633,6 +662,7 @@ class PlayerViewModel {
         } else {
             await player.seek(to: target)
         }
+        guard !didCleanup else { return }
         if seekGeneration == generation {
             pendingSeekTarget = nil
         }
@@ -646,6 +676,7 @@ class PlayerViewModel {
         } else {
             await player.seek(to: time)
         }
+        guard !didCleanup else { return }
         NowPlayingManager.shared.update(from: self)
     }
 
@@ -708,6 +739,7 @@ class PlayerViewModel {
         isKeyFrameStepping = false
         Task { @MainActor in
             await player.endFrameStepPreview()
+            guard !didCleanup else { return }
             NowPlayingManager.shared.update(from: self)
         }
     }
@@ -748,6 +780,7 @@ class PlayerViewModel {
             } else {
                 await player.endScrub()
             }
+            guard !didCleanup else { return }
             isScrubbing = false
             NowPlayingManager.shared.update(from: self)
         }
@@ -761,7 +794,7 @@ class PlayerViewModel {
 
         return trackpadScrubber.handle(
             event, player: player,
-            canBegin: { isOverPlayer && !isScrubbing && !isKeySeeking && !isKeyFrameStepping },
+            canBegin: { isOverPlayer && !subtitleSearch.isPointerOverPanel && !isScrubbing && !isKeySeeking && !isKeyFrameStepping },
             willBegin: {
                 seekGeneration &+= 1
                 pendingSeekTarget = nil
@@ -779,6 +812,32 @@ class PlayerViewModel {
         }
     }
 
+    // MARK: - Subtitle Search
+
+    func openSubtitleSearch() {
+        subtitleSearch.open(player: player, currentTime: currentTime)
+    }
+
+    func closeSubtitleSearch() {
+        subtitleSearch.close()
+    }
+
+    func findNextSubtitleMatch() {
+        guard let cue = subtitleSearch.stepMatch(1) else { return }
+        seekToSubtitleCue(cue)
+    }
+
+    func findPreviousSubtitleMatch() {
+        guard let cue = subtitleSearch.stepMatch(-1) else { return }
+        seekToSubtitleCue(cue)
+    }
+
+    func seekToSubtitleCue(_ cue: SubtitleSearchCue) {
+        let delay = subtitleSearch.selectedTrackID.map { player.subtitleDelay(forTrackID: $0) } ?? 0
+        let target = subtitleSearch.seekTime(for: cue, delay: delay, playbackRange: player.playbackRange)
+        Task { await seek(to: target) }
+    }
+
     // MARK: - Cleanup
 
     func cleanup() {
@@ -787,17 +846,25 @@ class PlayerViewModel {
         defaultsObserver = nil
         // The window's undo manager outlives this file; its steps would edit a closed player.
         editCommitTask?.cancel()
+        saveTask?.cancel()
+        saveTask = nil
+        savingController?.cancel()
+        savingController = nil
+        exportController?.cancel()
+        exportController = nil
         undoManager?.removeAllActions(withTarget: self)
         trackpadScrubber.clear()
         discMenu.stop()
         airPlay.close()
         pictureInPicture.close()
+        subtitleSearch.reset()
         if let videoAdjustmentsPanel {
             videoAdjustmentsPanel.parent?.removeChildWindow(videoAdjustmentsPanel)
             videoAdjustmentsPanel.close()
             self.videoAdjustmentsPanel = nil
         }
         NowPlayingManager.shared.deactivate(self)
+        DisplayRefreshRateMatcher.shared.update(for: ObjectIdentifier(self), frameRate: nil, on: nil)
         cleanupSync()
     }
 

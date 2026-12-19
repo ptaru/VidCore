@@ -64,10 +64,14 @@ extension PlaybackWorker {
     }
 
     @available(macOS 26, *)
-    func startSpatial(codec: SpatialCodec, floor: Double?) throws {
+    func startSpatial(codec: SpatialCodec, floor: Double?, first: FFmpegDemuxerPacket?) throws {
         routeState.spatialPreference = TrueHDLayout.preference
         routeState.spatialRoute = SpatialOutputRoute.current()
-        spatial = try SpatialAudioSession(floor: floor, layout: .resolve(routeState.spatialPreference, for: routeState.spatialRoute), codec: codec)
+        let layout = TrueHDLayout.resolve(routeState.spatialPreference, for: routeState.spatialRoute)
+        if codec == .dtsX, let first, first.presentationTime.isFinite {
+            try SpatialAudioSession.probeDTS(first.data, layout: layout)
+        }
+        spatial = try SpatialAudioSession(floor: floor, layout: layout, codec: codec)
         observeSpatialRoute()
     }
 }

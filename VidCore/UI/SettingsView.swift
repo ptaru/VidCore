@@ -121,10 +121,15 @@ private struct GeneralSettingsView: View {
     @AppStorage(Preferences.Key.rememberVolume) private var rememberVolume = true
     @AppStorage(Preferences.Key.doubleClickToFullScreen) private var doubleClickToFullScreen = true
     @AppStorage(Preferences.Key.singleClickToPause) private var singleClickToPause = false
+    @AppStorage(Preferences.Key.pinchAction) private var pinchAction = PinchAction.resizeWindow
     @AppStorage(Preferences.Key.showTimelinePreviews) private var showTimelinePreviews = true
     @AppStorage(Preferences.Key.newWindowSize) private var newWindowSize = NewWindowSize.standard
     @AppStorage(Preferences.Key.lockAspectRatio) private var lockAspectRatio = true
     @AppStorage(Preferences.Key.warnAboutUnsavedEdits) private var warnAboutUnsavedEdits = false
+    @AppStorage(Preferences.Key.playlistEndAction) private var playlistEndAction = PlaylistEndAction.playNextInFolder
+    @AppStorage(Preferences.Key.showUpNext) private var showUpNext = true
+    @AppStorage(Preferences.Key.openFilesAsPlaylist) private var openFilesAsPlaylist = true
+    @AppStorage(Preferences.Key.playlistNavigationButtons) private var playlistNavigationButtons = PlaylistNavigationButtons.hidden
 
     var body: some View {
         Form {
@@ -133,8 +138,27 @@ private struct GeneralSettingsView: View {
                 Toggle("Remember volume", isOn: $rememberVolume)
                 Toggle("Double-click to toggle full screen", isOn: $doubleClickToFullScreen)
                 Toggle("Click to play or pause", isOn: $singleClickToPause)
+                Picker("Pinch to zoom", selection: $pinchAction) {
+                    ForEach(PinchAction.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                .help("Choose what pinching with two fingers on the trackpad does in the player.")
                 Toggle("Timeline previews", isOn: $showTimelinePreviews)
                     .help("Show video previews when hovering over the timeline. Turn off to avoid decoding extra video frames for previews.")
+            }
+            Section("Playlists") {
+                Picker("When a file ends", selection: $playlistEndAction) {
+                    ForEach(PlaylistEndAction.allCases) { Text($0.title).tag($0) }
+                }
+                .help("For a file opened on its own, or the last item of a playlist. Playing the next file in a folder may ask once for access to that folder.")
+                Toggle("Show “Up Next” before the end", isOn: $showUpNext)
+                Picker("Open several files as", selection: $openFilesAsPlaylist) {
+                    Text("One playlist").tag(true)
+                    Text("Separate windows").tag(false)
+                }
+                Picker("Previous and Next buttons", selection: $playlistNavigationButtons) {
+                    ForEach(PlaylistNavigationButtons.allCases) { Text($0.title).tag($0) }
+                }
+                .help("Choose whether Previous and Next buttons appear in the playback controls during a playlist, or replace the 5-second skip buttons. Single files always show skip buttons, and the arrow keys still skip.")
             }
             Section("Windows") {
                 Picker("New windows open at", selection: $newWindowSize) {
@@ -144,6 +168,7 @@ private struct GeneralSettingsView: View {
                 Toggle("Ask to save edits", isOn: $warnAboutUnsavedEdits)
                     .help("Applies to trims and picture changes. When off, edits are kept until the window closes, without the Edited mark or save prompts.")
             }
+            SoftwareUpdateSection()
             Section("History") {
                 LabeledContent("Recent files") {
                     Button("Clear") { RecentDocuments.shared.clear() }
@@ -166,11 +191,13 @@ private struct VideoSettingsView: View {
     @AppStorage(Preferences.Key.hardwareDecodeVP9) private var decodePlaybackVP9 = true
     @AppStorage(Preferences.Key.hardwareDecodeAV1) private var decodePlaybackAV1 = true
     @AppStorage(Preferences.Key.hardwareDecodeProRes) private var decodePlaybackProRes = true
+    @AppStorage(Preferences.Key.hardwareDecodeMPEG2) private var decodePlaybackMPEG2 = false
     @AppStorage(Preferences.Key.hardwareDecodeExportH264) private var decodeExportH264 = true
     @AppStorage(Preferences.Key.hardwareDecodeExportHEVC) private var decodeExportHEVC = true
     @AppStorage(Preferences.Key.hardwareDecodeExportVP9) private var decodeExportVP9 = false
     @AppStorage(Preferences.Key.hardwareDecodeExportAV1) private var decodeExportAV1 = true
     @AppStorage(Preferences.Key.hardwareDecodeExportProRes) private var decodeExportProRes = true
+    @AppStorage(Preferences.Key.hardwareDecodeExportMPEG2) private var decodeExportMPEG2 = false
     @AppStorage(Preferences.Key.hardwareEncodeH264) private var hardwareEncodeH264 = true
     @AppStorage(Preferences.Key.hardwareEncodeHEVC) private var hardwareEncodeHEVC = true
     @AppStorage(Preferences.Key.hardwareEncodeProRes) private var hardwareEncodeProRes = true
@@ -218,10 +245,11 @@ private struct VideoSettingsView: View {
                     decodeRow("AV1", playback: $decodePlaybackAV1, export: $decodeExportAV1)
                 }
                 decodeRow("ProRes", playback: $decodePlaybackProRes, export: $decodeExportProRes)
+                decodeRow("MPEG-2", playback: $decodePlaybackMPEG2, export: $decodeExportMPEG2)
             } header: {
-                Text("Hardware Decoding")
+                Text("System Decoding")
             } footer: {
-                Text("Hardware is usually faster and uses less power; VP9 software decoding may be faster but uses more power. Playback changes apply to newly opened windows.")
+                Text("System decoders generally use hardware acceleration, improving performance and reducing power consumption. VP9 software decoding may be faster but uses more power. The system MPEG-2 decoder is software-based and performs worse than FFmpeg, so it is disabled by default. Playback changes apply to newly opened windows.")
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -231,7 +259,7 @@ private struct VideoSettingsView: View {
             } header: {
                 Text("Hardware Encoding")
             } footer: {
-                Text("Hardware encoding is generally faster, but may produce larger files at the same quality.")
+                Text("Hardware encoding is generally faster and uses less power, but may produce larger files at the same quality. Disabling hardware encoding uses the system's software encoders instead.")
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -266,7 +294,7 @@ private struct VideoSettingsView: View {
                 Text("Turn off to open every Matroska file with FFmpeg.")
                     .foregroundStyle(.secondary)
             }
-            RestoreDefaultsSection(detail: "Hardware decoding, encoding, deinterlacing and the Matroska reader.") {
+            RestoreDefaultsSection(detail: "System decoding and encoding, deinterlacing and the Matroska reader.") {
                 Preferences.reset(Preferences.Key.video)
             }
         }
@@ -453,6 +481,8 @@ private struct SubtitleSettingsView: View {
     @State private var primary = Preferences.subtitleAppearance(secondary: false)
     @State private var secondary = Preferences.subtitleAppearance(secondary: true)
     @State private var previewSecondary = false
+    @State private var ocrCache = SubtitleOCRCache.summary()
+    @AppStorage(Preferences.Key.subtitleOCRAccuracy) private var ocrAccuracy = SubtitleOCRAccuracy.fast
 
     var body: some View {
         Form {
@@ -501,14 +531,51 @@ private struct SubtitleSettingsView: View {
                 Text("Open windows follow these unless changed there.")
                     .foregroundStyle(.secondary)
             }
-            RestoreDefaultsSection(detail: "Primary and secondary subtitle appearance.") {
+            Section {
+                Picker("Recognition accuracy", selection: $ocrAccuracy) {
+                    Text("Fast").tag(SubtitleOCRAccuracy.fast)
+                    Text("Accurate").tag(SubtitleOCRAccuracy.accurate)
+                }
+                LabeledContent("Recognised subtitle cache") {
+                    HStack(spacing: 12) {
+                        Text(ocrCacheDescription)
+                            .foregroundStyle(.secondary)
+                        Button("Clear") {
+                            SubtitleOCRCache.clear()
+                            ocrCache = SubtitleOCRCache.summary()
+                        }
+                        .disabled(ocrCache.entryCount == 0)
+                    }
+                }
+            } header: {
+                Text("Search")
+            } footer: {
+                Text("Bitmap subtitles (PGS, VobSub) are recognised on this device. Fast is quicker; Accurate is slower but recognises more text and languages. Results are cached on disk for each option so future searches open straight away.")
+                    .foregroundStyle(.secondary)
+            }
+            SpeechSubtitleSettingsSection()
+            RestoreDefaultsSection(detail: "Subtitle appearance, recognition accuracy and generation.") {
+                Preferences.reset(SpeechSubtitleSettings.Key.all + [Preferences.Key.subtitleOCRAccuracy])
                 Preferences.reset(Preferences.Key.subtitles(secondary: false) + Preferences.Key.subtitles(secondary: true))
+                ocrAccuracy = .fast
                 primary = Preferences.subtitleAppearance(secondary: false)
                 secondary = Preferences.subtitleAppearance(secondary: true)
             }
         }
+        .onAppear {
+            ocrCache = SubtitleOCRCache.summary()
+        }
         .onChange(of: primary) { Preferences.setSubtitleAppearance(primary, secondary: false) }
         .onChange(of: secondary) { Preferences.setSubtitleAppearance(secondary, secondary: true) }
+    }
+
+    private var ocrCacheDescription: String { cacheDescription(ocrCache) }
+
+    private func cacheDescription(_ cache: SubtitleOCRCache.Summary) -> String {
+        guard cache.entryCount > 0 else { return "Empty" }
+        let tracks = cache.entryCount == 1 ? "1 track" : "\(cache.entryCount) tracks"
+        let size = cache.totalBytes.formatted(.byteCount(style: .file))
+        return "\(tracks) · \(size)"
     }
 }
 
@@ -540,276 +607,6 @@ private struct ScreenshotSettingsView: View {
             ForEach(ScreenshotFormat.formats(forHDR: isHDR), id: \.self) { format in
                 Text(format.displayLabel(forHDR: isHDR)).tag(format)
             }
-        }
-    }
-}
-
-private struct SystemSettingsView: View {
-    @State private var statuses: [String: FileAssociationStatus] = [:]
-    @State private var mkvReaderStatus: MediaExtensionStatus = .checking
-    @State private var qlPreviewStatus: QuickLookExtensionStatus = .checking
-    @State private var qlThumbnailStatus: QuickLookExtensionStatus = .checking
-    @State private var associationError: String?
-    @State private var isUpdatingAssociations = false
-    @State private var refreshTask: Task<Void, Never>?
-
-    private var allFormatsDefault: Bool {
-        !FileAssociationFormat.videoFormats.isEmpty
-            && FileAssociationFormat.videoFormats.allSatisfy { statuses[$0.id]?.isDefault == true }
-    }
-
-    private var extensionsFooter: String {
-        if #available(macOS 15.0, *) {
-            return "Enable extensions in System Settings → General → Login Items & Extensions (under Media Extensions and Quick Look)."
-        }
-        return "Enable Quick Look extensions in System Settings → Privacy & Security → Extensions → Quick Look. The MKV & WebM Media Extension requires macOS 15 or later."
-    }
-
-    var body: some View {
-        Form {
-            Section {
-                extensionRow(
-                    title: "MKV & WebM Format Reader",
-                    subtitle: "For QuickTime Player, Final Cut Pro and other apps.",
-                    statusView: mkvReaderStatusView
-                )
-                extensionRow(
-                    title: "Quick Look Preview",
-                    subtitle: "Play and scrub in Finder with Space.",
-                    statusView: quickLookStatusView(qlPreviewStatus)
-                )
-                extensionRow(
-                    title: "Quick Look Thumbnails",
-                    subtitle: "Video thumbnails in Finder.",
-                    statusView: quickLookStatusView(qlThumbnailStatus)
-                )
-                HStack {
-                    Button("Open System Settings…") {
-                        SystemIntegration.openExtensionsSettings()
-                    }
-                    Spacer()
-                    Button("Refresh Status") {
-                        scheduleRefresh(showSpinners: true)
-                    }
-                }
-            } header: {
-                Text("System Extensions")
-            } footer: {
-                Text(extensionsFooter)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("File Associations") {
-                HStack {
-                    Spacer()
-                    Button("Refresh") {
-                        Task { await refreshAssociations() }
-                    }
-                    .disabled(isUpdatingAssociations)
-                    Button("Set All as Default") {
-                        setAllAsDefault()
-                    }
-                    .disabled(allFormatsDefault || isUpdatingAssociations)
-                }
-
-                ForEach(FileAssociationFormat.videoFormats) { format in
-                    let status = statuses[format.id]
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(format.name)
-                            Text(format.extensionsSummary)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if status?.isDefault == true {
-                            Label("Default", systemImage: "checkmark.circle.fill")
-                                .font(.callout)
-                                .foregroundStyle(.green)
-                        } else {
-                            if let appName = status?.currentAppName {
-                                Text(appName)
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Button("Set Default") {
-                                setAsDefault(format)
-                            }
-                            .disabled(isUpdatingAssociations)
-                        }
-                    }
-                }
-
-                if let associationError {
-                    Text(associationError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-            }
-        }
-        .task {
-            async let associations: Void = refreshAssociations()
-            async let extensions: Void = refreshExtensions(showSpinners: true)
-            _ = await (associations, extensions)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            scheduleRefresh(showSpinners: false)
-        }
-        .onDisappear {
-            refreshTask?.cancel()
-            refreshTask = nil
-        }
-    }
-
-    private func extensionRow<Status: View>(title: String, subtitle: String, statusView: Status) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            statusView
-        }
-    }
-
-    @ViewBuilder
-    private var mkvReaderStatusView: some View {
-        switch mkvReaderStatus {
-        case .checking:
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Checking…")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-        case .enabled:
-            Label("Enabled", systemImage: "checkmark.circle.fill")
-                .font(.callout)
-                .foregroundStyle(.green)
-        case .enabledFromOtherCopy(let path):
-            Label("Enabled (Another Copy)", systemImage: "exclamationmark.triangle.fill")
-                .font(.callout)
-                .foregroundStyle(.orange)
-                .help("Active extension is loaded from \(path)")
-        case .disabled:
-            Label("Disabled", systemImage: "xmark.circle.fill")
-                .font(.callout)
-                .foregroundStyle(.orange)
-        case .conflict:
-            Label("Conflict", systemImage: "exclamationmark.triangle.fill")
-                .font(.callout)
-                .foregroundStyle(.orange)
-        case .handledByOther(let appName, let extensionName):
-            Text("Handled by \(appName)")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .help("Active Media Extension: \(extensionName)")
-        case .notActive:
-            Text("Not Active")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        case .requiresMacOS15:
-            Text("Requires macOS 15")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        case .notBundled:
-            Text("Not Bundled")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
-    private func quickLookStatusView(_ status: QuickLookExtensionStatus) -> some View {
-        switch status {
-        case .checking:
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Checking…")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-        case .enabled:
-            Label("Enabled", systemImage: "checkmark.circle.fill")
-                .font(.callout)
-                .foregroundStyle(.green)
-        case .disabled:
-            Label("Disabled", systemImage: "xmark.circle.fill")
-                .font(.callout)
-                .foregroundStyle(.orange)
-        case .notBundled:
-            Text("Not Bundled")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func scheduleRefresh(showSpinners: Bool) {
-        refreshTask?.cancel()
-        refreshTask = Task {
-            async let associations: Void = refreshAssociations()
-            async let extensions: Void = refreshExtensions(showSpinners: showSpinners)
-            _ = await (associations, extensions)
-        }
-    }
-
-    private func refreshAssociations() async {
-        let next = await SystemIntegration.allAssociationStatuses()
-        guard !Task.isCancelled else { return }
-        statuses = next
-    }
-
-    private func refreshExtensions(showSpinners: Bool) async {
-        if showSpinners {
-            mkvReaderStatus = .checking
-            qlThumbnailStatus = .checking
-            qlPreviewStatus = .checking
-        }
-        async let mkv = SystemIntegration.probeMKVReaderStatus()
-        async let thumb = SystemIntegration.probeQuickLookThumbnailStatus()
-        async let preview = SystemIntegration.probeQuickLookPreviewStatus()
-        let (mkvResult, thumbResult, previewResult) = await (mkv, thumb, preview)
-        guard !Task.isCancelled else { return }
-        mkvReaderStatus = mkvResult
-        qlThumbnailStatus = thumbResult
-        qlPreviewStatus = previewResult
-    }
-
-    private func setAsDefault(_ format: FileAssociationFormat) {
-        associationError = nil
-        isUpdatingAssociations = true
-        Task {
-            do {
-                try await SystemIntegration.setDefault(for: format)
-            } catch {
-                associationError = "Could not set VidCore as default for \(format.name): \(error.localizedDescription)"
-            }
-            await refreshAssociations()
-            isUpdatingAssociations = false
-        }
-    }
-
-    private func setAllAsDefault() {
-        associationError = nil
-        isUpdatingAssociations = true
-        Task {
-            var failed: [String] = []
-            for format in FileAssociationFormat.videoFormats where statuses[format.id]?.isDefault != true {
-                do {
-                    try await SystemIntegration.setDefault(for: format)
-                } catch {
-                    failed.append(format.name)
-                }
-            }
-            if !failed.isEmpty {
-                associationError = "Could not update default app for: \(failed.joined(separator: ", "))."
-            }
-            await refreshAssociations()
-            isUpdatingAssociations = false
         }
     }
 }

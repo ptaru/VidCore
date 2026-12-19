@@ -571,16 +571,24 @@ public final class BitstreamVideoMetadataResolver {
 
     /// Earlier values win, as for the other SPS fields.
     private func applyPicture(width: Int, height: Int, crop: CropWindow, to metadata: inout MKVVideoBitstreamMetadata) {
-        guard width > 0, height > 0 else { return }
-        metadata.encodedWidth = metadata.encodedWidth ?? Int32(width)
-        metadata.encodedHeight = metadata.encodedHeight ?? Int32(height)
+        guard width > 0, height > 0,
+              let encodedWidth = Int32(exactly: width),
+              let encodedHeight = Int32(exactly: height) else { return }
+        metadata.encodedWidth = metadata.encodedWidth ?? encodedWidth
+        metadata.encodedHeight = metadata.encodedHeight ?? encodedHeight
         let croppedWidth = width - crop.left - crop.right
         let croppedHeight = height - crop.top - crop.bottom
-        if croppedWidth > 0 { metadata.codedWidth = metadata.codedWidth ?? Int32(croppedWidth) }
-        if croppedHeight > 0 { metadata.codedHeight = metadata.codedHeight ?? Int32(croppedHeight) }
-        if let aperture = crop.cleanAperture(width: width, height: height) {
-            metadata.cleanApertureWidth = metadata.cleanApertureWidth ?? Int32(aperture.width)
-            metadata.cleanApertureHeight = metadata.cleanApertureHeight ?? Int32(aperture.height)
+        if croppedWidth > 0, let codedWidth = Int32(exactly: croppedWidth) {
+            metadata.codedWidth = metadata.codedWidth ?? codedWidth
+        }
+        if croppedHeight > 0, let codedHeight = Int32(exactly: croppedHeight) {
+            metadata.codedHeight = metadata.codedHeight ?? codedHeight
+        }
+        if let aperture = crop.cleanAperture(width: width, height: height),
+           let apertureWidth = Int32(exactly: aperture.width),
+           let apertureHeight = Int32(exactly: aperture.height) {
+            metadata.cleanApertureWidth = metadata.cleanApertureWidth ?? apertureWidth
+            metadata.cleanApertureHeight = metadata.cleanApertureHeight ?? apertureHeight
             metadata.cleanApertureHorizontalOffset = metadata.cleanApertureHorizontalOffset ?? aperture.horizontalOffset
             metadata.cleanApertureVerticalOffset = metadata.cleanApertureVerticalOffset ?? aperture.verticalOffset
         }

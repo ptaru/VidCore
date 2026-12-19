@@ -21,6 +21,20 @@ public protocol DisplayLinkSource: AnyObject {
 
 @MainActor
 public final class DisplayLink {
+    /// Weak-referencing target so `CADisplayLink` does not retain `DisplayLink`.
+    @MainActor
+    private final class TargetProxy: NSObject {
+        weak var owner: DisplayLink?
+
+        init(owner: DisplayLink) {
+            self.owner = owner
+        }
+
+        @objc func handleUpdate() {
+            owner?.handleUpdate()
+        }
+    }
+
     private var displayLink: CADisplayLink?
     private let onUpdate: () -> Void
     private weak var source: DisplayLinkSource?
@@ -50,17 +64,20 @@ public final class DisplayLink {
         guard displayLink == nil else { return }
         isRunning = true
 
+        let proxy = TargetProxy(owner: self)
+        let selector = #selector(TargetProxy.handleUpdate)
+
         #if os(macOS)
             if let sourceDisplayLink = source?.displayLink(
-                target: self, selector: #selector(handleUpdate))
+                target: proxy, selector: selector)
             {
                 self.displayLink = sourceDisplayLink
             } else {
                 self.displayLink = NSScreen.main?.displayLink(
-                    target: self, selector: #selector(handleUpdate))
+                    target: proxy, selector: selector)
             }
         #else
-            self.displayLink = CADisplayLink(target: self, selector: #selector(handleUpdate))
+            self.displayLink = CADisplayLink(target: proxy, selector: selector)
         #endif
 
         applyPreferredFrameRate()
@@ -73,7 +90,7 @@ public final class DisplayLink {
         displayLink = nil
     }
 
-    @objc private func handleUpdate() {
+    private func handleUpdate() {
         onUpdate()
     }
 

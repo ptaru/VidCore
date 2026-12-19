@@ -52,6 +52,13 @@ public final class MediaPlayer: Sendable {
     }
 
     var externalSubtitleTracks: [ExternalSubtitleTrack] = []
+    /// Progress of subtitles being generated from speech; nil when none are.
+    public internal(set) var speechSubtitleProgress: SpeechSubtitleProgress?
+    /// Why the last subtitle generation stopped early.
+    public internal(set) var speechSubtitleError: String?
+    @ObservationIgnored var speechSubtitleTask: Task<Void, Never>?
+    /// Select the generated track when it next appears (generation was just started).
+    @ObservationIgnored var selectsGeneratedSubtitles = false
     var externalAudioTracks: [ExternalAudioTrack] = []
     @ObservationIgnored var externalAudioResyncTask: Task<Void, Never>?
     public var isLoadingExternalSubtitles = false
@@ -113,8 +120,16 @@ public final class MediaPlayer: Sendable {
                 return
             }
             if state == .playing, playbackDirection == .forward {
-                Task {
-                    guard state == .playing, playbackDirection == .forward else { return }
+                let generation = playbackTransitionGeneration
+                let previous = playbackTransitionTask
+                playbackTransitionTask = Task { [weak self] in
+                    await withTaskCancellationHandler {
+                        _ = await previous?.result
+                    } onCancel: {
+                        previous?.cancel()
+                    }
+                    guard let self, self.playbackTransitionGeneration == generation,
+                        state == .playing, playbackDirection == .forward else { return }
                     await playbackClock.setRate(clamped)
                 }
                 audioOutput.setPlaybackState(isPlaying: true, rate: clamped)
@@ -198,7 +213,10 @@ public final class MediaPlayer: Sendable {
     }
 
     /// Captures the presented frame, optionally burning in subtitles.
-    public func captureScreenshot(includeSubtitles: Bool) async -> CapturedScreenshot? {
+    public func captureScreenshot(
+        includeSubtitles: Bool,
+        includeTextSubtitles: Bool = true
+    ) async -> CapturedScreenshot? {
         guard let captured = await renderer?.captureCurrentFrame() else { return nil }
         guard includeSubtitles else { return captured }
 
@@ -209,8 +227,12 @@ public final class MediaPlayer: Sendable {
             size: CGSize(width: captured.image.width, height: captured.image.height),
             scale: 1, info: videoInfo)
         let frames = await request.render()
-        return CapturedScreenshot.composite(captured, subtitles: zip(frames, layers.map(\.appearance))
-            .compactMap { frame, appearance in frame.map { ($0, appearance) } })
+        let subtitles = zip(frames, layers.map(\.appearance)).compactMap { frame, appearance -> (SubtitleFrame, SubtitleAppearance)? in
+            guard let frame else { return nil }
+            if !includeTextSubtitles, case .text = frame.content { return nil }
+            return (frame, appearance)
+        }
+        return CapturedScreenshot.composite(captured, subtitles: subtitles)
     }
 
     private var preMuteVolume: Double = 1.0
@@ -271,6 +293,8 @@ public final class MediaPlayer: Sendable {
     /// The clock pause of the latest discrete seek. Each waits for the one before, so a
     /// seek that awaits its own has every earlier pause behind it before it plays.
     var seekClockPause: Task<Void, Never>?
+    @ObservationIgnored private var playbackTransitionTask: Task<Void, Never>?
+    @ObservationIgnored private var playbackTransitionGeneration: UInt64 = 0
     var isScrubbing: Bool = false
     public var wasPlayingBeforeScrub: Bool = false
     @ObservationIgnored
@@ -377,15 +401,49 @@ public final class MediaPlayer: Sendable {
         displayLink.setSource(source)
     }
 
+    /// Shared with the FFmpeg interrupt callback during synchronous remote probing.
+    @ObservationIgnored private var networkOpen: Progress?
+    @ObservationIgnored private(set) var loadGeneration: UInt64 = 0
+
+    private func invalidateLoad() {
+        loadGeneration &+= 1
+        networkOpen?.cancel()
+        networkOpen = nil
+        externalAudioResyncTask?.cancel()
+        externalAudioResyncTask = nil
+    }
+
+    public var canSeek: Bool { decoder?.supportsSeeking == true }
+
+    @concurrent private static func openRemote(_ url: URL, progress: Progress) async throws -> MediaDecoder {
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try progress.performAsCurrent(withPendingUnitCount: 1) {
+                try MediaDecoder(url: url, videoStreamIndex: -1, nativePlanarPlayback: true)
+            }
+        } onCancel: {
+            progress.cancel()
+        }
+    }
+
     /// - Throws: `MediaPlayerError` if the file cannot be loaded.
     public func load(url: URL) async throws {
-        try await load(url: url, playlistID: nil)
+        try await load(url: url, titleID: nil)
     }
 
     public func load(
-        url: URL, playlistID: String?, preservingLastFrame: Bool = false,
+        url: URL, titleID: String?, preservingLastFrame: Bool = false,
         discoverSidecarSubtitles: Bool = true
     ) async throws {
+        invalidateLoad()
+        let generation = loadGeneration
+        func checkLoad() throws {
+            guard generation == loadGeneration else { throw CancellationError() }
+            try Task.checkCancellation()
+        }
+        let opening = url.isFileURL ? nil : Progress(totalUnitCount: 1)
+        networkOpen = opening
+        defer { if networkOpen === opening { networkOpen = nil } }
         // An estimation of another file must not apply its matte to this one.
         if url != sourceURL { cancelWatermarkEstimation() }
         dolbyVisionEnhancementLayers.removeAll()
@@ -393,6 +451,7 @@ public final class MediaPlayer: Sendable {
         hasBlackBarMetadata = false
         hasAudio = false
         clearSubtitleFrames()
+        cancelSubtitleGeneration()
         externalSubtitleTracks.removeAll()
         externalAudioTracks.removeAll()
         selectedSubtitleTrackIndex = -1
@@ -410,21 +469,34 @@ public final class MediaPlayer: Sendable {
         }
 
         do {
-            let decoder = try MediaDecoder(url: url, videoStreamIndex: -1, playlistID: playlistID, nativePlanarPlayback: true)
+            let decoder: MediaDecoder
+            if let opening {
+                decoder = try await Self.openRemote(url, progress: opening)
+            } else {
+                decoder = try MediaDecoder(url: url, videoStreamIndex: -1, titleID: titleID, nativePlanarPlayback: true)
+            }
+            // Queue setup can suspend before the player owns this decoder.
+            defer { if self.decoder !== decoder { decoder.close() } }
+            try checkLoad()
             let resolvedBuffers = buffers.resolved(
                 isHardwareAccelerated: decoder.videoInfo.isHardwareAccelerated)
             if packetQueue.maxSize != resolvedBuffers.packetQueueSize {
                 await worker.resetQueues()
+                try checkLoad()
                 packetQueue = PacketQueue(maxSize: resolvedBuffers.packetQueueSize)
                 await worker.updatePacketQueue(packetQueue)
             }
+            try checkLoad()
             frameQueueCapacity = resolvedBuffers.frameBufferSize
 
             self.decoder = decoder
             sourceURL = url
             await worker.updateDecoder(decoder)
+            try checkLoad()
             await worker.updateRenderer(renderer)
+            try checkLoad()
             await worker.updateVolume(volume)
+            try checkLoad()
 
             duration = decoder.videoInfo.duration
             videoInfo = decoder.videoInfo
@@ -442,6 +514,7 @@ public final class MediaPlayer: Sendable {
 
             if hasAudio {
                 let selectedStreamIndex = await decoder.selectedAudioStreamIndex()
+                try checkLoad()
                 selectedAudioTrackIndex =
                     decoder.videoInfo.audioTracks.firstIndex {
                         $0.streamIndex == selectedStreamIndex
@@ -452,6 +525,7 @@ public final class MediaPlayer: Sendable {
 
             if !decoder.videoInfo.subtitleTracks.isEmpty {
                 let selectedStreamIndex = await decoder.selectedSubtitleStreamIndex()
+                try checkLoad()
                 selectedSubtitleTrackIndex =
                     decoder.videoInfo.subtitleTracks.firstIndex {
                         $0.streamIndex == selectedStreamIndex
@@ -461,23 +535,30 @@ public final class MediaPlayer: Sendable {
                 selectedSubtitleTrackIndex = -1
             }
 
-            if discoverSidecarSubtitles {
+            if url.isFileURL, discoverSidecarSubtitles {
                 await discoverExternalSubtitles(for: decoder)
             }
+            try checkLoad()
             updateDisplayLinkFrameRate()
             await refreshDebugStats()
+            try checkLoad()
 
             if decoder.videoInfo.width > 0 && decoder.videoInfo.height > 0 {
                 if let firstFrame = try await worker.primeFirstVideoFrame() {
+                    try checkLoad()
                     await primeSubtitles(from: decoder)
+                    try checkLoad()
                     await renderFrame(firstFrame)
+                    try checkLoad()
                     await playbackClock.seek(to: firstFrame.presentationTime)
                 }
             } else {
                 await playbackClock.seek(to: 0)
             }
+            try checkLoad()
             state = .ready
         } catch {
+            try checkLoad()
 
             state = .error(.decoderInitFailed(error.localizedDescription))
             throw MediaPlayerError.decoderInitFailed(error.localizedDescription)
@@ -513,10 +594,45 @@ public final class MediaPlayer: Sendable {
         }
         let clampedRate = max(0.1, min(playbackRate, 32.0))
 
+        if state == .finished, !canSeek {
+            // A sequential stream has no seek target. Retire its EOF queues before reopening.
+            guard let previous = decoder else { return }
+            let generation = loadGeneration
+            state = .loading
+            enqueuePlaybackTransition { [weak self] transition in
+                guard let self, generation == loadGeneration else { return }
+                await worker.stop()
+                guard generation == loadGeneration else { return }
+                await worker.resetQueues()
+                guard generation == loadGeneration, playbackTransitionGeneration == transition else { return }
+                previous.close()
+                decoder = nil
+                renderer?.flush()
+                do {
+                    try await load(url: previous.url, titleID: nil, preservingLastFrame: true)
+                } catch {
+                    // load publishes its own error or was superseded by close or another load.
+                    return
+                }
+                if state == .ready, playbackTransitionGeneration == transition { play() }
+            }
+            return
+        }
+
         if state == .finished {
-            Task {
+            let initialGeneration = scrubGeneration
+            let expectedGeneration = initialGeneration &+ 1
+            state = .seeking
+            wasPlayingBeforeScrub = false
+            Task { [weak self] in
+                guard let self, decoder != nil, state == .seeking,
+                    scrubGeneration == initialGeneration else { return }
                 await seek(to: playbackRange.lowerBound)
+                guard decoder != nil, state == .paused,
+                    scrubGeneration == expectedGeneration else { return }
                 await worker.resume()
+                guard decoder != nil, state == .paused,
+                    scrubGeneration == expectedGeneration else { return }
                 state = .ready
                 play()
             }
@@ -538,14 +654,16 @@ public final class MediaPlayer: Sendable {
 
             let primeVideo = (videoInfo?.width ?? 0) > 0 && (videoInfo?.height ?? 0) > 0
             let primeAudio = hasAudio
-            Task { [weak self] in
-                guard let self, state == .playing, playbackDirection == .forward, !isScrubbing else { return }
+            enqueuePlaybackTransition { [weak self] generation in
+                guard let self, self.playbackTransitionGeneration == generation,
+                    state == .playing, playbackDirection == .forward, !isScrubbing else { return }
                 // After a seek while paused (including resuming to a saved position),
                 // the worker was stopped and audioOutput was flushed; prime before starting
                 // the clock so audio buffers are not already late when playback begins.
                 let needsPrime = !(await worker.hasActiveTasks)
                 await worker.resume()
-                guard state == .playing, playbackDirection == .forward, !isScrubbing else { return }
+                guard self.playbackTransitionGeneration == generation,
+                    state == .playing, playbackDirection == .forward, !isScrubbing else { return }
                 await worker.start(
                     primeVideo: needsPrime && primeVideo,
                     primeAudio: needsPrime && primeAudio
@@ -553,8 +671,10 @@ public final class MediaPlayer: Sendable {
                 if needsPrime {
                     await worker.waitForPrime(timeout: .milliseconds(150))
                 }
-                guard state == .playing, playbackDirection == .forward, !isScrubbing, !Task.isCancelled else { return }
-                await playbackClock.play(rate: clampedRate)
+                guard self.playbackTransitionGeneration == generation,
+                    state == .playing, playbackDirection == .forward, !isScrubbing, !Task.isCancelled else { return }
+                let rate = max(0.1, min(self.playbackRate, 32.0))
+                await playbackClock.play(rate: rate)
             }
 
             startTimeUpdates()
@@ -568,12 +688,15 @@ public final class MediaPlayer: Sendable {
 
         let primeVideo = (videoInfo?.width ?? 0) > 0 && (videoInfo?.height ?? 0) > 0
         let primeAudio = hasAudio
-        Task { [weak self] in
-            guard let self, state == .playing, playbackDirection == .forward, !isScrubbing else { return }
+        enqueuePlaybackTransition { [weak self] generation in
+            guard let self, self.playbackTransitionGeneration == generation,
+                state == .playing, playbackDirection == .forward, !isScrubbing else { return }
             await worker.start(primeVideo: primeVideo, primeAudio: primeAudio)
             await worker.waitForPrime(timeout: .milliseconds(150))
-            guard state == .playing, playbackDirection == .forward, !isScrubbing, !Task.isCancelled else { return }
-            await playbackClock.play(rate: clampedRate)
+            guard self.playbackTransitionGeneration == generation,
+                state == .playing, playbackDirection == .forward, !isScrubbing, !Task.isCancelled else { return }
+            let rate = max(0.1, min(self.playbackRate, 32.0))
+            await playbackClock.play(rate: rate)
         }
     }
 
@@ -592,14 +715,36 @@ public final class MediaPlayer: Sendable {
             return
         }
         audioOutput.setPlaybackState(isPlaying: false, rate: playbackRate)
-        Task {
-            guard state == .paused else { return }
+        enqueuePlaybackTransition { [weak self] generation in
+            guard let self, self.playbackTransitionGeneration == generation, state == .paused else { return }
             await playbackClock.pause()
-            guard state == .paused else { return }
+            guard self.playbackTransitionGeneration == generation, state == .paused else { return }
             await worker.suspend()
-            if state == .paused { prepareSurfaceHistory() }
+            if self.playbackTransitionGeneration == generation, state == .paused {
+                prepareSurfaceHistory()
+            }
         }
         stopTimeUpdates()
+    }
+
+    private func enqueuePlaybackTransition(
+        _ body: @escaping @MainActor (UInt64) async -> Void
+    ) {
+        playbackTransitionGeneration &+= 1
+        let generation = playbackTransitionGeneration
+        let previous = playbackTransitionTask
+        previous?.cancel()
+        playbackTransitionTask = Task { [weak self] in
+            _ = await previous?.result
+            guard let self, self.playbackTransitionGeneration == generation else { return }
+            await body(generation)
+        }
+    }
+
+    func cancelPlaybackTransitions() {
+        playbackTransitionGeneration &+= 1
+        playbackTransitionTask?.cancel()
+        playbackTransitionTask = nil
     }
 
     public func togglePlayPause() {
@@ -619,8 +764,9 @@ public final class MediaPlayer: Sendable {
     public func setEditRange(_ range: ClosedRange<Double>?) {
         var range = range
         if let r = range, duration > 0 {
-            let clamped = max(0, r.lowerBound)...min(duration, max(r.upperBound, r.lowerBound))
-            range = clamped.lowerBound <= 0 && clamped.upperBound >= duration ? nil : clamped
+            let lower = max(0, r.lowerBound)
+            let upper = min(duration, r.upperBound)
+            range = lower < upper && (lower > 0 || upper < duration) ? lower...upper : nil
         }
         guard range != editRange else { return }
         editRange = range
@@ -643,6 +789,8 @@ public final class MediaPlayer: Sendable {
     }
 
     public func close(preservingLastFrame: Bool = false) async {
+        invalidateLoad()
+        cancelWatermarkEstimation()
         invalidateSeekRequests()
         reversePlaybackTask?.cancel()
         decoder?.requestDemuxAbort()
@@ -681,6 +829,7 @@ public final class MediaPlayer: Sendable {
             videoInfo = nil
         }
         clearSubtitleFrames()
+        cancelSubtitleGeneration()
         externalSubtitleTracks.removeAll()
         externalAudioTracks.removeAll()
         selectedSecondarySubtitleTrackIndex = -1
@@ -868,6 +1017,8 @@ public final class MediaPlayer: Sendable {
     }
 
     private func closeOnMainActor() {
+        invalidateLoad()
+        cancelWatermarkEstimation()
         reversePlaybackTask?.cancel()
         playbackDirection = .forward
         invalidateSeekRequests()
@@ -876,6 +1027,7 @@ public final class MediaPlayer: Sendable {
         stopTimeUpdates()
         presentationEnd = nil
         if isPlaying { pause() }
+        cancelPlaybackTransitions()
 
         decoder?.close()
         decoder = nil
@@ -883,6 +1035,7 @@ public final class MediaPlayer: Sendable {
         renderer?.clear()
         currentFrame = nil
         clearSubtitleFrames()
+        cancelSubtitleGeneration()
         externalSubtitleTracks.removeAll()
         externalAudioTracks.removeAll()
         selectedSecondarySubtitleTrackIndex = -1
@@ -929,7 +1082,17 @@ public final class MediaPlayer: Sendable {
     /// -1 if no subtitle track is selected (subtitles disabled).
     public internal(set) var selectedSubtitleTrackIndex: Int = -1
 
-    nonisolated deinit {
-        cancelLocalTasks()
+    isolated deinit {
+        stopTimeUpdates()
+        watermarkTask?.cancel()
+        externalAudioResyncTask?.cancel()
+        currentSeekTask?.cancel()
+        reversePlaybackTask?.cancel()
+        scrubPreparationTask?.cancel()
+        playbackTransitionTask?.cancel()
+        seekClockPause?.cancel()
+        volumeUpdate?.cancel()
+        let worker = self.worker
+        Task { await worker.stop() }
     }
 }

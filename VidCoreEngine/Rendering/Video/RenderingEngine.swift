@@ -68,6 +68,7 @@ public struct RenderTarget {
         colorSpace: CGColorSpace?,
         pointScale: Double = 1,
         fillsViewport: Bool = false,
+        framing: VideoViewFraming = .fit,
         frameBudget: Double? = nil,
         outputMode: OutputMode? = nil,
         gamut: OutputGamut = .displayP3
@@ -77,6 +78,7 @@ public struct RenderTarget {
         self.colorSpace = colorSpace
         self.pointScale = pointScale
         self.fillsViewport = fillsViewport
+        self.framing = framing
         self.frameBudget = frameBudget
         self.outputMode = outputMode
         self.gamut = gamut
@@ -523,6 +525,7 @@ public final class RenderingEngine {
             colorSpace: target.colorSpace,
             pointScale: target.pointScale,
             fillsViewport: target.fillsViewport,
+            framing: target.framing,
             frameBudget: target.frameBudget,
             outputMode: target.outputMode,
             gamut: target.gamut)
@@ -606,7 +609,7 @@ public final class RenderingEngine {
         // Cache textures are only valid while their CVMetalTexture is retained.
         let budget = target.frameBudget
         let chainActive = processed != nil
-        commandBuffer.retain(untilCompleted: planes, pixelBuffer)
+        commandBuffer.retain(untilCompleted: planes, pixelBuffer, textureCache)
         commandBuffer.addCompletedHandler { [processor] buffer in
             guard primaryDraw, buffer.status == .completed else { return }
             processor.recordFrame(
@@ -692,7 +695,7 @@ public final class RenderingEngine {
         }
         encoder.endEncoding()
         let textures = (previous ?? []) + current + (next ?? []) + destination
-        commandBuffer.retain(untilCompleted: textures, source, output, field)
+        commandBuffer.retain(untilCompleted: textures, source, output, field, textureCache)
         return output
     }
 

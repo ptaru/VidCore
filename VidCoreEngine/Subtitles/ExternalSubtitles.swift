@@ -173,7 +173,7 @@ public enum ExternalSubtitles {
     }
 
     // Each PGS composition replaces the previous one, including empty ones that clear the screen.
-    private static func pgsDisplayIntervals(
+    static func pgsDisplayIntervals(
         _ frames: [SubtitleFrame], videoDuration: Double
     ) -> [SubtitleFrame] {
         let frames = frames.sorted { $0.startTime < $1.startTime }

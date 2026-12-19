@@ -81,10 +81,11 @@ public struct HEVCInBandMetadata: Equatable, Sendable {
         var reader = BitCursor(payload)
         guard let numWindows = reader.readBits(2), numWindows >= 1 else { return nil }
 
-        // Skip explicit window geometry for additional windows (w = 1..<numWindows).
+        // Skip explicit window geometry for additional windows (w = 1..<numWindows):
+        // 4 x 16-bit corners + 2 x 16-bit ellipse center + 8-bit rotation_angle + 3 x 16-bit axes + 1-bit overlap_process_option = 153 bits.
         if numWindows > 1 {
             for _ in 1..<numWindows {
-                guard reader.skipBits(16 * 4 + 16 + 16 + 17 + 1) else { return nil }
+                guard reader.skipBits(16 * 4 + 16 + 16 + 8 + 16 * 3 + 1) else { return nil }
             }
         }
 

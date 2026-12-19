@@ -621,8 +621,9 @@ bool readMapping(BitReader &input, const AVDOVIRpuDataHeader &header, bool usesN
   mapping.mapping_color_space = static_cast<uint8_t>(input.readUE());
   mapping.mapping_chroma_format_idc = static_cast<uint8_t>(input.readUE());
   for (AVDOVIReshapingCurve &curve : mapping.curves) {
-    const uint32_t pivots = input.readUE() + 2;
-    if (!input.isValid() || pivots > AV_DOVI_MAX_PIECES + 1) return false;
+    const uint32_t extraPivots = input.readUE();
+    if (!input.isValid() || extraPivots > AV_DOVI_MAX_PIECES - 1) return false;
+    const uint32_t pivots = extraPivots + 2;
     curve.num_pivots = static_cast<uint8_t>(pivots);
     uint32_t pivot = 0;
     for (uint32_t i = 0; i < pivots; ++i) {
@@ -763,15 +764,15 @@ bool readExtensionBlocks(BitReader &input, std::vector<AVDOVIDmData> &blocks) {
   header.coef_log2_denom = static_cast<uint8_t>(fractionBits);
   header.vdr_rpu_normalized_idc = static_cast<uint8_t>(input.read(2));
   header.bl_video_full_range_flag = static_cast<uint8_t>(input.read(1));
-  const uint32_t blDepth = input.readUE() + 8;
+  const uint32_t blDepthMinus8 = input.readUE();
   const uint32_t elDepthAndMapping = input.readUE();
-  const uint32_t vdrDepth = input.readUE() + 8;
-  if (blDepth > 16 || (elDepthAndMapping & 0xff) + 8 > 16 || vdrDepth > 16) return nil;
-  header.bl_bit_depth = static_cast<uint8_t>(blDepth);
+  const uint32_t vdrDepthMinus8 = input.readUE();
+  if (blDepthMinus8 > 8 || (elDepthAndMapping & 0xff) > 8 || vdrDepthMinus8 > 8) return nil;
+  header.bl_bit_depth = static_cast<uint8_t>(blDepthMinus8 + 8);
   header.el_bit_depth = static_cast<uint8_t>((elDepthAndMapping & 0xff) + 8);
   header.ext_mapping_idc_0_4 = static_cast<uint8_t>((elDepthAndMapping >> 8) & 0x1f);
   header.ext_mapping_idc_5_7 = static_cast<uint8_t>((elDepthAndMapping >> 13) & 0x7);
-  header.vdr_bit_depth = static_cast<uint8_t>(vdrDepth);
+  header.vdr_bit_depth = static_cast<uint8_t>(vdrDepthMinus8 + 8);
   header.spatial_resampling_filter_flag = static_cast<uint8_t>(input.read(1));
   const bool compressedDisplayMetadata = input.read(3) == 1;
   header.el_spatial_resampling_filter_flag = static_cast<uint8_t>(input.read(1));

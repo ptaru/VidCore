@@ -7,7 +7,10 @@ import MKV
 /// Builds compressed sample buffers for restored packets and Opus trim boundaries.
 enum MKVAudioSampleBufferBuilder {
     static func time(seconds: Double, scale: CMTimeScale) -> CMTime {
-        CMTime(value: Int64((seconds * Double(scale)).rounded()), timescale: scale)
+        guard scale > 0, let value = Int64(exactly: (seconds * Double(scale)).rounded()) else {
+            return .invalid
+        }
+        return CMTime(value: value, timescale: scale)
     }
 
     static func trims(for packets: [MKVSampleModel]) throws -> (start: Int64, end: Int64) {
@@ -56,10 +59,14 @@ enum MKVAudioSampleBufferBuilder {
                 mVariableFramesInPacket: UInt32((packet.duration! * 48_000).rounded()),
                 mDataByteSize: UInt32(packet.size))
         }
+        let pts = time(seconds: packets[0].pts, scale: 48_000)
+        guard pts.isNumeric else {
+            throw MKVProviderError.invalidData("Invalid compressed audio sample timing")
+        }
         var buffer: CMSampleBuffer?
         let status = CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: block,
             formatDescription: format, sampleCount: packets.count,
-            presentationTimeStamp: time(seconds: packets[0].pts, scale: 48_000),
+            presentationTimeStamp: pts,
             packetDescriptions: &descriptions, sampleBufferOut: &buffer)
         guard status == noErr, let buffer else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
         for (key, nanos) in [(kCMSampleBufferAttachmentKey_TrimDurationAtStart, trims.start),

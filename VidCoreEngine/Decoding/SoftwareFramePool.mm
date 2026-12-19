@@ -53,15 +53,28 @@ static int64_t pictureBytes(CVPixelBufferRef pixels) {
   return (int64_t)CVPixelBufferGetDataSize(pixels);
 }
 
-// Each AVBuffer owns a locked pool buffer until output or final release; a decoder can
-// discard a picture without ever handing it to the presenter.
+// Each AVBuffer owns a locked pool buffer until final release; a decoder can
+// discard a picture without ever handing it to the presenter, or keep it as a
+// reference picture across multiple outputs.
 @interface SoftwareSurface : NSObject
 @property(nonatomic) CVPixelBufferRef pixels;
 @property(nonatomic) BOOL locked;
+- (void)recordPlane:(int)index data:(uint8_t *)data linesize:(int)linesize;
+- (BOOL)matchesPlane:(int)index data:(const uint8_t *)data linesize:(int)linesize;
 - (void)unlock;
 @end
 
-@implementation SoftwareSurface
+@implementation SoftwareSurface {
+  uint8_t *_planeData[3];
+  int _planeLinesize[3];
+}
+- (void)recordPlane:(int)index data:(uint8_t *)data linesize:(int)linesize {
+  _planeData[index] = data;
+  _planeLinesize[index] = linesize;
+}
+- (BOOL)matchesPlane:(int)index data:(const uint8_t *)data linesize:(int)linesize {
+  return _planeData[index] == data && _planeLinesize[index] == linesize;
+}
 - (void)unlock {
   if (_locked) {
     CVPixelBufferUnlockBaseAddress(_pixels, 0);
@@ -189,7 +202,8 @@ static void releasePicture(void *opaque, uint8_t *data) {
      paddedWidth:(int)w paddedHeight:(int)h alignment:(const int *)alignment dav1d:(BOOL)dav1d {
   const auto *layout = SoftwarePlanarFormat::forFrame(frame->format);
   if (!layout || (width % layout->horizontal) || (height % layout->vertical)) return NO;
-  if (!_allowsPrivateFormats && frame->format != AV_PIX_FMT_YUV420P) return NO;
+  if (!_allowsPrivateFormats && frame->format != AV_PIX_FMT_YUV420P &&
+      frame->format != AV_PIX_FMT_YUVJ420P) return NO;
   bool full = frame->format != layout->avFormat || frame->color_range == AVCOL_RANGE_JPEG ||
               (frame->color_range == AVCOL_RANGE_UNSPECIFIED && _streamFullRange);
   OSType format = layout->registeredType(full);
@@ -249,6 +263,7 @@ static void releasePicture(void *opaque, uint8_t *data) {
     // dav1d's CPU grain fallback requires identical input and output strides.
     if (dav1d && stride != rowBytes) return NO;
     lines[i] = (int)stride;
+    [surface recordPlane:i data:data[i] linesize:lines[i]];
     end = start;
   }
 
@@ -290,10 +305,10 @@ static void releasePicture(void *opaque, uint8_t *data) {
       frame->width != CVPixelBufferGetWidth(pixels) ||
       frame->height != CVPixelBufferGetHeight(pixels)) return NULL;
   for (int i = 0; i < 3; ++i) {
-    if (frame->data[i] != CVPixelBufferGetBaseAddressOfPlane(pixels, i) ||
-        frame->linesize[i] != CVPixelBufferGetBytesPerRowOfPlane(pixels, i)) return NULL;
+    if (![surface matchesPlane:i data:frame->data[i] linesize:frame->linesize[i]]) return NULL;
   }
-  [surface unlock];
+  // Keep `surface` locked while `frame->buf[0]` is alive so reference-frame readers and
+  // repeated `copyPicture:` calls remain valid; `SoftwareSurface -dealloc` unlocks on release.
   // A separate view avoids a retain cycle through the pool buffer and keeps per-output
   // colour attachments independent for repeated reference frames.
   CVPixelBufferRef view = NULL;

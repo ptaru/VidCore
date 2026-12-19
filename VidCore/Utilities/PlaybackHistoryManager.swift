@@ -7,6 +7,8 @@ final class PlaybackHistoryManager {
     private static let resumePositionsKey = "resumePositions"
     private static let maxResumeCount = 200
     private static let lastDiscTitlesKey = "lastDiscTitles"
+    private static let watchedKey = "watchedFiles"
+    private static let maxWatchedCount = 1000
 
     private let defaults = UserDefaults.standard
     private init() {}
@@ -14,13 +16,30 @@ final class PlaybackHistoryManager {
     func clearResumePositions() {
         defaults.removeObject(forKey: Self.resumePositionsKey)
         defaults.removeObject(forKey: Self.lastDiscTitlesKey)
+        defaults.removeObject(forKey: Self.watchedKey)
+    }
+
+    /// Files played to the end (or marked so), for the playlist's watched ticks.
+    func isWatched(_ url: URL) -> Bool {
+        (defaults.stringArray(forKey: Self.watchedKey) ?? []).contains(url.standardizedFileURL.path)
+    }
+
+    func setWatched(_ watched: Bool, for url: URL) {
+        let path = url.standardizedFileURL.path
+        var paths = (defaults.stringArray(forKey: Self.watchedKey) ?? []).filter { $0 != path }
+        if watched { paths.append(path) }
+        defaults.set(Array(paths.suffix(Self.maxWatchedCount)), forKey: Self.watchedKey)
+        if watched, var positions = defaults.dictionary(forKey: Self.resumePositionsKey) as? [String: Double] {
+            positions.removeValue(forKey: resumeKey(for: url, title: nil))
+            defaults.set(positions, forKey: Self.resumePositionsKey)
+        }
     }
 
     /// Remembers the disc title last watched under the disc's own menu, for continue.
-    func saveLastDiscTitle(_ playlist: String?, for url: URL) {
+    func saveLastDiscTitle(_ title: String?, for url: URL) {
         var titles = defaults.dictionary(forKey: Self.lastDiscTitlesKey) as? [String: String] ?? [:]
         let key = url.standardizedFileURL.path
-        titles[key] = playlist
+        titles[key] = title
         if titles.count > Self.maxResumeCount, let first = titles.keys.first(where: { $0 != key }) {
             titles.removeValue(forKey: first)
         }
@@ -33,11 +52,12 @@ final class PlaybackHistoryManager {
         return titles?[url.standardizedFileURL.path]
     }
 
-    func savePosition(_ seconds: Double, duration: Double, for url: URL, playlist: String? = nil) {
+    func savePosition(_ seconds: Double, duration: Double, for url: URL, title: String? = nil) {
         guard duration.isFinite, duration > 30, seconds.isFinite else { return }
-        let path = resumeKey(for: url, playlist: playlist)
+        let path = resumeKey(for: url, title: title)
         var positions = defaults.dictionary(forKey: Self.resumePositionsKey) as? [String: Double] ?? [:]
 
+        if title == nil, seconds >= duration - 10 { setWatched(true, for: url) }
         if seconds < 5 || seconds >= duration - 10 {
             positions.removeValue(forKey: path)
         } else {
@@ -52,16 +72,16 @@ final class PlaybackHistoryManager {
         defaults.set(positions, forKey: Self.resumePositionsKey)
     }
 
-    func savedPosition(for url: URL, playlist: String? = nil) -> Double? {
+    func savedPosition(for url: URL, title: String? = nil) -> Double? {
         guard Preferences.resumePlayback else { return nil }
-        let path = resumeKey(for: url, playlist: playlist)
+        let path = resumeKey(for: url, title: title)
         let positions = defaults.dictionary(forKey: Self.resumePositionsKey) as? [String: Double]
         return positions?[path]
     }
-    private func resumeKey(for url: URL, playlist: String?) -> String {
+    private func resumeKey(for url: URL, title: String?) -> String {
         let path = url.standardizedFileURL.path
-        guard let playlist else { return path }
+        guard let title else { return path }
         // A NUL separates the two components and cannot occur in a file path.
-        return Data((path + "\0" + playlist).utf8).base64EncodedString()
+        return Data((path + "\0" + title).utf8).base64EncodedString()
     }
 }

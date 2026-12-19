@@ -6,7 +6,7 @@ enum OpenFileHelper {
     static func makeVideoOpenPanel() -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.title = "Open Video or Disc"
-        panel.message = "Choose a video file, a Blu-ray or DVD ISO image, or a BDMV, AVCHD, or VIDEO_TS folder."
+        panel.message = "Choose videos, a folder of videos or a playlist, a Blu-ray or DVD ISO image, or a BDMV, AVCHD or VIDEO_TS folder."
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.treatsFilePackagesAsDirectories = true
@@ -25,5 +25,12 @@ enum OpenFileHelper {
         panel.allowedContentTypes = types
 
         return panel
+    }
+
+    /// Lets an open panel choose M3U, PLS, XSPF and CUE playlists as well.
+    @MainActor
+    static func allowPlaylistFiles(in panel: NSOpenPanel) {
+        let extra = ["m3u", "m3u8", "pls", "xspf", "cue"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowedContentTypes += extra
     }
 }

@@ -65,6 +65,7 @@ public actor SystemAudioRenderer: AudioRendering {
     /// Set by `setWaitsInterrupted(_:)` while a seek has the worker paused.
     private var waitsInterrupted = false
     private var isRequestingReadiness = false
+    private var readinessRequestID: Int = 0
 
     public init(enabled: Bool = SystemAudioRenderer.isSupportedInCurrentProcess) {
         self.isEnabled = enabled
@@ -157,9 +158,11 @@ public actor SystemAudioRenderer: AudioRendering {
                 readinessWaiters.append((waiterID, startGeneration, continuation))
                 if !isRequestingReadiness {
                     isRequestingReadiness = true
+                    readinessRequestID &+= 1
+                    let requestID = readinessRequestID
                     renderer.requestMediaDataWhenReady(on: readinessQueue) { [weak self] in
                         guard let self else { return }
-                        Task { await self.resolveReadinessWaiters(ready: true) }
+                        Task { await self.resolveReadinessWaiters(ready: true, requestID: requestID) }
                     }
                 }
             }
@@ -168,9 +171,15 @@ public actor SystemAudioRenderer: AudioRendering {
         }
     }
 
-    private func resolveReadinessWaiters(ready: Bool) {
-        isRequestingReadiness = false
-        renderer?.stopRequestingMediaData()
+    private func resolveReadinessWaiters(ready: Bool, requestID: Int? = nil) {
+        if let requestID, requestID != readinessRequestID || !isRequestingReadiness {
+            return
+        }
+        if isRequestingReadiness {
+            isRequestingReadiness = false
+            readinessRequestID &+= 1
+            renderer?.stopRequestingMediaData()
+        }
         let current = readinessWaiters
         readinessWaiters.removeAll()
         for (_, generation, waiter) in current {
@@ -185,6 +194,7 @@ public actor SystemAudioRenderer: AudioRendering {
         }
         if readinessWaiters.isEmpty && isRequestingReadiness {
             isRequestingReadiness = false
+            readinessRequestID &+= 1
             renderer?.stopRequestingMediaData()
         }
     }
@@ -232,12 +242,20 @@ public actor SystemAudioRenderer: AudioRendering {
     }
 
     public func enqueue(_ buffer: sending AVAudioPCMBuffer, pts: Double, volume: Float = 1.0) async {
-        if let pending = replayTask { await pending.value }
+        if let pending = replayTask {
+            let generation = flushGeneration
+            await pending.value
+            guard generation == flushGeneration, !Task.isCancelled else { return }
+        }
         _enqueue(buffer, pts: pts, volume: volume)
     }
 
     public func enqueueBatch(_ frames: sending [(AVAudioPCMBuffer, Double)], volume: Float = 1.0) async {
-        if let pending = replayTask { await pending.value }
+        if let pending = replayTask {
+            let generation = flushGeneration
+            await pending.value
+            guard generation == flushGeneration, !Task.isCancelled else { return }
+        }
         for (buffer, pts) in frames {
             _enqueue(buffer, pts: pts, volume: volume)
         }
@@ -652,7 +670,11 @@ public actor SystemAudioRenderer: AudioRendering {
     public nonisolated var supportsCompressedAudio: Bool { isEnabled }
 
     public func enqueueCompressed(_ packets: [CompressedAudioPacket], format: CompressedAudioFormat) async -> Bool {
-        if let pending = replayTask { await pending.value }
+        if let pending = replayTask {
+            let generation = flushGeneration
+            await pending.value
+            guard generation == flushGeneration, !Task.isCancelled else { return true }
+        }
         guard let renderer else { return false }
         flushPendingIfNeeded()
         let samples = packets.compactMap { format.makeSampleBuffer($0) }

@@ -3,8 +3,9 @@ import VidCoreEngine
 
 struct PlayerControlsView: View {
     @Bindable var viewModel: PlayerViewModel
+    @Bindable var context: PlayerWindowContext
     @Binding var isTrackMenuPresented: Bool
-    @Binding var isSubtitleAppearanceOpen: Bool
+    @AppStorage(Preferences.Key.playlistNavigationButtons) private var playlistNavigationButtons = PlaylistNavigationButtons.hidden
     /// Widths that decide how many tools fold into More.
     @State private var rowWidth: CGFloat = 0
     @State private var leadingWidth: CGFloat = 0
@@ -12,16 +13,16 @@ struct PlayerControlsView: View {
 
     var body: some View {
         let isPlaybackDisabled = viewModel.playbackState == .loading || viewModel.playbackState == .idle
-        let chromeOpacity = isSubtitleAppearanceOpen ? 0.0 : 1.0
 
         VStack(spacing: PlayerControlsMetrics.rowSpacing) {
             // The transport stays centred unless the side groups need the room; it never overlaps them.
             CentredControlsLayout {
-                VolumeControlView(viewModel: viewModel)
-                    .opacity(chromeOpacity)
-                    .allowsHitTesting(!isSubtitleAppearanceOpen)
+                HStack(spacing: 0) {
+                    VolumeControlView(viewModel: viewModel)
+                }
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { leadingWidth = $0 }
                 HStack(spacing: 0) {
+                    let showsPlaylistButtons = playlistNavigationButtons != .hidden
                     PlaybackTransportControls(
                         isPlaying: viewModel.isPlaying,
                         isFinished: viewModel.playbackState == .finished,
@@ -29,23 +30,27 @@ struct PlayerControlsView: View {
                         style: .bar,
                         onSeekBackward: { viewModel.skip(by: -5) },
                         onTogglePlayPause: { viewModel.togglePlayPause() },
-                        onSeekForward: { viewModel.skip(by: 5) }
+                        onSeekForward: { viewModel.skip(by: 5) },
+                        onPreviousItem: showsPlaylistButtons && viewModel.showsItemNavigation ? { viewModel.previousItem() } : nil,
+                        onNextItem: showsPlaylistButtons && viewModel.playlist?.hasNext == true ? { viewModel.nextItem() } : nil,
+                        previousItemTitle: viewModel.playlist?.previousItem?.title,
+                        nextItemTitle: viewModel.playlist?.nextItem?.title,
+                        replacesSkipButtons: playlistNavigationButtons == .replaceSkip,
+                        canSeek: viewModel.url.isFileURL || viewModel.player.canSeek
                     )
-                    .opacity(chromeOpacity)
-                    .allowsHitTesting(!isSubtitleAppearanceOpen)
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { centreWidth = $0 }
                 }
                 HStack(spacing: 0) {
                     if !isPlaybackDisabled {
                         TrackSelectorView(
                             viewModel: viewModel,
+                            context: context,
                             isMenuPresented: $isTrackMenuPresented,
-                            isSubtitleAppearanceOpen: $isSubtitleAppearanceOpen,
                             // The transport stays clear of both sides; the rest is the buttons' room.
                             availableWidth: rowWidth > 0
                                 ? rowWidth - leadingWidth - centreWidth - 2 * PlayerControlsMetrics.rowGap : nil
                         ) {
-                            airPlayButton
+                            if viewModel.url.isFileURL { airPlayButton }
                         } pictureInPicture: {
                             pictureInPictureButton
                         }
@@ -54,9 +59,15 @@ struct PlayerControlsView: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
 
-            PlayerTimelineRow(viewModel: viewModel, isPlaybackDisabled: isPlaybackDisabled)
-                .opacity(chromeOpacity)
-                .allowsHitTesting(!isSubtitleAppearanceOpen)
+            Group {
+                if !viewModel.url.isFileURL && !viewModel.player.canSeek {
+                    Label("Streaming", systemImage: "antenna.radiowaves.left.and.right")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    PlayerTimelineRow(viewModel: viewModel, isPlaybackDisabled: isPlaybackDisabled)
+                }
+            }
                 .frame(height: PlayerControlsMetrics.timelineRowHeight)
         }
         .padding(.horizontal, PlayerControlsMetrics.horizontalPadding)
@@ -270,7 +281,7 @@ private struct PlayerTimelineRow: View {
                     // Animate the thumb like a native click on the track.
                     withAnimation(.easeOut(duration: 0.2)) { markerSeekTarget = target.time }
                     Task {
-                        await viewModel.player.seek(to: target.time)
+                        await viewModel.seek(to: target.time)
                         if markerSeekTarget == target.time { markerSeekTarget = nil }
                     }
                 }

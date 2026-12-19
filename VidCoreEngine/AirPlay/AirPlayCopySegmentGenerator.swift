@@ -119,11 +119,16 @@ final class AirPlayCopySegmentGenerator: AirPlaySegmentGenerator {
 
     func segment(for window: AirPlaySegmentWindow) async throws -> Data {
         if let muxer, lastIndex == window.index - 1 {
-            muxer.advanceCopyEnd(to: window.end)
-            try muxer.copyPackets(through: .infinity)
-            let fragment = try muxer.flushFragment()
-            lastIndex = window.index
-            return fragment
+            do {
+                muxer.advanceCopyEnd(to: window.end)
+                try muxer.copyPackets(through: .infinity)
+                let fragment = try muxer.flushFragment()
+                lastIndex = window.index
+                return fragment
+            } catch {
+                reset()
+                throw error
+            }
         }
 
         let reused = prepared.flatMap { $0.index == window.index ? $0.muxer : nil }

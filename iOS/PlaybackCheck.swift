@@ -4,6 +4,21 @@ import UIKit
 
 #if DEBUG
 extension PhoneSession {
+    func checkNetworkPlayback(_ url: URL) async {
+        try? await Task.sleep(for: .seconds(3))
+        guard file == url, !Task.isCancelled else { return }
+        let stats = player.videoPresentationStatistics
+        print("NetworkCheck playback", player.currentTime, stats.presentedFrames,
+              stats.nativeSubmittedFrames, player.canSeek)
+        if player.canSeek && player.duration > 12 {
+            await player.seek(to: 9)
+            try? await Task.sleep(for: .seconds(1))
+            guard file == url, !Task.isCancelled else { return }
+            print("NetworkCheck seek", player.currentTime, player.videoPresentationStatistics.displayedPresentationTime ?? -1)
+        }
+        requestClose()
+    }
+
     func checkPlayback() async {
         defer { UIApplication.shared.isIdleTimerDisabled = player.isPlaying }
         UIApplication.shared.isIdleTimerDisabled = true
@@ -59,7 +74,7 @@ extension PhoneSession {
             guard let url = Bundle.main.url(forResource: name, withExtension: nil) else { continue }
             await player.close()
             do {
-                try await player.load(url: url, playlistID: nil, discoverSidecarSubtitles: false)
+                try await player.load(url: url, titleID: nil, discoverSidecarSubtitles: false)
                 if name == "watermark-overlay.mp4" {
                     UserShaderLibrary.prepareDirectory()
                     player.pictureAdjustments.processing.userShaders = ["Sharpen.metal"]

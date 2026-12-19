@@ -3,7 +3,7 @@
 #import <Foundation/Foundation.h>
 
 #import <VidCoreEngine/FFmpegDecoder.h>
-#import <VidCoreEngine/DiscPlaylist.h>
+#import <VidCoreEngine/DiscTitleDescriptor.h>
 #import <VidCoreEngine/FFmpegDemuxer.h>
 #import <VidCoreEngine/MatroskaCodecParameters.h>
 #import <VidCoreEngine/FFmpegSpdifPacker.h>

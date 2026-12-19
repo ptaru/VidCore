@@ -39,12 +39,13 @@ enum MKVFormatReaderHostHelpers {
     static func isSupportedVideoCodecForHost(_ track: MKVTrackModel) -> Bool {
         guard track.type == .video else { return true }
         if let fourcc = track.fourcc?.lowercased(),
-           fourcc.starts(with: "vp09") || fourcc == "mp2v" || fourcc == "mp1v" {
+           fourcc.starts(with: "vp09") || ["vp08", "av01", "mp2v", "mp1v"].contains(fourcc) {
             return true
         }
         let codec = track.codec.uppercased()
         return codec.contains("AVC") ||
             codec.contains("HEVC") ||
+            codec == "V_VP8" ||
             codec.contains("VP9") ||
             codec.contains("MPEG2") ||
             codec.contains("MPEG-2") ||

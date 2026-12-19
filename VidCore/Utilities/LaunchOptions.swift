@@ -18,21 +18,26 @@ final class LaunchOptions {
         let skipTestCount: Int
         /// Wall-clock seconds to drive a 60 Hz scrub across the file, reporting frames shown.
         let scrubTestSeconds: Double?
+        /// Generate subtitles from speech with this schedule and report timings.
+        let subtitleTest: SpeechSubtitleOptions.Schedule?
         /// Play through the AirPlay preview on 127.0.0.1 and report the stream instead.
         let airPlay: Bool
         /// With `airPlay`, re-encode even when the video could be copied.
         let airPlayReencode: Bool
         let screenshotURL: URL?
         let quitAfterScreenshot: Bool
+        /// Lets this many playlist items end by themselves and reports each hand-over.
+        let playlistTestCount: Int
 
         var isAutomated: Bool {
             seekSeconds != nil || startPaused || playSeconds != nil || statsURL != nil || seekTestCount > 0 || skipTestCount > 0
-                || scrubTestSeconds != nil
-                || airPlay || screenshotURL != nil || quitAfterScreenshot
+                || scrubTestSeconds != nil || subtitleTest != nil
+                || airPlay || screenshotURL != nil || quitAfterScreenshot || playlistTestCount > 0
         }
     }
 
     let ignoredOpenPaths: Set<String>
+    var isAutomated: Bool { pending != nil }
     private var pending: PendingLaunch?
 
     private init(arguments: [String]) {
@@ -43,10 +48,12 @@ final class LaunchOptions {
         var seekTestCount = 0
         var skipTestCount = 0
         var scrubTestSeconds: Double?
+        var subtitleTest: SpeechSubtitleOptions.Schedule?
         var airPlay = false
         var airPlayReencode = false
         var screenshotURL: URL?
         var quitAfterScreenshot = false
+        var playlistTestCount = 0
 
         var index = 1
         while index < arguments.count {
@@ -85,6 +92,11 @@ final class LaunchOptions {
                     scrubTestSeconds = Double(arguments[index + 1]).flatMap { $0 > 0 ? $0 : nil }
                     index += 1
                 }
+            case "--subtitle-test":
+                if index + 1 < arguments.count {
+                    subtitleTest = arguments[index + 1] == "around" ? .aroundPlayhead : .wholeFile
+                    index += 1
+                }
             case "--airplay":
                 airPlay = true
             case "--airplay-reencode":
@@ -93,6 +105,11 @@ final class LaunchOptions {
             case "--screenshot":
                 if index + 1 < arguments.count {
                     screenshotURL = URL(fileURLWithPath: arguments[index + 1])
+                    index += 1
+                }
+            case "--playlist-test":
+                if index + 1 < arguments.count {
+                    playlistTestCount = max(0, min(Int(arguments[index + 1]) ?? 0, 20))
                     index += 1
                 }
             case "--quit":
@@ -112,10 +129,12 @@ final class LaunchOptions {
             seekTestCount: seekTestCount,
             skipTestCount: skipTestCount,
             scrubTestSeconds: scrubTestSeconds,
+            subtitleTest: subtitleTest,
             airPlay: airPlay,
             airPlayReencode: airPlayReencode,
             screenshotURL: screenshotURL,
-            quitAfterScreenshot: quitAfterScreenshot
+            quitAfterScreenshot: quitAfterScreenshot,
+            playlistTestCount: playlistTestCount
         )
         // Output paths after --args are arguments, not files to open.
         ignoredOpenPaths = Set([screenshotURL, statsURL].compactMap { $0?.standardizedFileURL.path })

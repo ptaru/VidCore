@@ -14,9 +14,15 @@ import QuartzCore
 @MainActor
 public final class VideoPresentationTarget: VideoRendererTarget {
     let nativeViewport = CALayer()
+    weak var nativeOrderLayer: CALayer?
     private let displayLayer = AVSampleBufferDisplayLayer()
     public var sampleBufferDisplayLayer: AVSampleBufferDisplayLayer { displayLayer }
     var isPictureInPictureActive = false
+    var isRestoringFromPictureInPicture = false
+    var isMetalRestoreRevealed = false
+    var isFinishingPictureInPictureRestore = false
+    @ObservationIgnored var restoreRevealTask: Task<Void, Never>?
+    @ObservationIgnored var restoreFinishTask: Task<Void, Never>?
     var allowsDirectVideo: Bool { usesDirectVideo || (isPictureInPictureActive && !showsDolbyVision) }
     let metal: MetalVideoPresenter
     let pictureInPicture = PictureInPicturePresentation()
@@ -74,13 +80,15 @@ public final class VideoPresentationTarget: VideoRendererTarget {
     /// The inline failure held while PiP runs; see `setPictureInPictureActive`.
     var inlineFailureDuringPictureInPicture: (reason: DolbyVisionFallbackReason, orientation: VideoPixelOrientation?)?
     var keepsPictureInPictureStandby = false  // See `setPictureInPictureStandby`.
+    var standbyHasFrame = false  // See `standbyWantsFrame`.
     var bounds = CGRect.zero
 
     /// Frames on their way to the system layer, in presentation order; their reconstruction
     /// runs on the GPU while later frames decode.
-    @ObservationIgnored private var nativeQueue: [NativeSample] = []
+    @ObservationIgnored private(set) var nativeQueue: [NativeSample] = []
     @ObservationIgnored private var refillingNativeQueue = false
     @ObservationIgnored private var nativeDrain: Task<Void, Never>?
+    @ObservationIgnored var readinessRequestToken = 0
     @ObservationIgnored private var nativeSpaceWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     /// Source pictures paired with accepted samples, including the picture held across a
     /// missing sample; keep the last due picture and pending samples.
@@ -98,6 +106,7 @@ public final class VideoPresentationTarget: VideoRendererTarget {
     /// Metal has drawn the current frame since it was last covered.
     private(set) var metalIsCurrent = true
     private var coverChange = 0
+    @ObservationIgnored var metalCurrentWaiters: [@MainActor () -> Void] = []
 
     /// Frames the system path may hold before decoding waits for it.
     private static let nativeLookahead = 3
@@ -168,6 +177,7 @@ public final class VideoPresentationTarget: VideoRendererTarget {
     }
 
     private func configureOutput(for info: VideoInfo?, frameQueueCapacity: Int, usesBaseLayer: Bool) {
+        pictureInPicture.resetStream()
         metal.configure(for: info, frameQueueCapacity: frameQueueCapacity, usesBaseLayer: usesBaseLayer)
         self.usesBaseLayer = usesBaseLayer
         profile = info?.doviProfile
@@ -203,7 +213,8 @@ public final class VideoPresentationTarget: VideoRendererTarget {
     }
 
     func updateTimebase() {
-        guard allowsDirectVideo || compatibilityID != nil, let clock else {
+        // The PiP standby may feed raw frames of any stream, so it needs the timebase too.
+        guard allowsDirectVideo || compatibilityID != nil || keepsPictureInPictureStandby, let clock else {
             videoTimebase = nil
             displayLayer.controlTimebase = nil
             return
@@ -329,10 +340,14 @@ public final class VideoPresentationTarget: VideoRendererTarget {
         let rect = fillsBounds
             ? VideoDisplayGeometry.filledRect(aspect: aspect, in: bounds.size)
             : VideoDisplayGeometry.framedRect(
-                aspect: aspect, in: bounds.size, framing: composing ? .fit : viewFraming, flipped: flipped)
+                aspect: aspect, in: bounds.size,
+                framing: (composing && !isRestoringFromPictureInPicture) ? .fit : viewFraming,
+                flipped: flipped)
         nativeViewport.frame = rect.offsetBy(dx: bounds.minX, dy: bounds.minY)
-        if geometry.pixelOrientation != nil {
-            displayLayer.frame = composing ? nativeViewport.bounds : geometry.pictureFrame(in: nativeViewport.bounds.size, crop: crop)
+        if composing {
+            displayLayer.frame = nativeViewport.bounds
+        } else if geometry.pixelOrientation != nil {
+            displayLayer.frame = geometry.pictureFrame(in: nativeViewport.bounds.size, crop: crop)
         }
         CATransaction.commit()
     }
@@ -398,16 +413,17 @@ public final class VideoPresentationTarget: VideoRendererTarget {
         submitNative(frame, immediately: true)
     }
 
-    public func flush() {
-        nativeFailure = nil
-        failedOrientation = nil
-        inlineFailureDuringPictureInPicture = nil
-        resetNative(removingImage: false)
-        metal.flush()
-    }
 
     public func clear() {
         endScrubPresentation()
+        isRestoringFromPictureInPicture = false
+        isMetalRestoreRevealed = false
+        isFinishingPictureInPictureRestore = false
+        restoreRevealTask?.cancel()
+        restoreRevealTask = nil
+        restoreFinishTask?.cancel()
+        restoreFinishTask = nil
+        drainMetalCurrentWaiters()
         hasVideoFrame = false
         lastActiveArea = nil
         updateNativeCrop()
@@ -498,16 +514,19 @@ public final class VideoPresentationTarget: VideoRendererTarget {
             // Keep the in-flight preparation and replace only its successor.
             while nativeQueue.count > 1 { nativeQueue.removeLast().cancelPreparation() }
         }
+        let orientation = geometry.pixelOrientation
         guard nativeQueue.count < Self.nativeLookahead,
               canEnqueue(frame, immediately: immediately, composing: pip != nil),
-              let orientation = geometry.pixelOrientation,
+              pip != nil || orientation != nil,
               immediately || frame.presentationTime > lastNativeTime else { return }
         if pip == nil, VideoDisplaySample.requiresMetal(frame.pixelBuffer) {
             if !feedsPictureInPictureStandby { fallBackToMetal(reason: .unsupportedProfile) }
             return
         }
+        guard pip != nil || standbyWantsFrame else { return }
         lastNativeTime = frame.presentationTime
-        let sample = nativeSample(frame, immediately: immediately, orientation: orientation, pip: pip)
+        let sampleFrame = pip.map { pictureInPicture.deinterlaced(frame, snapshot: $0) } ?? frame
+        let sample = nativeSample(sampleFrame, immediately: immediately, orientation: orientation, pip: pip)
         if isSystemScrub, immediately, sample.preparation == nil, nativeQueue.isEmpty {
             enqueueNative(frame, source: decoded, immediately: true)
             return
@@ -572,8 +591,14 @@ public final class VideoPresentationTarget: VideoRendererTarget {
             case .enqueue, .skip:
                 return decision
             case .fallBack:
-                fallBackToMetal(reason: failed ? .systemUnavailable : .rendererBackpressure)
-                return nil
+                guard feedsPictureInPictureStandby else {
+                    fallBackToMetal(reason: failed ? .systemUnavailable : .rendererBackpressure)
+                    return nil
+                }
+                // The standby drops this sample, starts its judgement afresh and carries on.
+                refuseNative()
+                backpressure = NativeRendererBackpressure()
+                return .skip
             case .wait:
                 // Wake when the renderer has room, or after at most a frame interval, so
                 // lateness, skips and fallback are still judged in time.
@@ -629,6 +654,7 @@ public final class VideoPresentationTarget: VideoRendererTarget {
     }
 
     func resetNative(removingImage: Bool) {
+        standbyHasFrame = false
         updateInferredNativePresentations()
         pendingNativePresentationTimes.removeAll()
         heldNativePicture = displayLayer.isHidden ? nil : nativePictureAtCurrentTime()
@@ -642,6 +668,8 @@ public final class VideoPresentationTarget: VideoRendererTarget {
         nativeQueue.removeAll()
         nativeDrain?.cancel()
         nativeDrain = nil
+        readinessRequestToken += 1
+        displayLayer.sampleBufferRenderer.stopRequestingMediaData()
         resumeNativeSpaceWaiters()
         if nativeHasContent || displayLayer.sampleBufferRenderer.requiresFlushToResumeDecoding
             || displayLayer.sampleBufferRenderer.status == .failed {
@@ -659,44 +687,7 @@ public final class VideoPresentationTarget: VideoRendererTarget {
         }
     }
 
-    func fallBackToMetal(reason: DolbyVisionFallbackReason = .systemUnavailable) {
-        if usesDirectVideo {
-            logger.notice("System video falling back to Metal. \(String(describing: reason))")
-        } else {
-            logger.notice("Falling back to Metal. \(reason.explanation)")
-        }
-        nativeFailure = reason
-        failedOrientation = geometry.pixelOrientation.flatMap { $0.isIdentity ? nil : $0 }
-        resetNative(removingImage: true)
-    }
-
     // MARK: - Visibility
-
-    /// Non-orthogonal orientation and forced deinterlacing need the Metal draw path.
-    var settingsAllowNative: Bool {
-        if isPictureInPictureActive { return true }
-        guard let orientation = geometry.pixelOrientation, picture.deinterlace.mode != .forced else { return false }
-        guard usesDirectVideo else { return true }
-        var defaults = VideoPictureAdjustments()
-        defaults.deinterlace = picture.deinterlace
-        defaults.processing.matchDisplayRefreshRate = picture.processing.matchDisplayRefreshRate
-        defaults.processing.adaptiveQuality = picture.processing.adaptiveQuality
-        return orientation.isIdentity && picture == defaults
-    }
-
-    /// Stops feeding the system layer while settings need Metal and resumes from the frame
-    /// on screen once they no longer do.
-    func settingsChanged(fedNative: Bool) {
-        let allowsNative = allowsNativeFeed
-        if fedNative && !allowsNative {
-            resetNative(removingImage: true)
-        } else if !fedNative && allowsNative {
-            nativeFailure = nil
-            failedOrientation = nil
-            resumeNative()
-        }
-        updateVisibility()
-    }
 
     func updateVisibility() {
         let nativeReady: Bool
@@ -705,10 +696,14 @@ public final class VideoPresentationTarget: VideoRendererTarget {
         } else {
             nativeReady = true
         }
-        if hasNativeFrame && nativeReady && settingsAllowNative {
+        if hasNativeFrame && nativeReady && settingsAllowNative && !nativeFailed && !feedsPictureInPictureStandby {
             nativeFramesMissing = false
             setNativeLayerHidden(false)
-            coverMetal()
+            if isRestoringFromPictureInPicture || isFinishingPictureInPictureRestore {
+                uncoverMetal()
+            } else {
+                coverMetal()
+            }
         } else if feedsPictureInPictureStandby && hasNativeFrame {
             uncoverMetal()
             setNativeLayerHidden(false)
@@ -766,6 +761,7 @@ public final class VideoPresentationTarget: VideoRendererTarget {
         metalIsCurrent = false
         coverChange += 1
         metal.setCovered(true)
+        drainMetalCurrentWaiters()
     }
 
     /// `metalIsCurrent` follows once its frame is on screen.
@@ -778,6 +774,7 @@ public final class VideoPresentationTarget: VideoRendererTarget {
             guard let self, self.coverChange == change, !self.metalIsCurrent else { return }
             self.metalIsCurrent = true
             self.updateVisibility()
+            self.drainMetalCurrentWaiters()
         }
         metal.setCovered(false, onDrawn: caughtUp)
         // Never leave a stale system picture up if no drawable reports presentation
@@ -792,10 +789,10 @@ public final class VideoPresentationTarget: VideoRendererTarget {
 
     /// During a system-layer scrub only immediate pictures are taken, not timed playback frames.
     private func canEnqueue(_ frame: VideoFrame, immediately: Bool, composing: Bool = false) -> Bool {
-        let accepts = composing
+        let accepts = composing || standbyTakesRawFrames
             || (allowsDirectVideo ? (!usesDirectVideo || frame.doviProfile == 0) : compatibilityID != nil && frame.doviProfile == profile)
-        return (!isScrubbingPresentation || (isSystemScrub && immediately)) && videoTimebase != nil && !nativeFailed
-            && accepts && allowsNativeFeed
+        return (!isScrubbingPresentation || (isSystemScrub && immediately)) && videoTimebase != nil
+            && (!nativeFailed || feedsPictureInPictureStandby) && accepts && allowsNativeFeed
     }
 
     private func updateInferredNativePresentations() {
@@ -812,8 +809,11 @@ public final class VideoPresentationTarget: VideoRendererTarget {
         if frame.isComposedForPictureInPicture {
             return VideoDisplaySample.make(from: frame, duration: duration, immediately: immediately)
         }
-        if allowsDirectVideo {
-            return VideoDisplaySample.make(from: frame, duration: duration, immediately: immediately)
+        if allowsDirectVideo || standbyTakesRawFrames {
+            // The standby sits under Metal, so woven fields are never seen; they keep it playing.
+            return VideoDisplaySample.make(
+                from: frame, duration: duration, immediately: immediately,
+                acceptsFields: feedsPictureInPictureStandby)
         }
         guard let compatibilityID else { return nil }
         return DolbyVisionSample.make(
@@ -822,8 +822,9 @@ public final class VideoPresentationTarget: VideoRendererTarget {
     }
 
     func enqueueNative(_ output: VideoFrame?, source: VideoFrame, immediately: Bool) {
-        guard !nativeFailed else { return }
-        if profile == 7, source.enhancement == nil, DolbyVisionSample.payload(from: source) == nil {
+        guard !nativeFailed || feedsPictureInPictureStandby else { return }
+        if profile == 7, !standbyTakesRawFrames, source.enhancement == nil,
+           DolbyVisionSample.payload(from: source) == nil {
             // Hold the last reconstructed picture across an isolated missing frame; flushing
             // for every miss visibly alternates HDR presentations.
             consecutiveMissingNativeFrames += 1
@@ -839,24 +840,31 @@ public final class VideoPresentationTarget: VideoRendererTarget {
         }
         if output == nil && (source.reconstruction?.failed == true
             || (source.doviProfile == 5 && source.reconstruction == nil)) {
-            fallBackToMetal(reason: .reconstructionFailed)
+            refuseNative(.reconstructionFailed)
             return
         }
         let renderer = displayLayer.sampleBufferRenderer
         guard !renderer.requiresFlushToResumeDecoding && renderer.status != .failed,
-              let output,
-              let sample = displaySample(output, immediately: immediately)
+              let output
         else {
-            fallBackToMetal()
+            refuseNative()
+            return
+        }
+        guard let sample = displaySample(output, immediately: immediately) else {
+            if !feedsPictureInPictureStandby {
+                // The system renderer takes only progressive pictures; Metal deinterlaces.
+                fallBackToMetal(reason: output.fieldOrder == .progressive ? .systemUnavailable : .interlacedSource)
+            }
             return
         }
         consecutiveMissingNativeFrames = 0
         let generation = generation
         nativeHasContent = true
         renderer.enqueue(sample)
+        if feedsPictureInPictureStandby { standbyHasFrame = true }
         guard self.generation == generation else { return }
         guard renderer.status != .failed else {
-            fallBackToMetal()
+            refuseNative()
             return
         }
         updateInferredNativePresentations()

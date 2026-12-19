@@ -424,7 +424,7 @@ VideoFormat parseVideoFormat(const std::vector<uint8_t> &ifo, size_t offset) {
   uint16_t attr = read16BE(ifo.data() + offset);
   int videoStd = (attr >> 12) & 0x03;
   fmt.aspectCode = (attr >> 10) & 0x03;
-  int picSize = std::min<int>((attr >> 3) & 0x07, 3);
+  int picSize = (attr >> 2) & 0x03;
   static const int widths[4] = {720, 704, 352, 352};
   static const int ntscHeights[4] = {480, 480, 480, 240};
   static const int palHeights[4] = {576, 576, 576, 288};

@@ -18,6 +18,7 @@ final class PlayerPictureInPicture: NSObject, MetalPiPWindowDelegate, MetalVideo
     @ObservationIgnored private var lastPlaying: Bool?
 
     var isActive: Bool { window != nil }
+    var showsPlaceholder: Bool { isActive && !isClosing }
 
     var canToggle: Bool {
         if isClosing { return false }

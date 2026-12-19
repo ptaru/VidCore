@@ -34,6 +34,7 @@ extension MediaPlayer {
 
     func startReversePlayback(restartAtBoundary: Bool = true) {
         guard let decoder else { return }
+        cancelPlaybackTransitions()
         let previous = reversePlaybackTask
         previous?.cancel()
         let boundary = playbackRange.lowerBound

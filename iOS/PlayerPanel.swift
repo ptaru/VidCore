@@ -243,6 +243,7 @@ private struct ExportControls: View {
         if !isGIF {
             trackSection("Audio", tracks: audioTracks.map { ($0.streamIndex, $0.displayName) }, audio: true)
             trackSection("Subtitles", tracks: subtitleTracks.map { ($0.streamIndex, $0.displayName) }, audio: false)
+            ExportTextSubtitleSection(settings: $settings, audioTracks: audioTracks, subtitleTracks: subtitleTracks)
         }
         Section {
             if let note = reconstructionNote {
@@ -400,12 +401,14 @@ private struct ExportControls: View {
         settings.picture = player.pictureAdjustments
         settings.picture.comparison = .off
         settings.geometry = player.geometryOverrides
+        settings.prepareTextSubtitles(from: player, file: file)
         settings.container = .forSaving(file)
         settings.videoCodec = .copy
         if session.isEdited {
             // An edited file starts as a Save: every source track, so finishing records the edits.
             settings.audio = .all
             settings.subtitles = .all
+            settings.textSubtitles = []
         }
         if session.saveNeedsReencoding || !copyProblems.isEmpty {
             settings.videoCodec = .hevc

@@ -113,7 +113,9 @@ extension MediaDecoder {
             for frame in await session.decoder.decodeVideoPackets(videoBatch) ?? [] {
                 session.cache(frame)
                 if frame.presentationTime < sourceTime {
-                    bestBefore = frame
+                    if bestBefore.map({ frame.presentationTime > $0.presentationTime }) ?? true {
+                        bestBefore = frame
+                    }
                 } else {
                     reachedSource = true
                 }

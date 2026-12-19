@@ -158,6 +158,27 @@ typedef NS_ENUM(NSInteger, FFmpegMuxerAudioCodec) {
 
 @end
 
+@interface FFmpegMuxer (TextSubtitles)
+
+/// Adds a text subtitle stream: 3GPP timed text (`tx3g`) in MP4 and QuickTime, SubRip in
+/// Matroska. `language` is ISO 639-2 ("eng"). Call before `writeHeader`; returns the stream's
+/// index for `writeTextSubtitle`, or nil with `error`.
+- (nullable NSNumber *)addTextSubtitleStreamWithLanguage:(nullable NSString *)language
+                                                   title:(nullable NSString *)title
+                                                   error:(NSError **)error
+    NS_SWIFT_NAME(addTextSubtitleStream(language:title:));
+
+/// Writes one cue shown from `start` for `duration` seconds of output time. Cues of one stream
+/// must come in start order, interleaved by time with the other streams' packets.
+- (BOOL)writeTextSubtitle:(NSString *)text
+                    start:(double)start
+                 duration:(double)duration
+                   stream:(NSInteger)streamIndex
+                    error:(NSError **)error
+    NS_SWIFT_NAME(writeTextSubtitle(_:start:duration:stream:));
+
+@end
+
 @interface FFmpegMuxer (Probing)
 
 /// Whether `formatName` can store a stream of `codecName` (an FFmpeg codec name).

@@ -170,6 +170,8 @@ final class SoftwareFrameTests: XCTestCase {
         var hardware = HardwareCodecs()
         hardware.decodeHEVC = false
         hardware.decodeVP9 = false
+        // MPEG-2's direct VideoToolbox path has its own coverage below.
+        hardware.decodeMPEG2 = false
         for item in cases {
             let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: item.name, withExtension: item.ext))
             let decoder = try MediaDecoder(
@@ -215,6 +217,136 @@ final class SoftwareFrameTests: XCTestCase {
             let statistics = decoder.softwareDecode
             XCTAssertEqual(statistics.totalFallbackFrames, 0, "\(item.name) \(statistics.fallbackFrames)")
             XCTAssertGreaterThan(statistics.poolReuses, 0, item.name)
+        }
+    }
+
+    // VideoToolbox's slower software MPEG-2 decoder is opt-in in Settings.
+    func testMPEG2VideoToolboxIsOptIn() throws {
+        XCTAssertFalse(HardwareCodecs().decodeMPEG2)
+        XCTAssertFalse(HardwareCodecs.export.decodeMPEG2)
+        let suite = "MPEG2HardwareCodecsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertFalse(HardwareCodecs.preferences(forExport: false, in: defaults).decodeMPEG2)
+        XCTAssertFalse(HardwareCodecs.preferences(forExport: true, in: defaults).decodeMPEG2)
+        defaults.set(true, forKey: "hardwareDecodeMPEG2")
+        defaults.set(true, forKey: "hardwareDecodeExportMPEG2")
+        XCTAssertTrue(HardwareCodecs.preferences(forExport: false, in: defaults).decodeMPEG2)
+        XCTAssertTrue(HardwareCodecs.preferences(forExport: true, in: defaults).decodeMPEG2)
+
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "mpeg2-422", withExtension: "mkv"))
+        let decoder = try MediaDecoder(url: url, videoStreamIndex: -1, hardware: HardwareCodecs())
+        defer { decoder.close() }
+        XCTAssertEqual(decoder.videoInfo.decoderName, "mpeg2video")
+        XCTAssertFalse(decoder.videoInfo.isHardwareAccelerated)
+    }
+
+    // MPEG-2 through direct VideoToolbox: software decompression on Apple silicon must
+    // preserve 4:2:2, colour tags, seeking/reordering and interlaced field order.
+    func testMPEG2VideoToolboxPictures() async throws {
+        for item in [("mpeg2-422", true, VideoFieldOrder.progressive),
+                     ("mpeg2-interlaced", false, .topFirst)] {
+            let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: item.0, withExtension: "mkv"))
+            var vtHardware = HardwareCodecs()
+            vtHardware.decodeMPEG2 = true
+            let decoder = try MediaDecoder(
+                url: url, videoStreamIndex: -1, hardware: vtHardware, nativePlanarPlayback: true)
+            var softwareHardware = HardwareCodecs()
+            softwareHardware.decodeMPEG2 = false
+            let reference = try MediaDecoder(
+                url: url, videoStreamIndex: -1, hardware: softwareHardware)
+            defer {
+                decoder.close()
+                reference.close()
+            }
+            let path = await decoder.activeDecodePath()
+            guard path == "vt-software" || path == "vt-hardware" else {
+                throw XCTSkip("VideoToolbox MPEG-2 decoding is unavailable: \(path)")
+            }
+            XCTAssertEqual(path == "vt-hardware", decoder.videoInfo.isHardwareAccelerated)
+            XCTAssertEqual(decoder.videoInfo.decoderName, "mpeg2video_videotoolbox")
+            var times: [Double] = [0.0, 1.375, 0.5, 1.875, 0.25]
+            if item.0 == "mpeg2-interlaced" { times.append(contentsOf: [1.0, 2.0]) }
+            for time in times {
+                let directSeek = try await decoder.seek(to: time)
+                let direct = try XCTUnwrap(directSeek, "\(item.0) at \(time)")
+                let expectedSeek = try await reference.seek(to: time)
+                let expected = try XCTUnwrap(expectedSeek, "\(item.0) at \(time)")
+                let pixels = direct.pixelBuffer
+                let context = "\(item.0) at \(time)"
+                XCTAssertEqual(direct.presentationTime, expected.presentationTime, accuracy: 0.001, context)
+                XCTAssertNotNil(CVPixelBufferGetIOSurface(pixels), context)
+                XCTAssertFalse(CVBufferHasAttachment(pixels, "VidCoreSoftwareLease" as CFString), context)
+                XCTAssertEqual(CVPixelBufferGetPlaneCount(pixels), 2, context)
+                XCTAssertEqual(
+                    CVPixelBufferGetPixelFormatType(pixels),
+                    item.1 ? kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange
+                           : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                    context)
+                XCTAssertEqual(direct.fieldOrder, item.2, context)
+                XCTAssertFalse(direct.repeatsFirstField, context)
+                for key in [kCVImageBufferTransferFunctionKey, kCVImageBufferColorPrimariesKey,
+                            kCVImageBufferYCbCrMatrixKey] {
+                    let tag = CVBufferCopyAttachment(pixels, key, nil) as? String
+                    if let expectedTag = CVBufferCopyAttachment(expected.pixelBuffer, key, nil) as? String {
+                        XCTAssertEqual(tag, expectedTag, "\(context) \(key)")
+                    } else {
+                        // Unspecified MPEG-2 gets VideoToolbox's guessed tags, like QuickTime.
+                        XCTAssertNotNil(tag, "\(context) \(key)")
+                    }
+                }
+                if item.0 == "mpeg2-422" {
+                    XCTAssertEqual(CVBufferCopyAttachment(
+                        pixels, kCVImageBufferTransferFunctionKey, nil) as? String,
+                        kCVImageBufferTransferFunction_ITU_R_709_2 as String, context)
+                }
+                // VT's software decoder uses a different IDCT from FFmpeg. Differences stay
+                // small around keyframes but grow along a long interlaced GOP.
+                let isInterlacedMidGOP =
+                    item.0 == "mpeg2-interlaced" && abs(time - time.rounded()) > 0.001
+                if !isInterlacedMidGOP {
+                    let directLuma = try planeBytes(pixels, planes: 1)
+                    let expectedLuma = try planeBytes(expected.pixelBuffer, planes: 1)
+                    XCTAssertEqual(directLuma.count, expectedLuma.count, context)
+                    let differences = zip(directLuma, expectedLuma).map { abs(Int($0) - Int($1)) }
+                    XCTAssertLessThanOrEqual(differences.max() ?? 0, 4, context)
+                }
+            }
+            XCTAssertEqual(decoder.softwareDecode.totalFallbackFrames, 0, item.0)
+        }
+    }
+
+    // MPEG-2 VideoToolbox emits pictures in decode order; B pictures must return in
+    // presentation order with matching timestamps.
+    func testMPEG2VideoToolboxReordersBFrames() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "mpeg2-bframes", withExtension: "mkv"))
+        var vtHardware = HardwareCodecs()
+        vtHardware.decodeMPEG2 = true
+        let decoder = try MediaDecoder(
+            url: url, videoStreamIndex: -1, hardware: vtHardware, nativePlanarPlayback: true)
+        var softwareHardware = HardwareCodecs()
+        softwareHardware.decodeMPEG2 = false
+        let reference = try MediaDecoder(
+            url: url, videoStreamIndex: -1, hardware: softwareHardware)
+        defer {
+            decoder.close()
+            reference.close()
+        }
+        let path = await decoder.activeDecodePath()
+        guard path == "vt-software" || path == "vt-hardware" else {
+            throw XCTSkip("VideoToolbox MPEG-2 decoding is unavailable: \(path)")
+        }
+        for time in [0.0, 0.04, 0.08, 0.2, 0.48, 0.68, 0.92] {
+            let directSeek = try await decoder.seek(to: time)
+            let direct = try XCTUnwrap(directSeek, "\(time)")
+            let expectedSeek = try await reference.seek(to: time)
+            let expected = try XCTUnwrap(expectedSeek, "\(time)")
+            XCTAssertEqual(direct.presentationTime, expected.presentationTime, accuracy: 0.001, "\(time)")
+            let directLuma = try planeBytes(direct.pixelBuffer, planes: 1)
+            let expectedLuma = try planeBytes(expected.pixelBuffer, planes: 1)
+            XCTAssertEqual(directLuma.count, expectedLuma.count, "\(time)")
+            let differences = zip(directLuma, expectedLuma).map { abs(Int($0) - Int($1)) }
+            XCTAssertLessThanOrEqual(differences.max() ?? 0, 20, "\(time)")
         }
     }
 

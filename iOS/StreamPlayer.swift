@@ -422,7 +422,7 @@ final class PhoneAirPlayController {
     }
 
     private func startStream(at time: Double, reusing previous: AirPlaySession? = nil) async throws -> ActiveStream? {
-        guard let session, let sourceURL = session.file,
+        guard let session, let sourceURL = session.file, sourceURL.isFileURL,
               let config = await makeConfiguration(from: session, sourceURL: sourceURL) else { return nil }
         let server = AirPlaySession(configuration: config, reusing: previous)
         do {

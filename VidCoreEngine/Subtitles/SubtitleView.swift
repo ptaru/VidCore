@@ -3,14 +3,16 @@ import SwiftUI
 public struct SubtitleView: View {
     let subtitle: SubtitleFrame?
     let appearance: SubtitleAppearance
+    let allowsTextSelection: Bool
 
-    public init(subtitle: SubtitleFrame?) {
-        self.init(subtitle: subtitle, appearance: SubtitleAppearance())
+    public init(subtitle: SubtitleFrame?, allowsTextSelection: Bool = false) {
+        self.init(subtitle: subtitle, appearance: SubtitleAppearance(), allowsTextSelection: allowsTextSelection)
     }
 
-    public init(subtitle: SubtitleFrame?, appearance: SubtitleAppearance) {
+    public init(subtitle: SubtitleFrame?, appearance: SubtitleAppearance, allowsTextSelection: Bool = false) {
         self.subtitle = subtitle
         self.appearance = appearance
+        self.allowsTextSelection = allowsTextSelection
     }
 
     public var body: some View {
@@ -22,7 +24,12 @@ public struct SubtitleView: View {
                         GeometryReader { geometry in
                             let fontSize = appearance.textSize(for: geometry.size.height)
                             SubtitleTextLayout(appearance: appearance) {
-                                SubtitleStyledText(text: text, fontSize: fontSize, appearance: appearance)
+                                SubtitleStyledText(
+                                    text: text,
+                                    fontSize: fontSize,
+                                    appearance: appearance,
+                                    allowsTextSelection: allowsTextSelection
+                                )
                             }
                         }
                     }
@@ -46,12 +53,14 @@ public struct SubtitleView: View {
                             }
                         }
                     }
+                    .allowsHitTesting(false)
 
                 case .image(let imageBox):
                     Image(decorative: imageBox.image, scale: 1.0)
                         .resizable()
                         .interpolation(.medium)
                         .aspectRatio(contentMode: .fit)
+                        .allowsHitTesting(false)
                 }
             }
             .transition(.opacity)
@@ -84,6 +93,7 @@ private struct SubtitleStyledText: View {
     let text: String
     let fontSize: CGFloat
     let appearance: SubtitleAppearance
+    let allowsTextSelection: Bool
 
     var body: some View {
         let base = Text(text)
@@ -92,8 +102,17 @@ private struct SubtitleStyledText: View {
             .foregroundStyle(appearance.textColor.swiftUIColor.opacity(appearance.textOpacity))
             .modifier(SubtitleEdgeModifier(style: appearance.edgeStyle, fontSize: fontSize, opacity: appearance.textOpacity))
 
+        if allowsTextSelection {
+            styled(base.textSelection(.enabled))
+        } else {
+            styled(base)
+        }
+    }
+
+    @ViewBuilder
+    private func styled<Content: View>(_ content: Content) -> some View {
         if appearance.backgroundOpacity > 0.001 {
-            base
+            content
                 .padding(.horizontal, fontSize * 0.6)
                 .padding(.vertical, fontSize * 0.3)
                 .background(
@@ -101,7 +120,7 @@ private struct SubtitleStyledText: View {
                     in: .rect(cornerRadius: 8)
                 )
         } else {
-            base
+            content
                 .padding(.horizontal, fontSize * 0.15)
                 .padding(.vertical, fontSize * 0.1)
         }
@@ -162,10 +181,12 @@ private struct SubtitleTextLayout: Layout {
 
 public struct PlaybackSubtitleOverlay: View {
     let player: MediaPlayer
+    let allowsTextSelection: Bool
     @Environment(\.displayScale) private var displayScale
 
-    public init(player: MediaPlayer) {
+    public init(player: MediaPlayer, allowsTextSelection: Bool = false) {
         self.player = player
+        self.allowsTextSelection = allowsTextSelection
     }
 
     public var body: some View {
@@ -183,13 +204,21 @@ public struct PlaybackSubtitleOverlay: View {
                 subtitles
             }
         }
-        .allowsHitTesting(false)
+        .allowsHitTesting(allowsTextSelection)
     }
 
     private var subtitles: some View {
         ZStack {
-            SubtitleView(subtitle: player.currentSubtitle, appearance: player.subtitleAppearance)
-            SubtitleView(subtitle: player.currentSecondarySubtitle, appearance: player.secondarySubtitleAppearance)
+            SubtitleView(
+                subtitle: player.currentSubtitle,
+                appearance: player.subtitleAppearance,
+                allowsTextSelection: allowsTextSelection
+            )
+            SubtitleView(
+                subtitle: player.currentSecondarySubtitle,
+                appearance: player.secondarySubtitleAppearance,
+                allowsTextSelection: allowsTextSelection
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()

@@ -80,6 +80,26 @@ struct PlaybackCommands: Commands {
         CommandGroup(after: .textEditing) {
             Divider()
 
+            Button("Find in Subtitles…") {
+                viewModel?.openSubtitleSearch()
+            }
+            .keyboardShortcut("f")
+            .disabled(!canTogglePlayback)
+
+            Button("Find Next") {
+                viewModel?.findNextSubtitleMatch()
+            }
+            .keyboardShortcut("g")
+            .disabled(viewModel?.subtitleSearch.matches.isEmpty != false)
+
+            Button("Find Previous") {
+                viewModel?.findPreviousSubtitleMatch()
+            }
+            .keyboardShortcut("g", modifiers: [.shift, .command])
+            .disabled(viewModel?.subtitleSearch.matches.isEmpty != false)
+
+            Divider()
+
             Button("Rotate Left") {
                 viewModel?.rotateCounterclockwise()
             }
@@ -151,6 +171,12 @@ struct PlaybackCommands: Commands {
             }
             .disabled(!hasFrame)
 
+            Button(PlayerWindows.shared.activeContext?.activeSidebar == .tracks ? "Hide Tracks" : "Show Tracks") {
+                PlayerWindows.shared.activeContext?.toggleSidebar(.tracks)
+            }
+            .keyboardShortcut("i", modifiers: .command)
+            .disabled(!canTogglePlayback)
+
             Divider()
 
             Menu("Playback Speed") {
@@ -215,12 +241,10 @@ struct PlaybackCommands: Commands {
             }
             .disabled(!hasChapters)
 
-            Toggle("Loop", isOn: Binding(
-                get: { viewModel?.player.isLooping ?? false },
-                set: { viewModel?.player.isLooping = $0 }
-            ))
-            .keyboardShortcut("l", modifiers: [.option, .command])
-            .disabled(!canSeek)
+            Divider()
+
+            // Repeat One is the old Loop; ⌥⌘L now cycles Off, All and One.
+            PlaylistMenuItems(viewModel: viewModel)
 
             Divider()
 
@@ -375,6 +399,17 @@ struct PlaybackCommands: Commands {
     }
 
     @ViewBuilder private var subtitleItems: some View {
+        Button("Search Subtitles…") {
+            viewModel?.openSubtitleSearch()
+        }
+        .disabled(!canTogglePlayback)
+
+        if let viewModel {
+            GenerateSubtitlesButton(player: viewModel.player)
+        }
+
+        Divider()
+
         if let viewModel, !viewModel.player.subtitleTracks.isEmpty {
             Menu("Primary Track") {
                 SubtitleTrackChoices(player: viewModel.player) { index in
@@ -556,7 +591,7 @@ struct PlaybackCommands: Commands {
         if let viewModel, !viewModel.discTitles.isEmpty {
             Menu(viewModel.discMenu.isRunning ? "Play Title Without Menu" : "Disc Titles") {
                 Picker("Title", selection: Binding(
-                    get: { viewModel.selectedDiscTitle?.playlistName },
+                    get: { viewModel.selectedDiscTitle?.titleName },
                     set: { id in
                         if let id { Task { await viewModel.selectDiscTitle(id) } }
                     }
@@ -572,11 +607,11 @@ struct PlaybackCommands: Commands {
         }
 
         if let viewModel, let title = viewModel.selectedDiscTitle {
-            let angles = viewModel.discTitles.filter { $0.playlistName == title.playlistName }
+            let angles = viewModel.discTitles.filter { $0.titleName == title.titleName }
             if angles.count > 1 {
                 Menu("Disc Angle") {
                     Picker("Angle", selection: Binding(
-                        get: { viewModel.selectedPlaylistID },
+                        get: { viewModel.selectedTitleID },
                         set: { id in
                             if let id { Task { await viewModel.selectDiscAngle(id) } }
                         }

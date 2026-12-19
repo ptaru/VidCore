@@ -331,12 +331,21 @@ build_ffmpeg_stack_for_target() {
         echo "Building FFmpeg for $key..."
         bd="$BUILD_DIR/ffmpeg-build-$key"
         rm -rf "$bd" && mkdir -p "$bd"
-        local extra_args=()
+        local extra_args=(--enable-network)
         if is_ios_platform "$platform"; then
             local sdk
             sdk="$(ios_sdk_path "$platform")"
             extra_args+=(--sysroot="$sdk" --disable-autodetect --enable-zlib)
         fi
+        # The Apple SDK ships libxml2 headers and stubs without pkg-config metadata.
+        local xml_root="${sdk:-$(xcrun --sdk macosx --show-sdk-path)}/usr/include/libxml2"
+        cat > "$install_dir/lib/pkgconfig/libxml-2.0.pc" <<EOF
+Name: libxml2
+Description: Apple SDK XML parser
+Version: 2.9
+Libs: -lxml2
+Cflags: -I$xml_root
+EOF
         (cd "$bd"
             PKG_CONFIG_LIBDIR="$install_dir/lib/pkgconfig" \
             "$BUILD_DIR/ffmpeg-$FFMPEG_VERSION/configure" \
@@ -351,7 +360,7 @@ build_ffmpeg_stack_for_target() {
                 --enable-static --disable-shared --enable-pic \
                 --disable-programs --disable-doc --disable-htmlpages --disable-manpages --disable-podpages --disable-txtpages \
                 --enable-videotoolbox --enable-audiotoolbox --enable-libdav1d --enable-libass \
-                --disable-network --disable-debug \
+                --enable-securetransport --enable-libxml2 --disable-debug \
                 --disable-avfilter --disable-avdevice --disable-encoders --disable-muxers \
                 --enable-muxer=spdif --enable-muxer=mov --enable-muxer=mp4 --enable-muxer=matroska \
                 --disable-devices --disable-outdevs --disable-indevs \

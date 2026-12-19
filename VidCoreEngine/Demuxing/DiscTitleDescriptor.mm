@@ -1,4 +1,4 @@
-#import "DiscPlaylist.h"
+#import "DiscTitleDescriptor.h"
 
 #include <algorithm>
 #include <vector>
@@ -188,10 +188,10 @@ static int64_t clipPacketForTime(NSData *data, uint8_t clockID, int pid, uint32_
   return -1;
 }
 
-@interface DiscPlaylist ()
+@interface DiscTitleDescriptor ()
 @property(nonatomic, readwrite) NSString *identifier;
 @property(nonatomic, readwrite) double duration;
-@property(nonatomic, readwrite) NSString *playlistName;
+@property(nonatomic, readwrite) NSString *titleName;
 @property(nonatomic, readwrite) NSInteger angle;
 @property(nonatomic) NSInteger angleCount;
 @property(nonatomic) NSArray<DiscPlayItem *> *playItems;
@@ -201,16 +201,16 @@ static int64_t clipPacketForTime(NSData *data, uint8_t clockID, int pid, uint32_
 @property(nonatomic, readwrite) BOOL supportsHDMVMenu;
 @end
 
-@implementation DiscPlaylist
+@implementation DiscTitleDescriptor
 
 - (instancetype)initWithIdentifier:(NSString *)identifier
-                      playlistName:(NSString *)playlistName
+                      titleName:(NSString *)titleName
                           duration:(double)duration
                              angle:(NSInteger)angle {
   self = [super init];
   if (self) {
     _identifier = [identifier copy];
-    _playlistName = [playlistName copy];
+    _titleName = [titleName copy];
     _duration = duration;
     _angle = angle;
     _angleCount = 1;
@@ -346,22 +346,22 @@ static int64_t clipPacketForTime(NSData *data, uint8_t clockID, int pid, uint32_
     uint64_t end = i + 1 < chapters.size() ? chapters[i + 1] : total;
     [script appendFormat:@"chapter %zu %@ %@\n", i + 1, decimalTime(microseconds(chapters[i])), decimalTime(microseconds(end))];
   }
-  DiscPlaylist *title = [DiscPlaylist new];
+  DiscTitleDescriptor *title = [DiscTitleDescriptor new];
   // Match by transport PID so a different PMT order does not switch tracks.
   for (NSNumber *pid in pids)
     [script appendFormat:@"stream\nexact_stream_id %@\n", pid];
   title.concatScript = script;
   title.playItems = playItems;
   title.languagesByPID = languages;
-  title.playlistName = url.lastPathComponent;
+  title.titleName = url.lastPathComponent;
   title.angle = angle;
   title.angleCount = angleCount;
-  title.identifier = angle == 1 ? title.playlistName :
-      [NSString stringWithFormat:@"%@#%ld", title.playlistName, (long)angle];
+  title.identifier = angle == 1 ? title.titleName :
+      [NSString stringWithFormat:@"%@#%ld", title.titleName, (long)angle];
   title.duration = (double)total / ticksPerSecond;
   title.clipSignature = signature;
   title.supportsHDMVMenu = ![url.path.lowercaseString containsString:@"/avchd/"] &&
-                           ![title.playlistName.pathExtension.lowercaseString isEqualToString:@"mpl"];
+                           ![title.titleName.pathExtension.lowercaseString isEqualToString:@"mpl"];
   return title;
 }
 
@@ -401,7 +401,7 @@ static int64_t clipPacketForTime(NSData *data, uint8_t clockID, int pid, uint32_
   return nil;
 }
 
-+ (NSArray<DiscPlaylist *> *)titlesInFolder:(NSURL *)folder includingPlaylist:(NSString *)identifier {
++ (NSArray<DiscTitleDescriptor *> *)titlesInFolder:(NSURL *)folder includingTitle:(NSString *)identifier {
   NSFileManager *files = NSFileManager.defaultManager;
   for (NSString *relative in @[@"", @"BDMV", @"AVCHD/BDMV", @"PRIVATE/AVCHD/BDMV"]) {
     NSURL *root = relative.length ? [folder URLByAppendingPathComponent:relative] : folder;
@@ -421,7 +421,7 @@ static int64_t clipPacketForTime(NSData *data, uint8_t clockID, int pid, uint32_
       if ([clip getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil] && regular.boolValue)
         streams[clip.URLByDeletingPathExtension.lastPathComponent] = clip;
     }
-    NSMutableArray<DiscPlaylist *> *titles = [NSMutableArray array];
+    NSMutableArray<DiscTitleDescriptor *> *titles = [NSMutableArray array];
     NSMutableSet<NSData *> *seen = [NSMutableSet set];
     for (NSURL *playlist in [playlists sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
       return [a.lastPathComponent compare:b.lastPathComponent options:NSLiteralSearch];
@@ -430,14 +430,14 @@ static int64_t clipPacketForTime(NSData *data, uint8_t clockID, int pid, uint32_
         NSString *ext = playlist.pathExtension.lowercaseString;
         if (![ext isEqualToString:@"mpls"] && ![ext isEqualToString:@"mpl"])
           continue;
-        DiscPlaylist *title = [self readPlaylist:playlist streams:streams angle:1];
+        DiscTitleDescriptor *title = [self readPlaylist:playlist streams:streams angle:1];
         BOOL explicitlySelected = title && identifier &&
-            [[identifier componentsSeparatedByString:@"#"].firstObject caseInsensitiveCompare:title.playlistName] == NSOrderedSame;
+            [[identifier componentsSeparatedByString:@"#"].firstObject caseInsensitiveCompare:title.titleName] == NSOrderedSame;
         if (title && (explicitlySelected || ![seen containsObject:title.clipSignature])) {
           [seen addObject:title.clipSignature];
           [titles addObject:title];
           for (NSInteger angle = 2; angle <= title.angleCount; ++angle) {
-            DiscPlaylist *alternate = [self readPlaylist:playlist streams:streams angle:angle];
+            DiscTitleDescriptor *alternate = [self readPlaylist:playlist streams:streams angle:angle];
             if (alternate) [titles addObject:alternate];
           }
         }
@@ -446,12 +446,12 @@ static int64_t clipPacketForTime(NSData *data, uint8_t clockID, int pid, uint32_
     if (titles.count) {
       // Short AVCHD recordings are titles in their own right.
       double maxDuration = 0;
-      for (DiscPlaylist *title in titles)
+      for (DiscTitleDescriptor *title in titles)
         maxDuration = std::max(maxDuration, title.duration);
       BOOL camcorder = [root.path.lowercaseString containsString:@"/avchd/"] ||
                        [titles.firstObject.identifier.pathExtension.lowercaseString isEqualToString:@"mpl"];
       if (!camcorder && maxDuration >= 10)
-        [titles filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(DiscPlaylist *title, NSDictionary *bindings) {
+        [titles filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(DiscTitleDescriptor *title, NSDictionary *bindings) {
           return title.duration >= 10 || (identifier && [title.identifier caseInsensitiveCompare:identifier] == NSOrderedSame);
         }]];
       return titles;

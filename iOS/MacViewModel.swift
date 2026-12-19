@@ -85,18 +85,6 @@ extension EnvironmentValues {
     @Entry var prefersSheets = false
 }
 
-/// Shows the panel for `shown`. Mac pre-builds AppKit hosting views for fast tab switches;
-/// SwiftUI switches quickly enough here.
-struct PanelHost<Key: Hashable>: View {
-    let shown: Key
-    let preload: [Key]
-    let content: (Key) -> AnyView
-
-    var body: some View {
-        content(shown).id(shown)
-    }
-}
-
 extension PhoneSession {
     // MARK: Trim bar
 
@@ -224,6 +212,30 @@ extension PhoneSession {
 
     var selectedSubtitleTrackIndex: Int { player.selectedSubtitleTrackIndex }
 
+    func openSubtitleSearch() {
+        subtitleSearch.open(player: player, currentTime: currentTime)
+    }
+
+    func closeSubtitleSearch() {
+        subtitleSearch.close()
+    }
+
+    func findNextSubtitleMatch() {
+        guard let cue = subtitleSearch.stepMatch(1) else { return }
+        seekToSubtitleCue(cue)
+    }
+
+    func findPreviousSubtitleMatch() {
+        guard let cue = subtitleSearch.stepMatch(-1) else { return }
+        seekToSubtitleCue(cue)
+    }
+
+    func seekToSubtitleCue(_ cue: SubtitleSearchCue) {
+        let delay = subtitleSearch.selectedTrackID.map { player.subtitleDelay(forTrackID: $0) } ?? 0
+        let target = subtitleSearch.seekTime(for: cue, delay: delay, playbackRange: player.playbackRange)
+        Task { await seek(to: target) }
+    }
+
     // MARK: Adding files: the player's file importer stands in for NSOpenPanel.
 
     func openExternalAudioFiles() async { requestImport?(.audio) }
@@ -257,10 +269,10 @@ extension PhoneSession {
 
     var discTitles: [MediaDecoder.DiscTitle] { player.decoder?.discTitles ?? [] }
     var supportsDiscMenu: Bool { player.decoder?.supportsDiscMenu ?? false }
-    var selectedDiscTitle: MediaDecoder.DiscTitle? { discTitles.first { $0.id == selectedPlaylistID } }
+    var selectedDiscTitle: MediaDecoder.DiscTitle? { discTitles.first { $0.id == selectedTitleID } }
     var isSwitchingDiscTitle: Bool { busy }
     func selectDiscTitle(_ id: String) async {
-        guard let file, id != selectedPlaylistID, !busy else { return }
+        guard let file, id != selectedTitleID, !busy else { return }
         if warnsAboutEdits {
             // Let the title sheet finish dismissing before the prompt appears.
             do {
@@ -271,7 +283,7 @@ extension PhoneSession {
             guard await confirmDiscardingEdits(for: "switching titles") else { return }
             discardEditHistory()
         }
-        let previous = selectedPlaylistID
+        let previous = selectedTitleID
         let position = airPlay.isActive ? airPlay.currentTime : player.currentTime
         let wasPlaying = isPlaying
         let wasInDiscMenu = discMenuActive || discMenu.isRunning
@@ -280,14 +292,14 @@ extension PhoneSession {
             suppressNextPositionSave = true
         } else if let source = selectedDiscTitle {
             PhonePlaybackHistory.shared.savePosition(
-                position, duration: duration, for: file, playlist: source.playlistName)
+                position, duration: duration, for: file, title: source.titleName)
         }
-        await open(file, playlistID: id)
+        await open(file, titleID: id)
         guard self.file == nil, let previous else { return }
         // Loading the requested title failed: return to the previous playlist and position.
         let failure = error
         suppressNextPositionSave = true
-        await open(file, playlistID: previous)
+        await open(file, titleID: previous)
         if self.file != nil {
             error = nil
             if position > 0 { await player.seek(to: position) }

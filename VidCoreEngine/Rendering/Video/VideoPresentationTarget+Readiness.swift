@@ -7,11 +7,17 @@ extension VideoPresentationTarget {
     func waitForRenderer(
         _ renderer: AVSampleBufferVideoRenderer, watchesReadiness: Bool, timeout: Double
     ) async {
+        if watchesReadiness { readinessRequestToken += 1 }
+        let token = readinessRequestToken
         let wait = NativeReadinessWait()
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 wait.continuation = continuation
                 if watchesReadiness {
+                    if Task.isCancelled || readinessRequestToken != token {
+                        wait.finish()
+                        return
+                    }
                     renderer.requestMediaDataWhenReady(on: .main) {
                         MainActor.assumeIsolated { wait.finish() }
                     }
@@ -26,7 +32,9 @@ extension VideoPresentationTarget {
             Task { @MainActor in wait.finish() }
         }
         wait.timeout?.cancel()
-        if watchesReadiness { renderer.stopRequestingMediaData() }
+        if watchesReadiness, readinessRequestToken == token {
+            renderer.stopRequestingMediaData()
+        }
     }
 }
 

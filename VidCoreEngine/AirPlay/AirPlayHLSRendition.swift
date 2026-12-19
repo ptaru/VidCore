@@ -54,6 +54,8 @@ actor AirPlayHLSRendition {
     private var requests = 0
     /// Segments being built outside the generation loop.
     private var buildsInFlight = 0
+    /// Continuations waiting for in-flight on-demand segment builds to finish during `stop()`.
+    private var buildDrainWaiters: [CheckedContinuation<Void, Never>] = []
     /// When the client last asked for anything, for idle shutdown.
     private var lastRequest = ContinuousClock.now
     private var isStopped = false
@@ -129,6 +131,7 @@ actor AirPlayHLSRendition {
 
         if generator.generatesOnDemand {
             let data = try await generate(index, with: generator)
+            guard !isStopped else { throw Failure.cancelled }
             storeInCache(index: index, data: data)
             return data
         }
@@ -237,18 +240,28 @@ actor AirPlayHLSRendition {
     }
 
     /// Gives up a stream's claim, stopping the rendition when none is left.
-    func release() {
+    func release() async {
         owners -= 1
-        if owners <= 0 { stop() }
+        if owners <= 0 { await stop() }
     }
 
-    func stop() {
+    func stop() async {
+        guard !isStopped else { return }
         isStopped = true
         generatorSetup?.cancel()
         for waiter in waiters.values.joined() {
             waiter.continuation.resume(throwing: Failure.cancelled)
         }
         waiters.removeAll()
+        let activeTask = generatorTask
+        generatorTask = nil
+        activeTask?.cancel()
+        await activeTask?.value
+        if buildsInFlight > 0 {
+            await withCheckedContinuation { continuation in
+                buildDrainWaiters.append(continuation)
+            }
+        }
         shutDownGenerator()
     }
 
@@ -273,7 +286,14 @@ actor AirPlayHLSRendition {
         let start = ContinuousClock.now
         let window = windows[index]
         buildsInFlight += 1
-        defer { buildsInFlight -= 1 }
+        defer {
+            buildsInFlight -= 1
+            if buildsInFlight == 0, !buildDrainWaiters.isEmpty {
+                let drainWaiters = buildDrainWaiters
+                buildDrainWaiters.removeAll()
+                for waiter in drainWaiters { waiter.resume() }
+            }
+        }
         let data = try await generator.segment(for: window)
         lastSegmentIndex = index
         lastSegmentDuration = window.duration
@@ -331,13 +351,14 @@ actor AirPlayHLSRendition {
                 currentGeneratingIndex = index
                 do {
                     let data = try await generate(index, with: generator)
+                    guard !isStopped else { break }
                     storeInCache(index: index, data: data)
                     resolveWaiters(for: index, result: .success(data))
                 } catch is CancellationError {
-                    generator.reset()
+                    if !isStopped { generator.reset() }
                     break
                 } catch {
-                    generator.reset()
+                    if !isStopped { generator.reset() }
                     resolveWaiters(for: index, result: .failure(error))
                     break
                 }

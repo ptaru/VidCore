@@ -27,7 +27,7 @@ enum AirPlayAACSignalling {
 
     /// Probes with libavformat (decodes first frames) for demuxers that don't (native Matroska); false if unreadable.
     static func probeSignalsSBRImplicitly(url: URL, streamIndex: Int) -> Bool {
-        guard let demuxer = try? FFmpegDemuxer(url: url, videoStreamIndex: -1, playlistID: nil) else { return false }
+        guard let demuxer = try? FFmpegDemuxer(url: url, videoStreamIndex: -1, titleID: nil) else { return false }
         defer { demuxer.close() }
         return demuxer.getAudioTracks()?.first { $0.streamIndex == streamIndex }
             .flatMap { signalsSBRImplicitly($0) } ?? false

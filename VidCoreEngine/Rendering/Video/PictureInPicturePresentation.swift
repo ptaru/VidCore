@@ -52,6 +52,13 @@ final class PictureInPicturePresentation {
     private let cropAspect: OSAllocatedUnfairLock<Double>
     private var lastLayoutCropAspect = 1.0
     private var lastLayoutComposed = false
+    /// Set by the first PiP frame that needs composing for its own sake (interlaced or already
+    /// deinterlaced) and kept until PiP closes or a new file loads: a soft-telecined stream mixes
+    /// progressive and interlaced pictures, and alternating raw and composed samples flickers.
+    private var composesEveryFrame = false
+    /// Cadence history for composed frames, so deinterlacing holds across a mixed stream
+    /// rather than toggling per frame.
+    private var deinterlacer = DeinterlaceSequencer()
 
     init() {
         let cropAspect = OSAllocatedUnfairLock(initialState: 1.0)
@@ -63,7 +70,14 @@ final class PictureInPicturePresentation {
         self.player = player
     }
 
+    /// A new file may have a different cadence.
+    func resetStream() {
+        composesEveryFrame = false
+        deinterlacer.resetStream()
+    }
+
     func didChangeActive(_ active: Bool) {
+        resetStream()
         if active {
             cropAspect.withLock { $0 = 1.0 }
             lastLayoutCropAspect = 1.0
@@ -119,7 +133,10 @@ final class PictureInPicturePresentation {
 
         let rawGeometry = Self.isRawGeometry(geometry)
         let rawPicture = Self.isRawPicture(picture)
-        let rawFrame = frame.fieldOrder == .progressive && frame.deinterlace == nil
+        if info.isInterlaced || frame.fieldOrder != .progressive || frame.deinterlace != nil {
+            composesEveryFrame = true
+        }
+        let rawFrame = !composesEveryFrame
         let needsRender = !rawGeometry || !rawPicture || !rawFrame
 
         let baseAspect = geometry.aspectRatio
@@ -149,6 +166,13 @@ final class PictureInPicturePresentation {
             toneMapsToSDR: toneMapsToSDR,
             subtitleRequest: subtitleRequest
         )
+    }
+
+    /// Decides how a composed frame is deinterlaced, once per frame in presentation order.
+    func deinterlaced(_ frame: VideoFrame, snapshot: PictureInPictureSnapshot) -> VideoFrame {
+        guard frame.deinterlace == nil else { return frame }
+        deinterlacer.settings = snapshot.picture.deinterlace
+        return deinterlacer.spatialPicture(for: frame, frameRate: snapshot.info.frameRate)
     }
 
     /// The longest side of a composed PiP sample: above any PiP window size, so the system's

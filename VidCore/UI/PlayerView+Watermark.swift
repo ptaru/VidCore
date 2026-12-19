@@ -136,11 +136,12 @@ extension PlayerView {
     }
 
     func fittedVideoRect(in container: CGSize) -> CGRect {
-        guard let info = viewModel.player.videoInfo, info.width > 0, info.height > 0,
+        let videoAspect = viewModel.player.effectiveDisplayAspectRatio
+        guard viewModel.player.videoInfo != nil,
+              videoAspect.isFinite, videoAspect > 0,
               container.width > 0, container.height > 0 else {
             return CGRect(origin: .zero, size: container)
         }
-        let videoAspect = Double(info.width) / Double(info.height)
         let viewAspect = container.width / container.height
         if viewAspect > videoAspect {
             let h = container.height

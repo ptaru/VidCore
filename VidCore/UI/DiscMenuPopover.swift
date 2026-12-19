@@ -8,7 +8,7 @@ struct DiscMenuPopover: View {
     var body: some View {
         let canSwitch = !viewModel.isSwitchingDiscTitle && viewModel.player.canSwitchTracks
         let angles = viewModel.selectedDiscTitle.map { title in
-            viewModel.discTitles.filter { $0.playlistName == title.playlistName }
+            viewModel.discTitles.filter { $0.titleName == title.titleName }
         } ?? []
         let menu = viewModel.discMenu
         let navigating = viewModel.discMenuActive || menu.isRunning
@@ -57,7 +57,7 @@ struct DiscMenuPopover: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         let main = viewModel.mainDiscTitleID
                         ForEach(viewModel.discTitles.filter { $0.angle == 1 }) { title in
-                            let isSelected = !navigating && viewModel.selectedDiscTitle?.playlistName == title.id
+                            let isSelected = !navigating && viewModel.selectedDiscTitle?.titleName == title.id
                             let duration = Duration.seconds(title.duration)
                                 .formatted(.time(pattern: .hourMinuteSecond))
                             DiscSelectionRow(
@@ -88,7 +88,7 @@ struct DiscMenuPopover: View {
                         DiscSelectionRow(
                             title: "Angle \(angle.angle)",
                             subtitle: nil,
-                            isSelected: angle.id == viewModel.selectedPlaylistID
+                            isSelected: angle.id == viewModel.selectedTitleID
                         ) {
                             isPresented = false
                             Task { await viewModel.selectDiscAngle(angle.id) }

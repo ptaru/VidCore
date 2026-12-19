@@ -23,11 +23,13 @@ extension MediaPlayer {
 
     /// Adds `urls`' audio streams and selects the first added; returns descriptions of files that failed to open.
     public func loadExternalAudio(_ urls: [URL]) async -> [String] {
-        guard decoder != nil else { return [] }
+        guard let decoder else { return [] }
+        let generation = loadGeneration
         var failures: [String] = []
         var added: [ExternalAudioTrack] = []
         let existing = Set(externalAudioTracks.map { $0.url.standardizedFileURL })
         for url in urls where !existing.contains(url.standardizedFileURL) {
+            guard !Task.isCancelled, self.decoder === decoder, loadGeneration == generation else { return [] }
             let tracks: [ExternalAudioSource.Track]
             do {
                 tracks = try await Task.detached { try ExternalAudioSource.audioTracks(in: url) }.value
@@ -50,6 +52,7 @@ extension MediaPlayer {
                     sourceURL: url)))
             }
         }
+        guard !Task.isCancelled, self.decoder === decoder, loadGeneration == generation else { return [] }
         guard !added.isEmpty else { return failures }
         let firstIndex = audioTracks.count
         externalAudioTracks.append(contentsOf: added)
@@ -61,19 +64,33 @@ extension MediaPlayer {
         _ track: ExternalAudioTrack, at index: Int, decoder: MediaDecoder, position: Double
     ) async {
         externalAudioResyncTask?.cancel()
-        await beginScrub()
-        guard self.decoder === decoder else { return }
+        startScrub()
+        let generation = scrubGeneration
+        await scrubPreparationTask?.value
+        guard scrubGeneration == generation, self.decoder === decoder else { return }
         do {
             let source = try await Task.detached {
                 try ExternalAudioSource(url: track.url, streamIndex: track.streamIndex)
             }.value
-            if await decoder.useExternalAudio(source, offset: track.offset) {
+            guard scrubGeneration == generation, self.decoder === decoder else {
+                await source.close()
+                return
+            }
+            let switched = await decoder.useExternalAudio(source, offset: track.offset)
+            guard scrubGeneration == generation, self.decoder === decoder else {
+                if !switched {
+                    await source.close()
+                }
+                return
+            }
+            if switched {
                 selectedAudioTrackIndex = index
                 hasAudio = true
             } else {
                 await source.close()
             }
         } catch {
+            guard scrubGeneration == generation, self.decoder === decoder else { return }
             NSLog("MediaPlayer: could not open external audio %@: %@",
                   track.url.lastPathComponent, error.localizedDescription)
         }

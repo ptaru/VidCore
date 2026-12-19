@@ -219,6 +219,20 @@ struct DeinterlaceSequencer {
         }
     }
 
+    /// One picture of `frame` for Picture in Picture, whose compositor has no temporal
+    /// neighbours: the cadence history decides as in playback, so a mixed stream keeps one
+    /// treatment across frames instead of following each frame's flags. Deinterlacing is spatial.
+    mutating func spatialPicture(for frame: VideoFrame, frameRate: Double) -> VideoFrame {
+        let first = pictures(for: frame, frameRate: frameRate).pictures.first ?? frame
+        var picture = frame
+        switch lastTreatment {
+        case .progressive: picture.deinterlace = nil
+        case .fieldMatch: picture.deinterlace = first.deinterlace
+        case .deinterlace: picture.deinterlace = Self.spatialField(for: frame, settings: settings)
+        }
+        return picture
+    }
+
     /// A single picture of `frame` for stills, steps and reverse playback, leaving cadence
     /// history alone. Measured frames decide from their own combing (field-matched with
     /// `previous` when it completes the frame); unmeasured ones follow the last treatment.

@@ -208,6 +208,20 @@ struct EBMLTrackParser {
         return Int64(raw)
     }
 
+    private func checkedUInt16(from raw: UInt64, context: String) throws -> UInt16 {
+        guard let value = UInt16(exactly: raw) else {
+            throw MKVProviderError.invalidData("Integer overflow in \(context)")
+        }
+        return value
+    }
+
+    private func checkedUInt32(from raw: UInt64, context: String) throws -> UInt32 {
+        guard let value = UInt32(exactly: raw) else {
+            throw MKVProviderError.invalidData("Integer overflow in \(context)")
+        }
+        return value
+    }
+
     func parseTracks(data: Data) throws -> [TrackDescriptor] {
         var reader = Reader(data: data)
         var tracks: [TrackDescriptor] = []
@@ -648,9 +662,14 @@ struct EBMLTrackParser {
         }
         // DisplayUnit 3 stores display aspect ratio components; other units still imply a display ratio.
         let _ = displayUnit
+        let (numerator, numOverflow) = displayWidth.multipliedReportingOverflow(by: pixelHeight)
+        let (denominator, denOverflow) = displayHeight.multipliedReportingOverflow(by: pixelWidth)
+        guard !numOverflow, !denOverflow else {
+            return nil
+        }
         return reducedRatio(
-            numerator: displayWidth * pixelHeight,
-            denominator: displayHeight * pixelWidth
+            numerator: numerator,
+            denominator: denominator
         )
     }
 
@@ -686,27 +705,27 @@ struct EBMLTrackParser {
 
             switch idVINT.rawID {
             case ID.matrixCoefficients.rawValue:
-                out.matrixCoefficientsCode = Int(try reader.readUInt(size: size))
+                out.matrixCoefficientsCode = try checkedInt(from: reader.readUInt(size: size), context: "Colour matrix coefficients")
             case ID.bitsPerChannel.rawValue:
-                let bits = Int(try reader.readUInt(size: size))
+                let bits = try checkedInt(from: reader.readUInt(size: size), context: "Colour bits per channel")
                 out.bitDepthLuma = bits
                 out.bitDepthChroma = bits
             case ID.chromaSitingHorz.rawValue:
-                out.chromaSitingHorz = Int(try reader.readUInt(size: size))
+                out.chromaSitingHorz = try checkedInt(from: reader.readUInt(size: size), context: "Colour chroma siting horizontal")
             case ID.chromaSitingVert.rawValue:
-                out.chromaSitingVert = Int(try reader.readUInt(size: size))
+                out.chromaSitingVert = try checkedInt(from: reader.readUInt(size: size), context: "Colour chroma siting vertical")
             case ID.range.rawValue:
-                out.fullRange = (Int(try reader.readUInt(size: size)) == 2)
+                out.fullRange = (try checkedInt(from: reader.readUInt(size: size), context: "Colour range") == 2)
             case ID.transferCharacteristics.rawValue:
-                out.transferCharacteristicsCode = Int(try reader.readUInt(size: size))
+                out.transferCharacteristicsCode = try checkedInt(from: reader.readUInt(size: size), context: "Colour transfer characteristics")
             case ID.primaries.rawValue:
-                out.colorPrimariesCode = Int(try reader.readUInt(size: size))
+                out.colorPrimariesCode = try checkedInt(from: reader.readUInt(size: size), context: "Colour primaries")
             case ID.maxCLL.rawValue:
-                let maxCLL = UInt16(try reader.readUInt(size: size))
+                let maxCLL = try checkedUInt16(from: reader.readUInt(size: size), context: "Colour max CLL")
                 let maxFALL = out.contentLight?.maxFALL ?? 0
                 out.contentLight = ContentLightLevel(maxCLL: maxCLL, maxFALL: maxFALL)
             case ID.maxFALL.rawValue:
-                let maxFALL = UInt16(try reader.readUInt(size: size))
+                let maxFALL = try checkedUInt16(from: reader.readUInt(size: size), context: "Colour max FALL")
                 let maxCLL = out.contentLight?.maxCLL ?? 0
                 out.contentLight = ContentLightLevel(maxCLL: maxCLL, maxFALL: maxFALL)
             case ID.masteringMetadata.rawValue:
@@ -789,8 +808,10 @@ struct EBMLTrackParser {
             case ID.outputSamplingFreq.rawValue:
                 let parsed = try reader.readFloat(size: size)
                 outputSampleRate = (parsed.isFinite && parsed > 0) ? parsed : nil
-            case ID.channels.rawValue: channels = UInt32(try reader.readUInt(size: size))
-            case ID.bitDepth.rawValue: bitDepth = UInt32(try reader.readUInt(size: size))
+            case ID.channels.rawValue:
+                channels = try checkedUInt32(from: reader.readUInt(size: size), context: "Audio channels")
+            case ID.bitDepth.rawValue:
+                bitDepth = try checkedUInt32(from: reader.readUInt(size: size), context: "Audio bit depth")
             default: reader.seek(to: dataEnd)
             }
         }
@@ -814,6 +835,8 @@ struct EBMLTrackParser {
             if upper.contains("MPEG1") || upper.contains("MPEG-1") || upper.contains("V_MPEG1") {
                 return "mp1v"
             }
+            if upper == "V_AV1" { return "av01" }
+            if upper == "V_VP8" { return "vp08" }
             if upper.contains("VP9") || upper.contains("V_VP9") {
                 return "vp09"
             }

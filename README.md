@@ -28,6 +28,7 @@ The macOS app requires macOS 14 or later; the MKV reader extension requires macO
 - Plays MKV, WebM, MP4, MOV, AVI, WMV, FLV, OGV, MXF, MPEG-TS and other common formats, using hardware decoding where available. Software decoding is provided by dav1d and libavcodec.
 - Uses VidCore's own demuxer and indexer for MKV and WebM, falling back to libavformat for other containers. 
 - Opens Blu-ray, AVCHD and DVD (`VIDEO_TS`) folders, as well as Blu-ray and DVD ISO images complete with menus, titles, chapters, angles and track selection where supported.
+- Play HLS, DASH, and RTSP streams, as well as regular media files, directly from a URL.
 
 ### Picture & processing
 - Supports accurate HDR10, HDR10+, HLG, and Dolby Vision, including GPU reconstruction for enhancement layers.
@@ -44,8 +45,11 @@ The macOS app requires macOS 14 or later; the MKV reader extension requires macO
 - Supports embedded and external SRT, ASS/SSA, WebVTT, SUB, PGS and VobSub tracks, with automatic sidecar loading.
 - Show two subtitle tracks at once, each with its own delay control.
 - Keeps ASS styling intact (with scale, position and font overrides); bitmap tracks render as authored.
+- Search through subtitles with Cmd+F, including OCR for bitmap tracks.
+- Generate subtitle tracks from audio.
 
 ### Playback, trimming & export
+- Create and open playlists.
 - Picture in Picture, chapters, frame stepping, reverse playback (video only), trackpad scrubbing, speed controls, file or range looping and resume playback.
 - Non-destructive trimming with Undo, press `⌘S` to save edits to a new file.
 - Export to HEVC, H.264, ProRes, stream copy or GIF.
@@ -55,7 +59,7 @@ The macOS app requires macOS 14 or later; the MKV reader extension requires macO
 - Finder/Files Quick Look previews and thumbnails on macOS and iOS.
 - Spotlight indexing of metadata and subtitles on macOS.
 - Bundled command line tool for probing and exporting from the terminal.
-- MKV Media Extension reader, letting other macOS apps like QuickTime Player or Final Cut Pro open MKV and WebM files on macOS 15+ using VidCore's demuxer.
+- MKV Media Extension reader, letting other macOS apps like QuickTime Player or Final Cut Pro open MKV and WebM files on macOS 15+ using VidCore's demuxer and decoders.
 
 ### Keyboard shortcuts
 

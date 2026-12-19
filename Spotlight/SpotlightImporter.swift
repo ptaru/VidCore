@@ -11,6 +11,14 @@ func vidCoreSpotlightImport(
     _ attributes: CFMutableDictionary, _ contentTypeUTI: CFString, _ pathToFile: CFString
 ) -> DarwinBoolean {
     let url = URL(fileURLWithPath: pathToFile as String)
+    // Settings' status probe: echo the file's token so the app can find it in the index.
+    if contentTypeUTI as String == "uk.tarun.vidcore.spotlight-probe" {
+        guard let data = try? Data(contentsOf: url, options: .uncached), data.count <= 128,
+              let token = String(data: data, encoding: .utf8), !token.isEmpty
+        else { return false }
+        (attributes as NSMutableDictionary)[kMDItemTitle as String] = token
+        return true
+    }
     // Subtitle text costs ~1 s for a long film on a cold SSD (Matroska only; Cues must
     // locate the blocks or tracks are skipped).
     guard let probe = try? MediaMetadataProbe.probe(url: url, subtitleText: .init()) else { return false }

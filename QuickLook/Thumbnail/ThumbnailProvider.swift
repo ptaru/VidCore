@@ -78,11 +78,11 @@ final class ThumbnailProvider: QLThumbnailProvider {
         throw CocoaError(.fileReadCorruptFile)
     }
 
-    /// A Blu-ray's top menu (menu playlist picture with button graphics over it); nil when
+    /// A Blu-ray's top menu (menu title picture with button graphics over it); nil when
     /// there is no HDMV menu or it doesn't appear in time, so the caller uses the main title.
     private static func menuThumbnail(folder: URL, pixelSize: CGSize) async -> CGImage? {
         guard let menu = menuStill(folder: folder),
-              let decoder = try? MediaDecoder(url: folder, videoStreamIndex: -1, playlistID: menu.playlist)
+              let decoder = try? MediaDecoder(url: folder, videoStreamIndex: -1, titleID: menu.title)
         else { return nil }
         defer { decoder.close() }
         let info = decoder.videoInfo
@@ -108,19 +108,19 @@ final class ThumbnailProvider: QLThumbnailProvider {
 
     /// Simulates HDMV navigation without decoding until the top menu's buttons show for a second
     /// (skipping first-play warnings where allowed); bounded in steps and wall time.
-    private static func menuStill(folder: URL) -> (playlist: String, time: Double, overlay: CGImage)? {
+    private static func menuStill(folder: URL) -> (title: String, time: Double, overlay: CGImage)? {
         guard let navigation = try? HDMVNavigation(folder: folder) else { return nil }
         navigation.send(.topMenu)
         let deadline = ContinuousClock.now + .seconds(3)
-        var playlistRevision = -1
+        var titleRevision = -1
         var seekRevision = navigation.seekRevision
         var time = 0.0
         var shownAt: Double?
         for _ in 0..<480 where ContinuousClock.now < deadline {
             navigation.advance(toTime: time)
             if navigation.failure != nil { return nil }
-            if navigation.playlistRevision != playlistRevision {
-                playlistRevision = navigation.playlistRevision
+            if navigation.titleRevision != titleRevision {
+                titleRevision = navigation.titleRevision
                 time = 0
                 shownAt = nil
                 continue
@@ -130,10 +130,10 @@ final class ThumbnailProvider: QLThumbnailProvider {
                 time = navigation.seekTime
             }
             shownAt = navigation.overlay == nil ? nil : shownAt ?? time
-            if let shownAt, time >= shownAt + 1, let playlist = navigation.playlistID,
+            if let shownAt, time >= shownAt + 1, let title = navigation.titleID,
                let overlay = navigation.overlay
             {
-                return (playlist, time, overlay)
+                return (title, time, overlay)
             }
             time += 0.25
         }

@@ -8,78 +8,322 @@ struct PlayerWindowView: View {
 
     let context: PlayerWindowContext
     @State private var viewModel: PlayerViewModel?
+    /// The previous item, kept on screen with its last picture until the next one has its first.
+    @State private var outgoing: PlayerViewModel?
     @State private var accessedURL: URL?
+    @State private var outgoingAccessedURL: URL?
     @State private var windowMinimumSize = Self.minimumSize
     @State private var suppressHistory = false
+    @State private var dropZone: PlaylistDropZone?
+    @State private var isPinnedSidebarMounted = false
+    @State private var isFullScreen = false
+    @State private var titlebarHeight: CGFloat = 0
+    @State private var fullScreenReveal: CGFloat = 0
+    @State private var fullScreenAnimationToken = 0
+    private enum PinTransitionPhase {
+        case idle
+        case hidingFloatingToPin
+        case preparingPinnedOpen
+        case closingPinnedToUnpin
+    }
 
-    private var currentURL: URL {
-        get { context.url }
-        nonmutating set { context.url = newValue }
+    @State private var sidebarTransition = PinnedSidebarTransition()
+    @State private var displayedSidebar: PlayerSidebarPanel = .playlist
+    @State private var isPinnedClosing = false
+    @State private var mountFloatingTracks = false
+    @State private var mountFloatingPlaylist = false
+    @State private var effectivePinned = false
+    @State private var pinTransitionPhase: PinTransitionPhase = .idle
+    @AppStorage(Preferences.Key.playlistSidebarPinned) private var isSidebarPinned = false
+    @AppStorage(Preferences.Key.playlistSidebarWidth) private var sidebarWidth = PlayerSidebarMetrics.defaultWidth
+
+    private var playlist: Playlist { context.playlist }
+
+    private var currentURL: URL? { context.url }
+
+    private var isSidebarOpen: Bool { context.activeSidebar != nil }
+
+    /// Room a floating sidebar takes over the video, which centred content and controls keep clear of.
+    private var sidebarInset: CGFloat {
+        isSidebarOpen && !effectivePinned && pinTransitionPhase == .idle ? sidebarWidth + 10 : 0
+    }
+
+    private var pushesVideo: Bool {
+        isSidebarOpen && effectivePinned && isPinnedSidebarMounted
+            && pinTransitionPhase != .closingPinnedToUnpin
+            && pinTransitionPhase != .preparingPinnedOpen
+    }
+
+    /// Both players while handing over, the outgoing one on top.
+    private var players: [PlayerViewModel] {
+        [viewModel, outgoing].compactMap { $0 }
     }
 
     var body: some View {
-        Group {
-            if let viewModel {
-                PlayerView(viewModel: viewModel)
-            } else {
-                ProgressView()
+        PinnedSidebarLayout(
+            transition: sidebarTransition,
+            preparing: pinTransitionPhase == .preparingPinnedOpen,
+            sidebarWidth: sidebarWidth,
+            reveal: isFullScreen ? fullScreenReveal : (pushesVideo ? 1 : 0)
+        ) {
+            ZStack {
+                if players.isEmpty {
+                    Group {
+                        if currentURL == nil {
+                            ContentUnavailableView {
+                                Label("Empty Playlist", systemImage: "list.bullet.rectangle")
+                            } description: {
+                                Text("Drag videos, folders or playlists here, or choose File ▸ Add to Playlist….")
+                            }
+                            .padding(.trailing, sidebarInset)
+                        } else {
+                            ProgressView()
+                        }
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(.black)
+                }
+                ForEach(players, id: \.identity) { model in
+                    PlayerView(viewModel: model, context: context)
+                        .allowsHitTesting(model !== outgoing)
+                        .environment(\.playerOverlayTrailingInset,
+                                     sidebarInset)
+                }
+                if let viewModel, outgoing == nil {
+                    UpNextCard(viewModel: viewModel, playlist: playlist)
+                        .padding(.trailing, sidebarInset)
+                }
+                if let dropZone {
+                    PlaylistDropOverlay(zone: dropZone, hasPlaylist: playlist.count > 0)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .trailing) {
+                let isFloatingTracksVisible = context.activeSidebar == .tracks && !effectivePinned && pinTransitionPhase == .idle
+                let isFloatingPlaylistVisible = context.activeSidebar == .playlist && !effectivePinned && pinTransitionPhase == .idle
+                let floatingTopPadding = isFullScreen ? 10 : max(titlebarHeight + 10, 10)
+                let handleFloatingHideComplete: () -> Void = {
+                    if pinTransitionPhase == .hidingFloatingToPin {
+                        preparePinnedSidebar()
+                    }
+                }
+                ZStack(alignment: .trailing) {
+                    if mountFloatingTracks || isFloatingTracksVisible, let activeModel = viewModel ?? outgoing {
+                        FloatingSidebarHost(
+                            isVisible: isFloatingTracksVisible,
+                            onHideComplete: {
+                                mountFloatingTracks = false
+                                if context.activeSidebar == .tracks { handleFloatingHideComplete() }
+                            }
+                        ) {
+                            TrackSidebar(
+                                viewModel: activeModel,
+                                isFloating: true,
+                                width: $sidebarWidth,
+                                onClose: { context.closeSidebar() }
+                            )
+                            .onHover { context.isPointerInSidebar = $0 && context.activeSidebar == .tracks }
+                        }
+                        .id(activeModel.identity)
+                        .frame(width: sidebarWidth)
+                        .padding(.top, floatingTopPadding)
+                        .padding(.bottom, 10)
+                        .padding(.trailing, 10)
+                        .onChange(of: isFloatingTracksVisible, initial: true) {
+                            if isFloatingTracksVisible { mountFloatingTracks = true }
+                        }
+                        .accessibilityHidden(!isFloatingTracksVisible)
+                    }
+                    if mountFloatingPlaylist || isFloatingPlaylistVisible {
+                        FloatingSidebarHost(
+                            isVisible: isFloatingPlaylistVisible,
+                            onHideComplete: {
+                                mountFloatingPlaylist = false
+                                if context.activeSidebar == .playlist { handleFloatingHideComplete() }
+                            }
+                        ) {
+                            PlaylistSidebar(
+                                playlist: playlist,
+                                isFloating: true,
+                                width: $sidebarWidth,
+                                onClose: { context.closeSidebar() }
+                            )
+                            .onHover { context.isPointerInSidebar = $0 && context.activeSidebar == .playlist }
+                        }
+                        .frame(width: sidebarWidth)
+                        .padding(.top, floatingTopPadding)
+                        .padding(.bottom, 10)
+                        .padding(.trailing, 10)
+                        .onChange(of: isFloatingPlaylistVisible, initial: true) {
+                            if isFloatingPlaylistVisible { mountFloatingPlaylist = true }
+                        }
+                        .accessibilityHidden(!isFloatingPlaylistVisible)
+                    }
+                }
+            }
+            if isPinnedSidebarMounted {
+                let isPinnedVisible = pushesVideo || isPinnedClosing
+                sidebar(isFloating: false)
+                    .onHover { context.isPointerInSidebar = $0 && pushesVideo }
+                    // AppKit defers drawing off-window forms. Warm them behind the opaque video.
+                    .zIndex(-1)
+                    .background {
+                        if pinTransitionPhase == .preparingPinnedOpen {
+                            GeometryReader { geometry in
+                                if geometry.size.width > 0 && geometry.size.height > 0 {
+                                    Color.clear.task(id: displayedSidebar) {
+                                        // Allow the list and vibrancy view to finish their initial
+                                        // layout before AppKit starts resizing the window.
+                                        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                                        guard !Task.isCancelled, pinTransitionPhase == .preparingPinnedOpen,
+                                              context.activeSidebar == displayedSidebar, isSidebarPinned else { return }
+                                        pinTransitionPhase = .idle
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .allowsHitTesting(isPinnedVisible)
+                    .accessibilityHidden(!isPinnedVisible)
             }
         }
         .ignoresSafeArea()
+        .onChange(of: pushesVideo) { wasPushing, pushes in
+            if isFullScreen {
+                if wasPushing && !pushes { isPinnedClosing = true }
+                if pushes { isPinnedClosing = false }
+                animateFullScreenSidebar(open: pushes)
+            } else if pushes {
+                isPinnedClosing = false
+            } else if wasPushing {
+                isPinnedClosing = true
+            }
+        }
+        .onChange(of: isFullScreen) { _, fullScreen in
+            fullScreenAnimationToken += 1
+            if fullScreen {
+                fullScreenReveal = pushesVideo ? 1 : 0
+            } else if !pushesVideo && !isSidebarOpen {
+                isPinnedSidebarMounted = false
+            }
+        }
         .onChange(of: viewModel.map(ObjectIdentifier.init)) { context.viewModel = viewModel }
-        .task(id: currentURL) {
-            await loadAndPlay(target: currentURL)
+        .task(id: context.loadRequest) {
+            if let currentURL { await loadAndPlay(target: currentURL) }
+        }
+        .onAppear {
+            effectivePinned = isSidebarPinned
+            if let active = context.activeSidebar {
+                displayedSidebar = active
+            }
+            isPinnedSidebarMounted = isSidebarOpen && isSidebarPinned
+            configurePlaylist()
+        }
+        .onChange(of: context.activeSidebar) { _, newValue in
+            if let newValue {
+                displayedSidebar = newValue
+                if (effectivePinned && !isPinnedSidebarMounted) || pinTransitionPhase == .hidingFloatingToPin {
+                    preparePinnedSidebar()
+                }
+            } else {
+                let wasPreMounting = pinTransitionPhase == .hidingFloatingToPin
+                    || pinTransitionPhase == .preparingPinnedOpen
+                pinTransitionPhase = .idle
+                effectivePinned = isSidebarPinned
+                context.isPointerInSidebar = false
+                if wasPreMounting && !isPinnedClosing {
+                    isPinnedSidebarMounted = false
+                }
+            }
+        }
+        .onChange(of: isSidebarPinned) { _, pinned in
+            guard isSidebarOpen else {
+                effectivePinned = pinned
+                pinTransitionPhase = .idle
+                return
+            }
+            if pinned {
+                if pinTransitionPhase == .closingPinnedToUnpin {
+                    pinTransitionPhase = .idle
+                    effectivePinned = true
+                } else if !effectivePinned {
+                    // Finish the floating animation before constructing the pinned list.
+                    pinTransitionPhase = .hidingFloatingToPin
+                }
+            } else {
+                if pinTransitionPhase == .hidingFloatingToPin || pinTransitionPhase == .preparingPinnedOpen {
+                    pinTransitionPhase = .idle
+                    effectivePinned = false
+                    if !pushesVideo && !isPinnedClosing {
+                        isPinnedSidebarMounted = false
+                    }
+                } else if effectivePinned {
+                    pinTransitionPhase = .closingPinnedToUnpin
+                }
+            }
         }
         .onDisappear {
+            finishHandOver()
             cleanupCurrent()
+            playlist.onSelect = nil
+            playlist.mayLeaveCurrent = nil
+            playlist.onRepeatChange = nil
+            context.viewModel = nil
         }
         .onChange(of: viewModel?.isPlaying ?? false) { wasPlaying, isPlaying in
+            playlist.isCurrentPlaying = isPlaying
             if wasPlaying && !isPlaying {
                 saveResumePosition()
+                playlist.historyChanged()
             }
             if let viewModel {
                 NowPlayingManager.shared.update(from: viewModel)
             }
+        }
+        .onChange(of: viewModel?.playbackState) { _, state in
+            if state == .finished { currentItemFinished() }
         }
         .onChange(of: viewModel?.player.playbackDirection) { _, _ in
             if let viewModel {
                 NowPlayingManager.shared.update(from: viewModel)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-            if let viewModel {
-                NowPlayingManager.shared.activate(viewModel)
-            }
-        }
+        .onChange(of: playlist.count) { updateLooping() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             saveResumePosition()
         }
-        .onDrop(of: [.fileURL], isTargeted: .constant(false)) { providers in
-            guard let provider = providers.first else { return false }
-            _ = provider.loadObject(ofClass: URL.self) { droppedURL, _ in
-                guard let droppedURL else { return }
-                DispatchQueue.main.async {
-                    BookmarkManager.shared.saveBookmark(for: droppedURL)
-                    // Replacing an edited window would discard its edits unasked.
-                    if viewModel?.warnsAboutEdits == true {
-                        PlayerWindows.shared.open(droppedURL)
-                    } else {
-                        currentURL = droppedURL
-                    }
-                }
-            }
-            return true
+        .onDrop(of: [.fileURL], delegate: PlaylistWindowDropDelegate(zone: $dropZone) { urls, zone in
+            handleDrop(urls, zone: zone)
+        })
+        .frame(minWidth: isPinnedSidebarMounted && !pushesVideo ? Self.minimumSize.width : windowMinimumSize.width,
+               minHeight: windowMinimumSize.height, alignment: .topLeading)
+        .background {
+            TitlebarHeightReader(height: $titlebarHeight)
         }
-        .frame(minWidth: windowMinimumSize.width, minHeight: windowMinimumSize.height)
         .background {
             PlaybackWindowSizing(
                 aspectRatio: viewModel.map { $0.player.videoInfo != nil ? $0.player.effectiveDisplayAspectRatio : nil } ?? nil,
                 naturalSize: viewModel?.videoNaturalSize,
                 sizeRequest: viewModel?.windowSizeRequest,
                 minimumSize: Self.minimumSize,
+                trailingInset: pushesVideo ? sidebarWidth : 0,
+                sidebarTransition: sidebarTransition,
                 windowMinimumSize: $windowMinimumSize,
+                onSidebarTransitionEnd: { isPinnedOpen in
+                    if !isFullScreen {
+                        isPinnedClosing = false
+                        if !isPinnedOpen && !pushesVideo && pinTransitionPhase != .preparingPinnedOpen {
+                            isPinnedSidebarMounted = false
+                        }
+                        if !isPinnedOpen, pinTransitionPhase == .closingPinnedToUnpin {
+                            effectivePinned = false
+                            pinTransitionPhase = .idle
+                        }
+                    }
+                },
+                onFullScreenChange: { fullScreen in
+                    isFullScreen = fullScreen
+                },
                 onFillsBounds: { [viewModel] fill in
                     viewModel?.player.renderer?.setFillsBounds(fill)
                 }
@@ -87,56 +331,212 @@ struct PlayerWindowView: View {
         }
     }
 
+    @ViewBuilder
+    private func sidebar(isFloating: Bool) -> some View {
+        switch displayedSidebar {
+        case .playlist:
+            PlaylistSidebar(playlist: playlist, isFloating: isFloating, width: $sidebarWidth, onClose: { context.closeSidebar() })
+                .frame(width: sidebarWidth)
+        case .tracks:
+            if let activeModel = viewModel ?? outgoing {
+                TrackSidebar(viewModel: activeModel, isFloating: isFloating, width: $sidebarWidth, onClose: { context.closeSidebar() })
+                    .frame(width: sidebarWidth)
+            }
+        }
+    }
+
+    private func preparePinnedSidebar() {
+        pinTransitionPhase = .preparingPinnedOpen
+        effectivePinned = true
+        isPinnedSidebarMounted = true
+    }
+
+    private func animateFullScreenSidebar(open: Bool) {
+        fullScreenAnimationToken += 1
+        let token = fullScreenAnimationToken
+        withAnimation(.snappy(duration: 0.3)) {
+            fullScreenReveal = open ? 1 : 0
+        } completion: {
+            guard token == fullScreenAnimationToken else { return }
+            if !pushesVideo && pinTransitionPhase != .preparingPinnedOpen {
+                isPinnedSidebarMounted = false
+                isPinnedClosing = false
+                if pinTransitionPhase == .closingPinnedToUnpin {
+                    effectivePinned = false
+                    pinTransitionPhase = .idle
+                }
+            }
+        }
+    }
+
+    // MARK: - Playlist
+
+    private func configurePlaylist() {
+        playlist.onSelect = { [weak context] item in context?.load(item.url) }
+        playlist.mayLeaveCurrent = { [weak context] reason in
+            guard let viewModel = context?.viewModel, viewModel.warnsAboutEdits else { return true }
+            // An edited item that ends by itself waits at its end rather than discarding edits unasked.
+            guard reason == .user else { return false }
+            return viewModel.confirmDiscardingEdits(for: "playing another item")
+        }
+        playlist.onRepeatChange = { [weak context] mode in
+            guard let context else { return }
+            context.viewModel?.player.isLooping = mode == .one || (mode == .all && context.playlist.count <= 1)
+        }
+    }
+
+    /// Repeat One loops in the engine, as does Repeat All with a single item.
+    private func updateLooping() {
+        viewModel?.player.isLooping = playlist.repeatMode == .one || (playlist.repeatMode == .all && playlist.count <= 1)
+    }
+
+    private func currentItemFinished() {
+        guard let viewModel, outgoing == nil, !viewModel.isTrimming, !viewModel.discMenuActive else { return }
+        if viewModel.warnsAboutEdits {
+            playlist.show("pencil.circle", "Paused at the end", detail: "Save or discard your changes to continue the playlist.")
+            return
+        }
+        guard !playlist.advance(.finished) else { return }
+        if playlist.count > 1 {
+            playlist.show("checkmark.circle", "End of playlist")
+            withAnimation(.snappy) { playlist.isSidebarVisible = true }
+        }
+    }
+
+    private func handleDrop(_ urls: [URL], zone: PlaylistDropZone) {
+        for url in urls { BookmarkManager.shared.saveBookmark(for: url) }
+        switch zone {
+        case .add:
+            Task { await playlist.add(urls) }
+            withAnimation(.snappy) { playlist.isSidebarVisible = true }
+        case .playNow:
+            // Replacing an edited window would discard its edits unasked.
+            if viewModel?.warnsAboutEdits == true {
+                PlayerWindows.shared.open(urls)
+                return
+            }
+            Task {
+                let expanded = await PlaylistLoader.expanding(urls)
+                guard !expanded.entries.isEmpty else { return }
+                context.replace(with: expanded)
+            }
+        }
+    }
+
+    /// Keeps the outgoing player's last picture on screen while the next item loads.
+    private func beginHandOver() {
+        guard let previous = viewModel else { return }
+        saveResumePosition()
+        finishHandOver()
+        previous.pause()
+        previous.isHandingOver = true
+        NowPlayingManager.shared.deactivate(previous)
+        outgoing = previous
+        context.isHandingOver = true
+        outgoingAccessedURL = accessedURL
+        accessedURL = nil
+        viewModel = nil
+    }
+
+    private func finishHandOver() {
+        guard let previous = outgoing else { return }
+        outgoing = nil
+        context.isHandingOver = false
+        previous.cleanup()
+        outgoingAccessedURL?.stopAccessingSecurityScopedResource()
+        outgoingAccessedURL = nil
+    }
+
+    /// Waits briefly for the new player's first picture, so the hand-over shows no black frame.
+    private func waitForFirstFrame(_ model: PlayerViewModel) async {
+        for _ in 0..<90 where !model.player.hasCurrentFrame && !model.didCleanup && !Task.isCancelled {
+            if case .error = model.playbackState { return }
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+    }
+
     private func loadAndPlay(target: URL) async {
-        cleanupCurrent()
+        guard !Task.isCancelled else { return }
+        beginHandOver()
+        let item = playlist.current
 
         var resolvedTarget = target
-        if let bookmarked = BookmarkManager.shared.resolveBookmark(for: target),
+        if target.isFileURL, let bookmarked = BookmarkManager.shared.resolveBookmark(for: target),
            bookmarked.startAccessingSecurityScopedResource() {
             resolvedTarget = bookmarked
             accessedURL = bookmarked
-        } else if target.startAccessingSecurityScopedResource() {
+        } else if target.isFileURL, target.startAccessingSecurityScopedResource() {
             accessedURL = target
         }
 
         let launch = LaunchOptions.shared.consumePending()
-        suppressHistory = launch?.isAutomated ?? false
+        suppressHistory = !target.isFileURL || launch?.isAutomated == true
 
-        if !suppressHistory {
+        // A playlist is remembered as a whole when saved; its items are not each added to Recents.
+        if !suppressHistory, playlist.count <= 1 {
             RecentDocuments.shared.noteOpened(resolvedTarget)
         }
         let vm = PlayerViewModel(url: resolvedTarget)
+        vm.playlist = playlist
         self.viewModel = vm
+        updateLooping()
         if !suppressHistory, await vm.discMenu.startIfSupported(for: vm) {
+            guard !Task.isCancelled, viewModel === vm, !vm.didCleanup else { return }
+            finishHandOver()
             NowPlayingManager.shared.activate(vm)
             let history = PlaybackHistoryManager.shared
             if let title = history.lastDiscTitle(for: resolvedTarget),
-               let time = history.savedPosition(for: resolvedTarget, playlist: title) {
+               let time = history.savedPosition(for: resolvedTarget, title: title) {
                 vm.discMenu.offerContinue(title: title, at: time)
             }
             return
         }
+        guard !Task.isCancelled, !vm.didCleanup else { return }
         await vm.loadVideo()
+        guard !Task.isCancelled, !vm.didCleanup else { return }
+        if case .error = vm.playbackState {
+            finishHandOver()
+            itemFailed(item, url: resolvedTarget)
+            return
+        }
+        if let item {
+            playlist.update(item.id, duration: vm.duration, isMissing: false)
+            await vm.applyCarriedTracks(playlist.carriedTracks)
+            guard !Task.isCancelled, viewModel === vm, !vm.didCleanup else { return }
+        }
+        if !suppressHistory {
+            Task { await playlist.fillFromFolder(around: resolvedTarget) }
+        }
         NowPlayingManager.shared.activate(vm)
         if let seek = launch?.seekSeconds {
             await vm.player.seek(to: seek)
         } else if !suppressHistory,
-            let resume = PlaybackHistoryManager.shared.savedPosition(for: resolvedTarget, playlist: vm.selectedDiscTitle?.playlistName),
+            let resume = PlaybackHistoryManager.shared.savedPosition(for: resolvedTarget, title: vm.selectedDiscTitle?.titleName),
             resume < vm.duration - 5
         {
             await vm.player.seek(to: resume)
         }
+        guard !Task.isCancelled, !vm.didCleanup else { return }
+        await waitForFirstFrame(vm)
+        guard !Task.isCancelled, viewModel === vm, !vm.didCleanup else { return }
+        finishHandOver()
         if launch?.startPaused != true {
             vm.play()
         }
         if let scrubSeconds = launch?.scrubTestSeconds {
             await ScrubTest.run(vm, seconds: scrubSeconds)
         }
+        if let count = launch?.playlistTestCount, count > 0 {
+            Task { await PlaylistTest.run(context, transitions: count, output: launch?.statsURL) }
+        }
+        if let schedule = launch?.subtitleTest {
+            await SubtitleGenerationTest.run(vm, schedule: schedule)
+        }
         if let launch, launch.airPlay, let seconds = launch.playSeconds {
             await AirPlayStatsRecorder.record(
                 vm, seconds: seconds, seekTestCount: launch.seekTestCount, reencode: launch.airPlayReencode,
                 output: launch.statsURL)
-        } else if let seconds = launch?.playSeconds {
+        } else if let seconds = launch?.playSeconds, launch?.playlistTestCount == 0 {
             await PlaybackStatsRecorder.record(
                 vm, seconds: seconds, seekTestCount: launch?.seekTestCount ?? 0,
                 skipTestCount: launch?.skipTestCount ?? 0, output: launch?.statsURL)
@@ -170,11 +570,24 @@ struct PlayerWindowView: View {
                 fflush(stdout)
             }
         }
-        if launch?.quitAfterScreenshot == true,
+        if launch?.quitAfterScreenshot == true, launch?.playlistTestCount == 0,
             launch?.screenshotURL != nil || launch?.playSeconds != nil || launch?.scrubTestSeconds != nil
+                || launch?.subtitleTest != nil
         {
             NSApp.terminate(nil)
         }
+    }
+
+    /// Marks an item that would not open and moves past it, so one bad file never stops a playlist.
+    private func itemFailed(_ item: Playlist.Item?, url: URL) {
+        guard let item, playlist.count > 1 else { return }
+        playlist.update(item.id, isMissing: true)
+        let folder = url.deletingLastPathComponent()
+        // Unreadable rather than gone: the sandbox needs the folder granted.
+        if !FileManager.default.isReadableFile(atPath: url.path) { playlist.folderNeedingAccess = folder }
+        playlist.show("exclamationmark.triangle.fill", "Skipped “\(item.title)”",
+                      detail: FileManager.default.fileExists(atPath: url.path) ? "The file couldn’t be opened." : "File not found.")
+        if playlist.nextItem != nil { playlist.advance(.user) }
     }
 
     private func saveResumePosition() {
@@ -182,16 +595,16 @@ struct PlayerWindowView: View {
         if viewModel.discMenuActive {
             // Under the disc's menu, remember the title being watched (not a menu clip).
             guard viewModel.discMenuOverlay == nil, (viewModel.discMenu.state?.titleNumber ?? 0) > 0,
-                  let title = viewModel.selectedDiscTitle?.playlistName else { return }
+                  let title = viewModel.selectedDiscTitle?.titleName else { return }
             PlaybackHistoryManager.shared.savePosition(
-                viewModel.currentTime, duration: viewModel.duration, for: viewModel.url, playlist: title)
+                viewModel.currentTime, duration: viewModel.duration, for: viewModel.url, title: title)
             PlaybackHistoryManager.shared.saveLastDiscTitle(title, for: viewModel.url)
             return
         }
         PlaybackHistoryManager.shared.savePosition(
             viewModel.currentTime,
             duration: viewModel.duration,
-            for: viewModel.url, playlist: viewModel.selectedDiscTitle?.playlistName
+            for: viewModel.url, title: viewModel.selectedDiscTitle?.titleName
         )
     }
 
@@ -206,216 +619,7 @@ struct PlayerWindowView: View {
     }
 }
 
-private struct PlaybackWindowSizing: NSViewRepresentable {
-    let aspectRatio: Double?
-    let naturalSize: CGSize?
-    let sizeRequest: PlayerViewModel.WindowSizeRequest?
-    let minimumSize: NSSize
-    @Binding var windowMinimumSize: NSSize
-    let onFillsBounds: (Bool) -> Void
-
-    func makeNSView(context: Context) -> SizingView {
-        SizingView(minimumSize: minimumSize, windowMinimumSize: $windowMinimumSize, onFillsBounds: onFillsBounds)
-    }
-
-    func updateNSView(_ view: SizingView, context: Context) {
-        view.onFillsBounds = onFillsBounds
-        view.naturalSize = naturalSize
-        view.updateAspectRatio(aspectRatio)
-        view.apply(sizeRequest)
-    }
-
-    final class SizingView: NSView {
-        private let minimumSize: NSSize
-        private let windowMinimumSize: Binding<NSSize>
-        var onFillsBounds: (Bool) -> Void
-        private enum HeldAxis { case width, height }
-        private var aspectRatio: Double?
-        private var heldAxis: HeldAxis?
-        private var needsFit = true
-        var naturalSize: CGSize?
-        /// The new-window size still to apply on the first fit that can use it.
-        private var initialSize: NewWindowSize? = Preferences.newWindowSize
-        /// A size from the Video menu, applied on the next fit.
-        private var requestedSize: NSSize?
-        private var lastRequestID: UUID?
-        private var isAspectLocked = Preferences.lockAspectRatio
-
-        init(minimumSize: NSSize, windowMinimumSize: Binding<NSSize>, onFillsBounds: @escaping (Bool) -> Void) {
-            self.minimumSize = minimumSize
-            self.windowMinimumSize = windowMinimumSize
-            self.onFillsBounds = onFillsBounds
-            super.init(frame: .zero)
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(fullScreenEnded(_:)),
-                name: NSWindow.didExitFullScreenNotification, object: nil
-            )
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(defaultsChanged(_:)),
-                name: UserDefaults.didChangeNotification, object: nil
-            )
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(liveResizeEnded(_:)),
-                name: NSWindow.didEndLiveResizeNotification, object: nil
-            )
-        }
-
-        required init?(coder: NSCoder) { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            needsFit = true
-            scheduleFit()
-        }
-
-        func updateAspectRatio(_ ratio: Double?) {
-            let validRatio = ratio.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-            guard aspectRatio != validRatio else { return }
-            if let old = aspectRatio, let new = validRatio {
-                if heldAxis == nil {
-                    heldAxis = new > old ? .width : .height
-                }
-            } else {
-                heldAxis = nil
-            }
-            aspectRatio = validRatio
-            needsFit = true
-            scheduleFit()
-        }
-
-        func apply(_ request: PlayerViewModel.WindowSizeRequest?) {
-            guard let request, request.id != lastRequestID else { return }
-            lastRequestID = request.id
-            guard let naturalSize else { return }
-            requestedSize = request.scale.isFinite
-                ? NSSize(width: naturalSize.width * request.scale, height: naturalSize.height * request.scale)
-                : NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-            needsFit = true
-            scheduleFit()
-        }
-
-        private func takeTargetSize() -> NSSize? {
-            if let requestedSize {
-                self.requestedSize = nil
-                initialSize = nil
-                return requestedSize
-            }
-            switch initialSize {
-            case .last:
-                initialSize = nil
-                return Preferences.rememberedWindowSize
-            case .video:
-                // Wait for the video's size; it arrives with the first loaded frame.
-                guard let naturalSize else { return nil }
-                initialSize = nil
-                return naturalSize
-            case .standard?, nil:
-                initialSize = nil
-                return nil
-            }
-        }
-
-        @objc private func fullScreenEnded(_ notification: Notification) {
-            guard notification.object as? NSWindow === window else { return }
-            scheduleFit()
-        }
-
-        @objc private func defaultsChanged(_ notification: Notification) {
-            let locked = Preferences.lockAspectRatio
-            guard locked != isAspectLocked else { return }
-            isAspectLocked = locked
-            needsFit = true
-            scheduleFit()
-        }
-
-        @objc private func liveResizeEnded(_ notification: Notification) {
-            guard let window, notification.object as? NSWindow === window,
-                !window.styleMask.contains(.fullScreen)
-            else { return }
-            Preferences.recordWindowSize(window.contentRect(forFrameRect: window.frame).size)
-        }
-
-        private func scheduleFit() {
-            DispatchQueue.main.async { [weak self] in self?.fitWindow() }
-        }
-
-        private func fitWindow() {
-            guard needsFit, let window, !window.styleMask.contains(.fullScreen),
-                let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame
-            else { return }
-            needsFit = false
-
-            // Setting resize increments also clears any aspect ratio lock.
-            window.contentResizeIncrements = NSSize(width: 1, height: 1)
-            guard let aspectRatio, isAspectLocked else {
-                windowMinimumSize.wrappedValue = minimumSize
-                window.contentMinSize = minimumSize
-                // Before the video loads there is nothing to size to; keep the initial size pending.
-                if aspectRatio != nil || initialSize == .last || requestedSize != nil,
-                    let target = takeTargetSize()
-                {
-                    resize(window, toContentSize: target, in: visibleFrame)
-                }
-                return
-            }
-
-            let oldFrame = window.frame
-            let windowContentSize = window.contentRect(forFrameRect: oldFrame).size
-            let targetSize = takeTargetSize()
-            if targetSize != nil { heldAxis = nil }
-            let currentSize = targetSize ?? windowContentSize
-            let availableSize = window.contentRect(forFrameRect: visibleFrame).size
-            let minimumWidth = max(minimumSize.width, minimumSize.height * aspectRatio)
-            let maximumWidth = min(availableSize.width, availableSize.height * aspectRatio)
-            // Some extreme aspect ratios cannot fit on screen at the minimum window size.
-            guard minimumWidth <= maximumWidth else {
-                windowMinimumSize.wrappedValue = minimumSize
-                return
-            }
-
-            let fittedWidth: CGFloat = switch heldAxis {
-            case .width: currentSize.width
-            case .height: currentSize.height * aspectRatio
-            case nil: min(currentSize.width, currentSize.height * aspectRatio)
-            }
-            let width = min(max(fittedWidth, minimumWidth), maximumWidth)
-            let size = NSSize(width: width, height: width / aspectRatio)
-            var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
-            frame.origin.x = min(
-                max(oldFrame.midX - frame.width / 2, visibleFrame.minX),
-                visibleFrame.maxX - frame.width
-            )
-            frame.origin.y = min(
-                max(oldFrame.midY - frame.height / 2, visibleFrame.minY),
-                visibleFrame.maxY - frame.height
-            )
-
-            let fittedMinimum = NSSize(width: minimumWidth, height: minimumWidth / aspectRatio)
-            // SwiftUI measures the minimum below the toolbar, while video fills the content rect.
-            windowMinimumSize.wrappedValue = NSSize(
-                width: fittedMinimum.width,
-                height: fittedMinimum.height - (windowContentSize.height - window.contentLayoutRect.height)
-            )
-            window.contentMinSize = fittedMinimum
-            window.contentAspectRatio = NSSize(width: aspectRatio, height: 1)
-            let animate = heldAxis != nil
-            let isExpanding = animate && (frame.width > oldFrame.width + 0.5 || frame.height > oldFrame.height + 0.5)
-            if isExpanding { onFillsBounds(true) }
-            window.setFrame(frame, display: true, animate: animate)
-            onFillsBounds(false)
-        }
-
-        private func resize(_ window: NSWindow, toContentSize size: NSSize, in visibleFrame: NSRect) {
-            let available = window.contentRect(forFrameRect: visibleFrame).size
-            let clamped = NSSize(
-                width: min(max(size.width, minimumSize.width), available.width),
-                height: min(max(size.height, minimumSize.height), available.height)
-            )
-            let oldFrame = window.frame
-            var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: clamped))
-            frame.origin.x = min(max(oldFrame.midX - frame.width / 2, visibleFrame.minX), visibleFrame.maxX - frame.width)
-            frame.origin.y = min(max(oldFrame.midY - frame.height / 2, visibleFrame.minY), visibleFrame.maxY - frame.height)
-            window.setFrame(frame, display: true)
-        }
-    }
+extension PlayerViewModel {
+    /// Identity for the window's player stack while one item hands over to the next.
+    var identity: ObjectIdentifier { ObjectIdentifier(self) }
 }

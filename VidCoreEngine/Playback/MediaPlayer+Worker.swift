@@ -56,6 +56,7 @@ extension MediaPlayer: PlaybackWorkerDelegate {
 
     func workerDidFailDemux(_ message: String) {
         guard playbackDirection == .forward, state == .playing || state == .paused else { return }
+        cancelPlaybackTransitions()
         state = .error(.decodingFailed(message))
         pendingPlay = false
         stopTimeUpdates()
@@ -76,6 +77,7 @@ extension MediaPlayer: PlaybackWorkerDelegate {
                 state == .playing, self.presentationEnd == presentationEnd else { return }
         }
         self.presentationEnd = nil
+        cancelPlaybackTransitions()
         state = .finished
         stopTimeUpdates()
         audioOutput.setPlaybackState(isPlaying: false, rate: playbackRate)

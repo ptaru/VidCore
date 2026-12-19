@@ -345,7 +345,8 @@ final class MKVTrackReader: NSObject, METrackReader, @unchecked Sendable {
                         model: model,
                         extradata: self.extradata,
                         width: self.width,
-                        height: self.height
+                        height: self.height,
+                        settings: formatReader?.codecSettings ?? .init()
                     )
                 )
             } else if mediaType == kCMMediaType_Audio {
@@ -487,7 +488,10 @@ final class MKVTrackReader: NSObject, METrackReader, @unchecked Sendable {
             }
         } else if mediaType == kCMMediaType_Audio {
             descParts.append("\(channelsValue)ch")
-            descParts.append("\(Int(sampleRateValue)) Hz")
+            if sampleRateValue.isFinite, sampleRateValue > 0 {
+                let clampedRate = min(sampleRateValue, Double(Int32.max))
+                descParts.append("\(Int(clampedRate)) Hz")
+            }
         }
         if !descParts.isEmpty {
             items.append(metadataItem(identifier: .commonIdentifierDescription, stringValue: descParts.joined(separator: ", ")))
@@ -522,7 +526,8 @@ final class MKVTrackReader: NSObject, METrackReader, @unchecked Sendable {
             trackReader: self,
             formatReader: formatReader,
             trackIndex: modelIndex,
-            targetPresentationSeconds: 0,
+            timeline: .decode,
+            targetPresentationSeconds: -Double.greatestFiniteMagnitude,
             snapshotAnchorPTS: nil,
             startIndexResolver: { _ in 0 },
             completionHandler: completionHandler
@@ -534,7 +539,8 @@ final class MKVTrackReader: NSObject, METrackReader, @unchecked Sendable {
             trackReader: self,
             formatReader: formatReader,
             trackIndex: modelIndex,
-            targetPresentationSeconds: nil,
+            timeline: .decode,
+            targetPresentationSeconds: .infinity,
             snapshotAnchorPTS: nil,
             startIndexResolver: { snapshot in snapshot.samples.count - 1 },
             completionHandler: completionHandler

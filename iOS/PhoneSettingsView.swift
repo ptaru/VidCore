@@ -171,11 +171,13 @@ private struct PhoneVideoSettingsView: View {
     @AppStorage("hardwareDecodeVP9") private var decodePlaybackVP9 = true
     @AppStorage("hardwareDecodeAV1") private var decodePlaybackAV1 = true
     @AppStorage("hardwareDecodeProRes") private var decodePlaybackProRes = true
+    @AppStorage("hardwareDecodeMPEG2") private var decodePlaybackMPEG2 = false
     @AppStorage("hardwareDecodeExportH264") private var decodeExportH264 = true
     @AppStorage("hardwareDecodeExportHEVC") private var decodeExportHEVC = true
     @AppStorage("hardwareDecodeExportVP9") private var decodeExportVP9 = false
     @AppStorage("hardwareDecodeExportAV1") private var decodeExportAV1 = true
     @AppStorage("hardwareDecodeExportProRes") private var decodeExportProRes = true
+    @AppStorage("hardwareDecodeExportMPEG2") private var decodeExportMPEG2 = false
     @AppStorage("hardwareEncodeH264") private var hardwareEncodeH264 = true
     @AppStorage("hardwareEncodeHEVC") private var hardwareEncodeHEVC = true
     @AppStorage("hardwareEncodeProRes") private var hardwareEncodeProRes = true
@@ -189,10 +191,10 @@ private struct PhoneVideoSettingsView: View {
         HStack {
             Text(name)
             Spacer()
-            Toggle("\(name) playback hardware decoding", isOn: playback)
+            Toggle("\(name) playback system decoding", isOn: playback)
                 .labelsHidden()
                 .frame(width: 64)
-            Toggle("\(name) export hardware decoding", isOn: export)
+            Toggle("\(name) export system decoding", isOn: export)
                 .labelsHidden()
                 .frame(width: 64)
         }
@@ -215,10 +217,11 @@ private struct PhoneVideoSettingsView: View {
                     decodeRow("AV1", playback: $decodePlaybackAV1, export: $decodeExportAV1)
                 }
                 decodeRow("ProRes", playback: $decodePlaybackProRes, export: $decodeExportProRes)
+                decodeRow("MPEG-2", playback: $decodePlaybackMPEG2, export: $decodeExportMPEG2)
             } header: {
-                Text("Hardware Decoding")
+                Text("System Decoding")
             } footer: {
-                Text("Hardware is usually faster and uses less power. Playback changes apply on the next file.")
+                Text("System decoders generally use hardware acceleration, improving performance and reducing power consumption. VP9 software decoding may be faster but uses more power. The system MPEG-2 decoder is software-based and performs worse than FFmpeg, so it is disabled by default. Playback changes apply on the next file.")
             }
             Section {
                 Toggle("H.264", isOn: $hardwareEncodeH264)
@@ -227,7 +230,7 @@ private struct PhoneVideoSettingsView: View {
             } header: {
                 Text("Hardware Encoding")
             } footer: {
-                Text("Hardware encoding is generally faster, but may produce larger files at the same quality.")
+                Text("Hardware encoding is generally faster and uses less power, but may produce larger files at the same quality. Disabling hardware encoding uses the system's software encoders instead.")
             }
             Section("Deinterlacing") {
                 VideoDeinterlaceControls(settings: $deinterlace)
@@ -246,11 +249,13 @@ private struct PhoneVideoSettingsView: View {
                     decodePlaybackVP9 = true
                     decodePlaybackAV1 = true
                     decodePlaybackProRes = true
+                    decodePlaybackMPEG2 = false
                     decodeExportH264 = true
                     decodeExportHEVC = true
                     decodeExportVP9 = false
                     decodeExportAV1 = true
                     decodeExportProRes = true
+                    decodeExportMPEG2 = false
                     hardwareEncodeH264 = true
                     hardwareEncodeHEVC = true
                     hardwareEncodeProRes = true
@@ -326,6 +331,8 @@ private struct PhoneSubtitleSettingsView: View {
     @State private var primary = Preferences.subtitleAppearance(secondary: false)
     @State private var secondary = Preferences.subtitleAppearance(secondary: true)
     @State private var previewSecondary = false
+    @State private var ocrCache = SubtitleOCRCache.summary()
+    @AppStorage(SubtitleOCRAccuracy.preferenceKey) private var ocrAccuracy = SubtitleOCRAccuracy.fast
 
     var body: some View {
         Form {
@@ -369,7 +376,34 @@ private struct PhoneSubtitleSettingsView: View {
                 SubtitleAppearanceControls(appearance: $secondary, defaultPosition: 1)
             }
             Section {
+                Picker("Recognition accuracy", selection: $ocrAccuracy) {
+                    Text("Fast").tag(SubtitleOCRAccuracy.fast)
+                    Text("Accurate").tag(SubtitleOCRAccuracy.accurate)
+                }
+                LabeledContent("Recognised subtitle cache") {
+                    HStack(spacing: 12) {
+                        Text(ocrCacheDescription)
+                            .foregroundStyle(.secondary)
+                        Button("Clear") {
+                            SubtitleOCRCache.clear()
+                            ocrCache = SubtitleOCRCache.summary()
+                        }
+                        .disabled(ocrCache.entryCount == 0)
+                    }
+                }
+            } header: {
+                Text("Search")
+            } footer: {
+                Text("Bitmap subtitles (PGS, VobSub) are recognised on this device. Fast is quicker; Accurate is slower but recognises more text and languages. Results are cached on disk for each option so future searches open straight away.")
+            }
+            if SpeechSubtitleSettings.isSupported {
+                SpeechSubtitleSettingsSection()
+            }
+            Section {
                 Button("Restore Defaults") {
+                    for key in SpeechSubtitleSettings.Key.all { UserDefaults.standard.removeObject(forKey: key) }
+                    UserDefaults.standard.removeObject(forKey: SubtitleOCRAccuracy.preferenceKey)
+                    ocrAccuracy = .fast
                     primary = SubtitleAppearance()
                     var second = SubtitleAppearance()
                     second.position = 1
@@ -377,12 +411,20 @@ private struct PhoneSubtitleSettingsView: View {
                 }
             }
         }
+        .onAppear { ocrCache = SubtitleOCRCache.summary() }
         .onChange(of: primary) { _, value in
             Preferences.setSubtitleAppearance(value, secondary: false)
         }
         .onChange(of: secondary) { _, value in
             Preferences.setSubtitleAppearance(value, secondary: true)
         }
+    }
+
+    private var ocrCacheDescription: String {
+        guard ocrCache.entryCount > 0 else { return "Empty" }
+        let tracks = ocrCache.entryCount == 1 ? "1 track" : "\(ocrCache.entryCount) tracks"
+        let size = ocrCache.totalBytes.formatted(.byteCount(style: .file))
+        return "\(tracks) · \(size)"
     }
 }
 
@@ -721,32 +763,29 @@ private struct PhoneAboutView: View {
         return build.isEmpty ? "Version \(short)" : "Version \(short) (\(build))"
     }
 
-    private var appIcon: UIImage? {
-        if let icon = UIImage(named: "AppIcon") { return icon }
-        let info = Bundle.main.infoDictionary
-        if let icons = info?["CFBundleIcons"] as? [String: Any],
-           let primary = icons["CFBundlePrimaryIcon"] as? [String: Any] {
-            if let name = primary["CFBundleIconName"] as? String,
-               let icon = UIImage(named: name) {
-                return icon
-            }
-            if let files = primary["CFBundleIconFiles"] as? [String] {
-                for name in files.reversed() {
-                    if let icon = UIImage(named: name) { return icon }
+    // Looking up the layered AppIcon by name can raise a UIKit exception.
+    // Read the generated PNG directly, bypassing the asset catalogue.
+    private static let appIcon: UIImage? = {
+        guard let icons = Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any],
+              let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+              let files = primary["CFBundleIconFiles"] as? [String] else { return nil }
+
+        for name in files.reversed() {
+            for suffix in ["@3x", "@2x", ""] {
+                if let path = Bundle.main.path(forResource: name + suffix, ofType: "png"),
+                   let image = UIImage(contentsOfFile: path) {
+                    return image
                 }
             }
         }
-        if let name = info?["CFBundleIconName"] as? String {
-            return UIImage(named: name)
-        }
         return nil
-    }
+    }()
 
     var body: some View {
         Form {
             Section {
                 VStack(spacing: 6) {
-                    if let appIcon {
+                    if let appIcon = Self.appIcon {
                         Image(uiImage: appIcon)
                             .resizable()
                             .scaledToFit()

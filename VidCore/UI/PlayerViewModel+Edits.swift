@@ -137,7 +137,7 @@ extension PlayerViewModel {
     /// Saves edits to a new file then marks them saved. Trim with rotation/flips is stream-copied;
     /// other picture changes open export options to re-encode. `completion` gets success.
     func save(window: NSWindow?, completion: ((Bool) -> Void)? = nil) {
-        guard canSave, !isTrimming else {
+        guard !didCleanup, canSave, !isTrimming else {
             completion?(false)
             return
         }
@@ -177,11 +177,23 @@ extension PlayerViewModel {
         }, onDismissed: {
             complete(true)
         })
-        Task {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
             // Re-encoding, or tracks the source can't copy, go through the export options.
-            if await !controller.save(window: window) {
-                if savingController === controller { savingController = nil }
-                if exportController == nil { exportController = controller }
+            let started = await controller.save(window: window)
+            guard let self else {
+                complete(false)
+                return
+            }
+            self.saveTask = nil
+            guard !self.didCleanup, !Task.isCancelled else {
+                if self.savingController === controller { self.savingController = nil }
+                complete(false)
+                return
+            }
+            if !started {
+                if self.savingController === controller { self.savingController = nil }
+                if self.exportController == nil { self.exportController = controller }
                 complete(false)
             }
         }

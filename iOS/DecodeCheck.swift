@@ -26,7 +26,7 @@ extension PhoneSession {
                 }
             }
             do {
-                try await player.load(url: url, playlistID: nil, discoverSidecarSubtitles: false)
+                try await player.load(url: url, titleID: nil, discoverSidecarSubtitles: false)
                 player.play()
                 try await Task.sleep(for: .milliseconds(650))
                 await player.seek(to: 0.25)

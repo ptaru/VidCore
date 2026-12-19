@@ -581,6 +581,40 @@ final class ExportIntegrationTests: XCTestCase {
         XCTAssertTrue(settings.processesPicturesIgnoringOrientation)
     }
 
+    func testExporterReuseAndOverlap() async throws {
+        var settings = ExportSettings()
+        settings.container = .gif
+        settings.size = .width(160)
+        settings.range = 0...1
+        settings.gif.frameRate = 10
+        let (output, _) = try existingFile("gif")
+        let exporter = MediaExporter(source: try await clip(), output: output, settings: settings)
+        let first = try await withThrowingTaskGroup(of: ExportOutcome?.self) { group in
+            for _ in 0..<2 {
+                group.addTask {
+                    do { return try await exporter.run { _ in } }
+                    catch ExportError.alreadyRunning { return nil }
+                }
+            }
+            var completed: [ExportOutcome] = []
+            for try await outcome in group {
+                if let outcome { completed.append(outcome) }
+            }
+            XCTAssertEqual(completed.count, 1)
+            return try XCTUnwrap(completed.first)
+        }
+        XCTAssertEqual(first.pictures, 10)
+        let second = try await exporter.run { progress in
+            if case .preparing = progress.phase {
+                XCTAssertEqual(progress.pictures, 0)
+                XCTAssertTrue(progress.stages.isEmpty)
+            }
+        }
+        XCTAssertEqual(second, first)
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(output as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetCount(source), second.pictures)
+    }
+
     func testGIFHasOneFramePerTick() async throws {
         var settings = ExportSettings()
         settings.container = .gif

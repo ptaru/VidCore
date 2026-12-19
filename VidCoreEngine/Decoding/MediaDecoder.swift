@@ -35,15 +35,16 @@ public final class MediaDecoder: @unchecked Sendable {
     public struct DiscTitle: Identifiable, Sendable {
         public let id: String
         public let duration: Double
-        public let playlistName: String
+        public let titleName: String
         public let angle: Int
     }
 
     public let discTitles: [DiscTitle]
-    public let selectedPlaylistID: String?
+    public let selectedTitleID: String?
     public let supportsDiscMenu: Bool
     public let discStreamsByPID: [Int: Int]
     let url: URL
+    let supportsSeeking: Bool
 
     var isClosed = false
 
@@ -119,23 +120,23 @@ public final class MediaDecoder: @unchecked Sendable {
         try self.init(url: url, videoStreamIndex: -1, hardware: hardware)
     }
 
-    public convenience init(url: URL, videoStreamIndex: Int, playlistID: String? = nil, hardware: HardwareCodecs? = nil) throws {
-        try self.init(url: url, videoStreamIndex: videoStreamIndex, presentation: .original, playlistID: playlistID, hardware: hardware)
+    public convenience init(url: URL, videoStreamIndex: Int, titleID: String? = nil, hardware: HardwareCodecs? = nil) throws {
+        try self.init(url: url, videoStreamIndex: videoStreamIndex, presentation: .original, titleID: titleID, hardware: hardware)
     }
 
     init(
         url: URL, videoStreamIndex: Int, presentation: VideoTrackInfo.Presentation = .original,
-        playlistID: String? = nil, hardware: HardwareCodecs? = nil, nativePlanarPlayback: Bool = false,
+        titleID: String? = nil, hardware: HardwareCodecs? = nil, nativePlanarPlayback: Bool = false,
         directSoftwarePictures: Bool = MediaDecoder.directSoftwarePicturesDefault
     ) throws {
         self.url = url
 
         let (demuxer, demuxerSummary) = try NativeMatroskaDemuxing.makeDemuxerWithSummary(
-            url: url, videoStreamIndex: Int32(videoStreamIndex), playlistID: playlistID)
+            url: url, videoStreamIndex: Int32(videoStreamIndex), titleID: titleID)
         self.discTitles = demuxer.discTitles.map {
-            DiscTitle(id: $0.identifier, duration: $0.duration, playlistName: $0.playlistName, angle: $0.angle)
+            DiscTitle(id: $0.identifier, duration: $0.duration, titleName: $0.titleName, angle: $0.angle)
         }
-        self.selectedPlaylistID = demuxer.selectedPlaylistID
+        self.selectedTitleID = demuxer.selectedTitleID
         self.supportsDiscMenu = demuxer.supportsDiscMenu
         self.discStreamsByPID = Dictionary(uniqueKeysWithValues: demuxer.streamIndicesByTransportPID().map {
             ($0.key.intValue, $0.value.intValue)
@@ -147,6 +148,7 @@ public final class MediaDecoder: @unchecked Sendable {
                 userInfo: [NSLocalizedDescriptionKey: "Failed to get media info"])
         }
 
+        supportsSeeking = url.isFileURL || info.networkSeekable
         self.chapters = demuxer.getChapters().map {
             MediaChapter(id: $0.chapterID, startTime: $0.startTime, title: $0.title)
         }.sorted { $0.startTime < $1.startTime }

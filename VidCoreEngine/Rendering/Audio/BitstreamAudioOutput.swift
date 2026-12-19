@@ -28,8 +28,9 @@ public struct BitstreamSource: @unchecked Sendable, Equatable {
 /// 48 kHz, `cec3`/`cc+3` 192 kHz, `mtc+`/`mtct` 768 kHz) for the IOProc to write FFmpeg spdif
 /// bursts. The device clock is master: re-anchor on drift, and close large gaps by dropping
 /// stale bursts or writing silence; non-1x rates and mute write silence.
-/// Sendable: `session` and `packer` belong to the `SystemAudioRenderer` actor; only
+/// Sendable: `session`, `packer`, and `isTerminated` are guarded by `sessionLock`;
 /// `revalidate()` (any thread) and the IOProc (Core Audio's thread) touch `state`, under its lock.
+/// Lock order when both are held: `sessionLock` before `state`.
 public final class BitstreamAudioOutput: @unchecked Sendable {
     public static let preferenceKey = "BitstreamAudioToReceiver"
 
@@ -72,12 +73,17 @@ public final class BitstreamAudioOutput: @unchecked Sendable {
         var listeners: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     }
 
+    private struct SessionState {
+        var session: Session?
+        var packer: FFmpegSpdifPacker?
+        var isTerminated = false
+    }
+
     private let synchronizer: AVSampleBufferRenderSynchronizer
     private let state = OSAllocatedUnfairLock(initialState: State())
+    private let sessionLock = OSAllocatedUnfairLock(uncheckedState: SessionState())
     private let anchorQueue = DispatchQueue(label: "com.player.BitstreamAudioOutput.anchor")
     private let listenerQueue = DispatchQueue(label: "com.player.BitstreamAudioOutput.listener")
-    private var session: Session?
-    private var packer: FFmpegSpdifPacker?
 
     /// Drift tolerated before the clock is re-anchored to the audio.
     private let anchorThreshold = 0.002
@@ -91,7 +97,7 @@ public final class BitstreamAudioOutput: @unchecked Sendable {
         // Hand the receiver back in its previous format if the app quits mid-playback.
         terminationObserver = NotificationCenter.default.addObserver(
             forName: Notification.Name("NSApplicationWillTerminateNotification"), object: nil, queue: nil
-        ) { [weak self] _ in self?.stop() }
+        ) { [weak self] _ in self?.terminate() }
     }
 
     deinit {
@@ -101,14 +107,16 @@ public final class BitstreamAudioOutput: @unchecked Sendable {
 
     /// Four-character code of the physical format in use, for diagnostics.
     var activeFormatName: String? {
-        session.map { Self.fourCC($0.format.mFormatID) }
+        sessionLock.withLockUnchecked { $0.session.map { Self.fourCC($0.format.mFormatID) } }
     }
 
-    var isActive: Bool { session != nil }
+    var isActive: Bool {
+        sessionLock.withLockUnchecked { $0.session != nil }
+    }
 
     /// Whether the session lost its device and the source must be routed again.
     var needsReroute: Bool {
-        session != nil && state.withLock { $0.isInvalidated }
+        sessionLock.withLockUnchecked { $0.session != nil } && state.withLock { $0.isInvalidated }
     }
 
     /// Seconds of packed audio waiting for the device.
@@ -124,8 +132,17 @@ public final class BitstreamAudioOutput: @unchecked Sendable {
 
     /// Takes the default output device for `source`. Returns false if it offers no matching format.
     func prepare(_ source: BitstreamSource) async -> Bool {
-        if let session, session.source == source { return true }
-        stop()
+        let shouldContinue = sessionLock.withLockUnchecked { state -> Bool in
+            if state.isTerminated { return false }
+            if let session = state.session, session.source == source { return false }
+            stopLocked(&state)
+            return true
+        }
+        if !shouldContinue {
+            return sessionLock.withLockUnchecked {
+                !$0.isTerminated && $0.session?.source == source
+            }
+        }
 
         guard let device = Self.defaultOutputDevice() else { return false }
         guard let (stream, streamIndex, format) = Self.findFormat(for: source, on: device) else {
@@ -154,28 +171,37 @@ public final class BitstreamAudioOutput: @unchecked Sendable {
         var newSession = Session(
             device: device, stream: stream, streamIndex: streamIndex, originalFormat: originalFormat,
             restoresMixing: restoresMixing, format: format, source: source, latency: latency)
-        state.withLock { state in
-            state.bursts.removeAll()
-            state.bytesPerSecond = format.mSampleRate * Double(format.mBytesPerFrame)
-            state.isInvalidated = false
-        }
-        self.packer = packer
 
-        var procID: AudioDeviceIOProcID?
-        let status = AudioDeviceCreateIOProcIDWithBlock(&procID, device, nil) {
-            [weak self] _, _, _, output, outputTime in
-            self?.render(into: output, at: outputTime, streamIndex: streamIndex, latency: latency)
+        let installed = sessionLock.withLockUnchecked { sessionState -> Bool in
+            guard !sessionState.isTerminated else { return false }
+            stopLocked(&sessionState)
+            state.withLock { state in
+                state.bursts.removeAll()
+                state.bytesPerSecond = format.mSampleRate * Double(format.mBytesPerFrame)
+                state.isInvalidated = false
+            }
+            sessionState.packer = packer
+
+            var procID: AudioDeviceIOProcID?
+            let status = AudioDeviceCreateIOProcIDWithBlock(&procID, device, nil) {
+                [weak self] _, _, _, output, outputTime in
+                self?.render(into: output, at: outputTime, streamIndex: streamIndex, latency: latency)
+            }
+            guard status == noErr, let procID, AudioDeviceStart(device, procID) == noErr else {
+                if let procID { AudioDeviceDestroyIOProcID(device, procID) }
+                sessionState.packer = nil
+                return false
+            }
+            newSession.ioProc = procID
+            newSession.listeners = watchDevice(device, stream: stream, format: format)
+            sessionState.session = newSession
+            state.withLock { $0.route = (device, stream, format) }
+            return true
         }
-        guard status == noErr, let procID, AudioDeviceStart(device, procID) == noErr else {
-            if let procID { AudioDeviceDestroyIOProcID(device, procID) }
+        guard installed else {
             Self.restore(device: device, stream: stream, format: originalFormat, mixing: restoresMixing)
-            self.packer = nil
             return false
         }
-        newSession.ioProc = procID
-        newSession.listeners = watchDevice(device, stream: stream, format: format)
-        session = newSession
-        state.withLock { $0.route = (device, stream, format) }
         NSLog("BitstreamAudioOutput: %@ on %@ at %.0f Hz",
               Self.fourCC(format.mFormatID), Self.name(of: device), format.mSampleRate)
         return true
@@ -183,8 +209,22 @@ public final class BitstreamAudioOutput: @unchecked Sendable {
 
     /// Releases the device and restores its previous format.
     func stop() {
-        guard let session else { return }
-        self.session = nil
+        sessionLock.withLockUnchecked { stopLocked(&$0) }
+    }
+
+    private func terminate() {
+        sessionLock.withLockUnchecked {
+            $0.isTerminated = true
+            stopLocked(&$0)
+        }
+    }
+
+    private func stopLocked(_ sessionState: inout SessionState) {
+        guard let session = sessionState.session else {
+            sessionState.packer = nil
+            return
+        }
+        sessionState.session = nil
         state.withLock { $0.route = nil }
         for (object, address, block) in session.listeners {
             var address = address
@@ -197,7 +237,7 @@ public final class BitstreamAudioOutput: @unchecked Sendable {
         Self.restore(
             device: session.device, stream: session.stream, format: session.originalFormat,
             mixing: session.restoresMixing)
-        packer = nil
+        sessionState.packer = nil
         state.withLock { $0.bursts.removeAll() }
     }
 
@@ -239,24 +279,28 @@ public final class BitstreamAudioOutput: @unchecked Sendable {
     // MARK: - Data
 
     func enqueue(_ packets: [FFmpegDemuxerPacket]) {
-        guard let packer else { return }
-        var bursts: [Burst] = []
-        let bytesPerSecond = state.withLock { $0.bytesPerSecond }
-        guard bytesPerSecond > 0 else { return }
-        for packet in packets {
-            guard let burst = packer.pack(packet), burst.presentationTime.isFinite else { continue }
-            bursts.append(Burst(
-                data: burst.data, presentationTime: burst.presentationTime,
-                duration: Double(burst.data.count) / bytesPerSecond))
+        let bursts: [Burst] = sessionLock.withLockUnchecked { sessionState in
+            guard let packer = sessionState.packer else { return [] }
+            let bytesPerSecond = state.withLock { $0.bytesPerSecond }
+            guard bytesPerSecond > 0 else { return [] }
+            var packed: [Burst] = []
+            for packet in packets {
+                guard let burst = packer.pack(packet), burst.presentationTime.isFinite else { continue }
+                packed.append(Burst(
+                    data: burst.data, presentationTime: burst.presentationTime,
+                    duration: Double(burst.data.count) / bytesPerSecond))
+            }
+            return packed
         }
         guard !bursts.isEmpty else { return }
-        let packed = bursts
-        state.withLock { $0.bursts.append(contentsOf: packed) }
+        state.withLock { $0.bursts.append(contentsOf: bursts) }
     }
 
     func flush() {
-        state.withLock { $0.bursts.removeAll() }
-        packer?.reset()
+        sessionLock.withLockUnchecked { sessionState in
+            state.withLock { $0.bursts.removeAll() }
+            sessionState.packer?.reset()
+        }
     }
 
     func setPlaybackState(isPlaying: Bool, rate: Double) {
@@ -524,10 +568,12 @@ public final class BitstreamAudioOutput: @unchecked Sendable {
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(object, &address, 0, nil, &size) == noErr, size > 0 else { return [] }
-        let count = Int(size) / MemoryLayout<T>.stride
+        let capacity = size
         let storage = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: 16)
         defer { storage.deallocate() }
         guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, storage) == noErr else { return [] }
+        guard size <= capacity else { return [] }
+        let count = Int(size) / MemoryLayout<T>.stride
         return (0..<count).map { storage.load(fromByteOffset: $0 * MemoryLayout<T>.stride, as: T.self) }
     }
 

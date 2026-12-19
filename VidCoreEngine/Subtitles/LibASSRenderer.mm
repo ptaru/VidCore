@@ -214,21 +214,20 @@ extern "C" {
         uint8_t a = 255 - (color & 0xFF); // opacity
 
         if (a > 0) {
-          for (int y = 0; y < curr->h; ++y) {
-            int dst_y = curr->dst_y + y;
-            if (dst_y < 0 || dst_y >= height)
-              continue;
-
-            uint8_t *src_line = curr->bitmap + y * curr->stride;
-            uint8_t *dst_line =
-                self->_pixelBuffer + (dst_y * width + curr->dst_x) * 4;
-
-            for (int x = 0; x < curr->w; ++x) {
-              int dst_x = curr->dst_x + x;
-              if (dst_x < 0 || dst_x >= width)
+          int xStart = MAX(0, -curr->dst_x);
+          int xEnd = MIN(curr->w, width - curr->dst_x);
+          if (xStart < xEnd) {
+            for (int y = 0; y < curr->h; ++y) {
+              int dst_y = curr->dst_y + y;
+              if (dst_y < 0 || dst_y >= height)
                 continue;
 
-              uint8_t src_alpha = src_line[x];
+              uint8_t *src_line = curr->bitmap + y * curr->stride;
+              uint8_t *dst_line =
+                  self->_pixelBuffer + (dst_y * width + curr->dst_x + xStart) * 4;
+
+              for (int x = xStart; x < xEnd; ++x) {
+                uint8_t src_alpha = src_line[x];
               if (src_alpha == 0) {
                 dst_line += 4;
                 continue;
@@ -251,6 +250,7 @@ extern "C" {
 
               dst_line += 4;
             }
+          }
           }
         }
       }

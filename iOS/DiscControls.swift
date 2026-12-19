@@ -9,7 +9,7 @@ typealias PlayerViewModel = PhoneSession
 extension PhoneSession {
     var url: URL { file ?? Bundle.main.bundleURL }
     var didCleanup: Bool { file == nil }
-    var selectedPlaylistID: String? { player.decoder?.selectedPlaylistID }
+    var selectedTitleID: String? { player.decoder?.selectedTitleID }
     var currentTime: Double { airPlay.isActive ? airPlay.currentTime : player.currentTime }
     var duration: Double { player.duration }
     var videoInfo: VideoInfo? { player.videoInfo }

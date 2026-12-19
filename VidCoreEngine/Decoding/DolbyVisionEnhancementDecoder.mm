@@ -663,8 +663,14 @@ std::optional<uint32_t> parameterSetID(const uint8_t *nal, size_t size) {
         outputs->pictures.push_back({key, keep, decoded ? CVPixelBufferRetain(image) : NULL});
       });
   CFRelease(sample);
-  // A picture whose output never arrives is marked unavailable by finishDecoding.
-  if (decodeStatus == kVTInvalidSessionErr) [self invalidateSession];
+  if (decodeStatus != noErr) {
+    if (keep) {
+      const auto it = _inFlightKeys.find(key);
+      if (it != _inFlightKeys.end()) _inFlightKeys.erase(it);
+    }
+    if (decodeStatus == kVTInvalidSessionErr) [self invalidateSession];
+    return NO;
+  }
   return YES;
 }
 

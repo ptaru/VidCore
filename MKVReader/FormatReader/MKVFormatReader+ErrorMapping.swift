@@ -38,8 +38,18 @@ extension MKVFormatReader {
                 userInfo: [NSLocalizedDescriptionKey: "Indexing cancelled"]
             )
         }
+        if error is CancellationError {
+            return NSError(
+                domain: NSCocoaErrorDomain,
+                code: NSUserCancelledError,
+                userInfo: [NSLocalizedDescriptionKey: "Indexing cancelled"]
+            )
+        }
         if (error as NSError).code == NSUserCancelledError {
             return error
+        }
+        if let meError = error as? MEError {
+            return meError
         }
         return MEError(.parsingFailure)
     }

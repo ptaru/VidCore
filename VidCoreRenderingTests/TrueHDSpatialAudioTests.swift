@@ -177,6 +177,19 @@ final class TrueHDSpatialAudioTests: XCTestCase {
         XCTAssertEqual(count * 1024, 160 * 1024 + encoder.delay)
     }
 
+    func testDTSProbeRejectsInvalidPacketsBeforeEncoderSetup() {
+        for layout in TrueHDLayout.allCases {
+            XCTAssertThrowsError(try SpatialAudioSession.probeDTS(Data(), layout: layout))
+            XCTAssertThrowsError(try SpatialAudioSession.probeDTS(Data(count: 65537), layout: layout))
+            let truncated = Data([0x7f, 0xfe, 0x80, 0x01])
+            XCTAssertThrowsError(try SpatialAudioSession.probeDTS(truncated, layout: layout)) { error in
+                guard case APACEncoder.Failure.decoder(512) = error else {
+                    return XCTFail("Unexpected DTS probe failure: \(error)")
+                }
+            }
+        }
+    }
+
     func testDTSRejectsTruncatedCoreBeforeEmittingAudio() throws {
         guard #available(macOS 26, *) else { throw XCTSkip("Requires APAC") }
         let stream = try SpatialAudioSession(floor: nil, codec: .dtsX)

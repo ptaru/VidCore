@@ -368,7 +368,7 @@ kernel void scalePlane(
 /// `matte` holds (alpha, edgeRibbon, shapeM, 0) at ROI resolution.
 kernel void removeWatermark(
     texture2d<float, access::read> picture [[texture(0)]],
-    texture2d<float, access::read> matte [[texture(1)]],
+    texture2d<float, access::sample> matte [[texture(1)]],
     texture2d<float, access::write> scratch [[texture(2)]],
     constant VideoDelogoParameters &p [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]
@@ -380,8 +380,10 @@ kernel void removeWatermark(
     if (pos.x >= picture.get_width() || pos.y >= picture.get_height()) {
         return;
     }
+    constexpr sampler matteSampler(coord::normalized, filter::linear, address::clamp_to_edge);
+    float2 uv = (float2(gid) + 0.5) / float2(p.size);
     float4 pixel = picture.read(pos);
-    float alpha = matte.read(gid).r;
+    float alpha = matte.sample(matteSampler, uv).r;
 
     float3 rgb = max(pixel.rgb, 0.0);
     if (alpha > 1e-4) {
@@ -403,7 +405,7 @@ kernel void removeWatermark(
 /// writing the refined ROI back into `picture`.
 kernel void refineWatermark(
     texture2d<float, access::read> scratch [[texture(0)]],
-    texture2d<float, access::read> matte [[texture(1)]],
+    texture2d<float, access::sample> matte [[texture(1)]],
     texture2d<float, access::write> picture [[texture(2)]],
     constant VideoDelogoParameters &p [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]]
@@ -415,7 +417,9 @@ kernel void refineWatermark(
     if (pos.x >= picture.get_width() || pos.y >= picture.get_height()) {
         return;
     }
-    float4 m = matte.read(gid);
+    constexpr sampler matteSampler(coord::normalized, filter::linear, address::clamp_to_edge);
+    float2 invSize = 1.0 / float2(p.size);
+    float4 m = matte.sample(matteSampler, (float2(gid) + 0.5) * invSize);
     float alpha = m.r;
     float edgeRibbon = m.g;
     if (alpha <= 1e-4 && edgeRibbon <= 0.02) {
@@ -436,7 +440,7 @@ kernel void refineWatermark(
             int sy = clamp(int(gid.y) + dy, 0, maxY);
             for (int dx = -2; dx <= 2; dx++) {
                 int sx = clamp(int(gid.x) + dx, 0, maxX);
-                float4 nm = matte.read(uint2(sx, sy));
+                float4 nm = matte.sample(matteSampler, (float2(sx, sy) + 0.5) * invSize);
                 float3 nrgb = scratch.read(uint2(sx, sy)).rgb;
                 float3 diff = nrgb - center;
                 float wCol = exp(-dot(diff, diff) * invTwoSigmaCol2);

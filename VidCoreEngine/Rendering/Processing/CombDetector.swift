@@ -46,12 +46,17 @@ struct CombResult: @unchecked Sendable {
 
 /// Counts combed blocks on the GPU. Frames go through ``measure(_:)`` in decode order;
 /// each is compared with the one before when they are neighbours.
-/// Sendable: immutable Metal objects; the previous frame is in `previous`, under its lock.
+/// Sendable: immutable Metal objects (`queue`, `pipeline`); `previous` and `textureCache`
+/// are in `state`, guarded by its lock.
 final class CombDetector: @unchecked Sendable {
+    private struct State {
+        var previous: VideoFrame?
+        let textureCache: CVMetalTextureCache
+    }
+
     private let queue: MTLCommandQueue
     private let pipeline: MTLComputePipelineState
-    private let textureCache: CVMetalTextureCache
-    private let previous = OSAllocatedUnfairLock<VideoFrame?>(uncheckedState: nil)
+    private let state: OSAllocatedUnfairLock<State>
 
     /// Matches `CombParameters` in Deinterlace.metal.
     private struct Parameters {
@@ -76,7 +81,7 @@ final class CombDetector: @unchecked Sendable {
         queue.label = "VidCore.CombDetection"
         self.queue = queue
         self.pipeline = pipeline
-        self.textureCache = cache
+        self.state = OSAllocatedUnfairLock(uncheckedState: State(previous: nil, textureCache: cache))
     }
 
     /// FFmpeg decoder names that cannot carry interlaced frames. HEVC can signal fields,
@@ -92,8 +97,10 @@ final class CombDetector: @unchecked Sendable {
 
     /// Forgets the previous frame, such as after a seek.
     func reset() {
-        previous.withLockUnchecked { $0 = nil }
-        CVMetalTextureCacheFlush(textureCache, 0)
+        state.withLockUnchecked { state in
+            state.previous = nil
+            CVMetalTextureCacheFlush(state.textureCache, 0)
+        }
     }
 
     /// Measures `frame`, or returns `nil` for pictures interlacing never applies to.
@@ -106,9 +113,9 @@ final class CombDetector: @unchecked Sendable {
         let buffer = frame.pixelBuffer
         let width = CVPixelBufferGetWidth(buffer)
         let height = CVPixelBufferGetHeight(buffer)
-        let last = previous.withLockUnchecked { state -> VideoFrame? in
-            defer { state = frame }
-            return state
+        let last = state.withLockUnchecked { state -> VideoFrame? in
+            defer { state.previous = frame }
+            return state.previous
         }
         // Interlaced formats stop at 1080 lines; Dolby Vision is always progressive.
         guard height >= 8, height <= 1088, frame.doviProfile == 0,
@@ -154,10 +161,12 @@ final class CombDetector: @unchecked Sendable {
         let blocks = Float(((width + 15) / 16) * ((height + 15) / 16))
         let hasNeighbour = neighbour != nil
         let previousBuffer = neighbour == nil ? nil : last?.pixelBuffer
-        // Cache textures are only valid while their CVMetalTexture is retained.
+        let cache = state.withLockUnchecked { $0.textureCache }
+        // Cache textures are only valid while their CVMetalTexture is retained, and the cache
+        // itself must outlive those textures when the completion handler tears down.
         let retained = Retained(
             counts: counts, previous: previousBuffer,
-            values: [frame, last as Any, currentTexture, neighbourTexture as Any])
+            values: [frame, last as Any, currentTexture, neighbourTexture as Any, cache])
         return await withCheckedContinuation { continuation in
             command.addCompletedHandler { command in
                 guard command.status == .completed else {
@@ -185,14 +194,18 @@ final class CombDetector: @unchecked Sendable {
 
     private func lumaTexture(_ buffer: CVPixelBuffer) -> CVMetalTexture? {
         let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
+        let height = CVPixelBufferGetHeightOfPlane(buffer, 0)
         // Stride includes decoder padding even for narrow 8-bit frames.
         guard let layout = PlaneFormat(CVPixelBufferGetPixelFormatType(buffer)) else { return nil }
         let format = layout.componentFormat(channels: 1)
         var texture: CVMetalTexture?
-        guard CVMetalTextureCacheCreateTextureFromImage(
-            kCFAllocatorDefault, textureCache, buffer, nil, format,
-            width, CVPixelBufferGetHeightOfPlane(buffer, 0), 0, &texture
-        ) == kCVReturnSuccess else { return nil }
+        let status = state.withLockUnchecked { state in
+            CVMetalTextureCacheCreateTextureFromImage(
+                kCFAllocatorDefault, state.textureCache, buffer, nil, format,
+                width, height, 0, &texture
+            )
+        }
+        guard status == kCVReturnSuccess else { return nil }
         return texture
     }
 }

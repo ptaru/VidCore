@@ -180,7 +180,7 @@ public final class MKVDemuxSession: @unchecked Sendable {
     /// Offset of the Cues element, for `cuedTextBlocks()`.
     let cuesOffset: Int64?
     /// Text subtitle blocks located exactly by Cues, per track; parsed lazily by `cuedTextBlocks()` on the serial owner.
-    var cuedTextBlockCache: [Int: [(cluster: Int64, relative: Int64)]]?
+    var cuedTextBlockCache: [Int: [CuedSubtitleBlockLocation]]?
     let videoTracks: Set<Int>
 
     private let abortLock = OSAllocatedUnfairLock(initialState: false)
@@ -242,7 +242,9 @@ public final class MKVDemuxSession: @unchecked Sendable {
             let element = try Self.readElementHeader(file, at: offset)
             guard element.id == ID.seekHead else { return }
             for (id, position) in try Self.parseSeekHead(readPayload(element)) {
-                seekPositions[id, default: []].append(segment.dataStart + position)
+                let (absolute, overflow) = segment.dataStart.addingReportingOverflow(position)
+                guard !overflow else { continue }
+                seekPositions[id, default: []].append(absolute)
             }
         }
 
@@ -703,13 +705,25 @@ public final class MKVDemuxSession: @unchecked Sendable {
                 sizes.append(value)
             }
         case 3: // EBML
-            var running = Int(try reader.readVINT().value)
+            if count == 1 {
+                let remaining = total - reader.offset
+                guard remaining >= 0 else { throw MKVDemuxError.invalidData("Lace sizes overrun the block") }
+                return [remaining]
+            }
+            let first = try reader.readVINT().value
+            guard first >= 0, first <= Int64(Int.max) else {
+                throw MKVDemuxError.invalidData("EBML lace size overflow")
+            }
+            var running = Int(first)
             sizes.append(running)
-            for _ in 0..<max(0, count - 2) {
+            for _ in 0..<(count - 2) {
                 let delta = try reader.readVINT()
                 let bias = (Int64(1) << (7 * delta.length - 1)) - 1
-                running += Int(delta.value - bias)
-                guard running >= 0 else { throw MKVDemuxError.invalidData("Negative EBML lace size") }
+                let (next, overflow) = running.addingReportingOverflow(Int(delta.value - bias))
+                guard !overflow, next >= 0 else {
+                    throw MKVDemuxError.invalidData(overflow ? "EBML lace size overflow" : "Negative EBML lace size")
+                }
+                running = next
                 sizes.append(running)
             }
         case 2: // Fixed
@@ -719,9 +733,15 @@ public final class MKVDemuxSession: @unchecked Sendable {
         default:
             throw MKVDemuxError.invalidData("Unknown lacing")
         }
-        let last = total - reader.offset - sizes.reduce(0, +)
-        guard last >= 0 else { throw MKVDemuxError.invalidData("Lace sizes overrun the block") }
-        sizes.append(last)
+        var remaining = total - reader.offset
+        guard remaining >= 0 else { throw MKVDemuxError.invalidData("Lace sizes overrun the block") }
+        for size in sizes {
+            guard size >= 0, size <= remaining else {
+                throw MKVDemuxError.invalidData("Lace sizes overrun the block")
+            }
+            remaining -= size
+        }
+        sizes.append(remaining)
         return sizes
     }
 
@@ -835,7 +855,12 @@ public final class MKVDemuxSession: @unchecked Sendable {
                                 cluster = Int64(value)
                             }
                         }
-                        if let track, let cluster { positions.append((track, segmentDataStart + cluster)) }
+                        if let track, let cluster {
+                            let (absolute, overflow) = segmentDataStart.addingReportingOverflow(cluster)
+                            if !overflow {
+                                positions.append((track, absolute))
+                            }
+                        }
                     }
                 }
                 guard let time, time <= UInt64(Int64.max / scale) else { return }

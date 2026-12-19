@@ -5,7 +5,7 @@ import VidCoreEngine
 enum TimelineThumbnails {
     /// Opens a separate thumbnail decoder and passes it with a thumbnail-sized capture function.
     nonisolated static func withThumbnailDecoder(
-        url: URL, streamIndex: Int, playlistID: String?, allowHDR: Bool = false,
+        url: URL, streamIndex: Int, titleID: String?, allowHDR: Bool = false,
         _ body: (MediaDecoder, (VideoFrame) -> CGImage?) async -> Void
     ) async {
         let hasSecurityScope = url.startAccessingSecurityScopedResource()
@@ -13,7 +13,7 @@ enum TimelineThumbnails {
             if hasSecurityScope { url.stopAccessingSecurityScopedResource() }
         }
         guard !Task.isCancelled,
-              let decoder = try? MediaDecoder(url: url, videoStreamIndex: streamIndex, playlistID: playlistID)
+              let decoder = try? MediaDecoder(url: url, videoStreamIndex: streamIndex, titleID: titleID)
         else { return }
         defer { decoder.close() }
         guard let renderer = RenderingEngine() else { return }

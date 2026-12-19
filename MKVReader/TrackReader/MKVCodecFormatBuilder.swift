@@ -11,6 +11,7 @@ enum MKVCodecFormatBuilder {
         let extradata: Data?
         let width: Int32
         let height: Int32
+        var settings = MCReaderCodecSettings()
     }
 
     struct AudioFormatRequest {
@@ -71,10 +72,18 @@ enum MKVCodecFormatBuilder {
             uniquingKeysWith: { _, new in new }
         )
 
+        // Keep container metadata standard. Route only the reader's compressed
+        // samples to the matching entries in Support/VideoDecoder.plist.
+        let outputType: CMVideoCodecType
+        switch codecType {
+        case kCMVideoCodecType_VP9 where !request.settings.standardVP9: outputType = 0x56433039 // VC09
+        case kCMVideoCodecType_AV1 where !request.settings.standardAV1: outputType = 0x56434131 // VCA1
+        default: outputType = codecType
+        }
         var formatDescription: CMFormatDescription?
         let status = CMVideoFormatDescriptionCreate(
             allocator: kCFAllocatorDefault,
-            codecType: codecType,
+            codecType: outputType,
             width: request.width,
             height: request.height,
             extensions: extensions as CFDictionary,
@@ -159,9 +168,15 @@ enum MKVCodecFormatBuilder {
         if formatID == kAudioFormatLinearPCM {
             let isFloat = MKVAudioFormatPolicy.isFloatingPointPCM(codecName: request.codecName)
             let isBigEndian = MKVAudioFormatPolicy.isBigEndianPCM(codecName: request.codecName)
-            let bits = max(8, request.model.audioBitDepth ?? (isFloat ? 32 : 16))
-            let bytesPerSample = max(1, bits / 8)
-            let bytesPerFrame = max(1, request.channelsValue) * bytesPerSample
+            let bits = request.model.audioBitDepth ?? (isFloat ? 32 : 16)
+            guard (8...64).contains(bits), bits % 8 == 0 else {
+                throw NSError(domain: NSOSStatusErrorDomain, code: Int(kCMFormatDescriptionError_InvalidParameter))
+            }
+            let bytesPerSample = bits / 8
+            let (bytesPerFrame, overflow) = max(1, request.channelsValue).multipliedReportingOverflow(by: bytesPerSample)
+            guard !overflow else {
+                throw NSError(domain: NSOSStatusErrorDomain, code: Int(kCMFormatDescriptionError_InvalidParameter))
+            }
             var flags = kAudioFormatFlagIsPacked
             if isFloat {
                 flags |= kAudioFormatFlagIsFloat
@@ -271,6 +286,7 @@ enum MKVCodecFormatBuilder {
             || fourccLower.starts(with: "dvhe") {
             return "hvcC"
         }
+        if fourccLower == "av01" { return "av1C" }
         if fourccLower.starts(with: "vp09") {
             return "vpcC"
         }

@@ -20,7 +20,7 @@ extension PhoneSession {
     var warnsAboutEdits: Bool {
         // Reading `defaultsRevision` observes changes to the Settings preference.
         _ = defaultsRevision
-        return isEdited && Preferences.warnAboutUnsavedEdits
+        return file?.isFileURL == true && isEdited && Preferences.warnAboutUnsavedEdits
     }
 
     /// The edits now. An open trim bar counts as the trim it opened with.
@@ -43,7 +43,7 @@ extension PhoneSession {
     }
 
     var canExport: Bool {
-        !discMenuActive && !isSwitchingDiscTitle && videoInfo != nil && duration.isFinite && duration > 0
+        file?.isFileURL == true && !discMenuActive && !isSwitchingDiscTitle && videoInfo != nil && duration.isFinite && duration > 0
     }
 
     var canSave: Bool { isEdited && canExport }
@@ -260,6 +260,7 @@ extension PhoneSession {
 
     /// Closes the document, asking first when there are unsaved edits.
     func requestClose() {
+        if openingNetwork { closeDocument?(); return }
         guard !busy, editPrompt == nil else { return }
         guard warnsAboutEdits else {
             closeDocument?()

@@ -13,7 +13,7 @@ extern "C" {
 #import "BluRayISO.h"
 #import "HDR10PlusLuminance.h"
 #import "DVDVideo.h"
-#import "DiscPlaylist.h"
+#import "DiscTitleDescriptor.h"
 #import "DolbyVisionLayerMuxer.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
@@ -302,7 +302,12 @@ static void ReleasePacketBackedBlockMemory(
 
 #pragma mark - Private Interface
 
+#include "HTTPByteSource.h"
+
 @interface FFmpegDemuxer ()
+@property(atomic, strong) VCHTTPSource *httpSource;
+@property(nonatomic, assign) AVIOContext *httpIO;
+@property(nonatomic, strong) NSProgress *openingProgress;
 @property(nonatomic, assign) AVFormatContext *formatContext;
 @property(nonatomic, assign) AVPacket *packet;
 @property(nonatomic, assign) int videoStreamIndex;
@@ -315,10 +320,10 @@ static void ReleasePacketBackedBlockMemory(
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *subtitleStreamIndices;
 
 @property(nonatomic, copy) NSString *filePath;
-@property(nonatomic, readwrite) NSArray<DiscPlaylist *> *discTitles;
-@property(nonatomic, readwrite, nullable) NSString *selectedPlaylistID;
+@property(nonatomic, readwrite) NSArray<DiscTitleDescriptor *> *discTitles;
+@property(nonatomic, readwrite, nullable) NSString *selectedTitleID;
 @property(nonatomic, readwrite) BOOL supportsDiscMenu;
-@property(nonatomic) DiscPlaylist *discPlaylist;
+@property(nonatomic) DiscTitleDescriptor *discTitle;
 @property(nonatomic, nullable) DVDVideoSession *dvdSession;
 @property(nonatomic, nullable) BluRayISOSession *blurayISOSession;
 @property(nonatomic, assign) AVIOContext *dvdIOContext;
@@ -332,7 +337,7 @@ static void ReleasePacketBackedBlockMemory(
 @property(nonatomic, strong, nullable) NSMutableArray<FFmpegDemuxerPacket *> *startupPackets;
 @property(nonatomic, assign) NSUInteger startupPacketIndex;
 
-- (BOOL)openFile:(NSURL *)url videoStreamIndex:(int)streamIndex playlistID:(NSString *)playlistID options:(AVDictionary **)options error:(NSError **)error;
+- (BOOL)openFile:(NSURL *)url videoStreamIndex:(int)streamIndex titleID:(NSString *)titleID options:(AVDictionary **)options error:(NSError **)error;
 - (BOOL)shouldInterruptIO;
 - (BOOL)attachNetworkIOForPath:(const char *)path;
 - (void)updateStreamDiscard;
@@ -463,14 +468,14 @@ static bool isDTSHDMasterAudio(const AVCodecParameters *parameters) {
 - (nullable instancetype)initWithURL:(NSURL *)url
                    videoStreamIndex:(int)streamIndex
                               error:(NSError **)error {
-  return [self initWithURL:url videoStreamIndex:streamIndex playlistID:nil error:error];
+  return [self initWithURL:url videoStreamIndex:streamIndex titleID:nil error:error];
 }
 
 - (nullable instancetype)initWithURL:(NSURL *)url
                    videoStreamIndex:(int)streamIndex
-                         playlistID:(NSString *)playlistID
+                         titleID:(NSString *)titleID
                               error:(NSError **)error {
-  return [self initWithURL:url videoStreamIndex:streamIndex playlistID:playlistID
+  return [self initWithURL:url videoStreamIndex:streamIndex titleID:titleID
              subtitlesOnly:NO options:NULL error:error];
 }
 
@@ -489,14 +494,14 @@ static bool isDTSHDMasterAudio(const AVCodecParameters *parameters) {
   if (companion) {
     av_dict_set(&options, "sub_name", companion.fileSystemRepresentation, 0);
   }
-  self = [self initWithURL:url videoStreamIndex:-1 playlistID:nil subtitlesOnly:YES options:&options error:error];
+  self = [self initWithURL:url videoStreamIndex:-1 titleID:nil subtitlesOnly:YES options:&options error:error];
   av_dict_free(&options);
   return self;
 }
 
 - (nullable instancetype)initWithURL:(NSURL *)url
                    videoStreamIndex:(int)streamIndex
-                         playlistID:(NSString *)playlistID
+                         titleID:(NSString *)titleID
                       subtitlesOnly:(BOOL)subtitlesOnly
                             options:(AVDictionary **)options
                               error:(NSError **)error {
@@ -520,7 +525,7 @@ static bool isDTSHDMasterAudio(const AVCodecParameters *parameters) {
     atomic_init(&_abortRequested, false);
     atomic_init(&_seekDeadline, 0);
 
-    if (![self openFile:url videoStreamIndex:streamIndex playlistID:playlistID options:options error:error]) {
+    if (![self openFile:url videoStreamIndex:streamIndex titleID:titleID options:options error:error]) {
       return nil;
     }
   }
@@ -559,8 +564,15 @@ static const AVInputFormat *sidecarInputFormat(NSURL *url) {
   return text.length && match.location != NSNotFound ? av_find_input_format("microdvd") : NULL;
 }
 
-- (BOOL)openFile:(NSURL *)url videoStreamIndex:(int)streamIndex playlistID:(NSString *)playlistID options:(AVDictionary **)options error:(NSError **)error {
-  _filePath = [url path];
+- (BOOL)openFile:(NSURL *)url videoStreamIndex:(int)streamIndex titleID:(NSString *)titleID options:(AVDictionary **)options error:(NSError **)error {
+  BOOL remote = !url.isFileURL;
+  NSString *scheme = url.scheme.lowercaseString;
+  BOOL rtsp = [scheme isEqual:@"rtsp"];
+  if (remote && (!url.host.length || (!rtsp && ![scheme isEqual:@"http"] && ![scheme isEqual:@"https"]) ||
+                 _subtitlesOnly || titleID))
+    DEMUXER_SET_ERROR_AND_CLOSE(error, 1001, @"Unsupported network location");
+  if (remote) _openingProgress = NSProgress.currentProgress;
+  _filePath = remote ? url.absoluteString : url.path;
   const char *filename = [_filePath UTF8String];
 
   _formatContext = avformat_alloc_context();
@@ -583,22 +595,22 @@ static const AVInputFormat *sidecarInputFormat(NSURL *url) {
   };
 
   NSNumber *isDirectory = nil;
-  [url getResourceValue:&isDirectory forKey:NSURLIsDirectoryKey error:nil];
-  DiscPlaylist *title = nil;
+  if (!remote) [url getResourceValue:&isDirectory forKey:NSURLIsDirectoryKey error:nil];
+  DiscTitleDescriptor *title = nil;
   NSURL *scriptURL = nil;
   AVDictionary *discOptions = NULL;
   if (!_subtitlesOnly && isDirectory.boolValue) {
-    _discTitles = [DiscPlaylist titlesInFolder:url includingPlaylist:playlistID];
+    _discTitles = [DiscTitleDescriptor titlesInFolder:url includingTitle:titleID];
     if (_discTitles.count > 0) {
-      if (playlistID) {
-        for (DiscPlaylist *candidate in _discTitles) {
-          if ([candidate.identifier caseInsensitiveCompare:playlistID] == NSOrderedSame) {
+      if (titleID) {
+        for (DiscTitleDescriptor *candidate in _discTitles) {
+          if ([candidate.identifier caseInsensitiveCompare:titleID] == NSOrderedSame) {
             title = candidate;
             break;
           }
         }
       } else {
-        for (DiscPlaylist *candidate in _discTitles) {
+        for (DiscTitleDescriptor *candidate in _discTitles) {
           if (candidate.angle == 1 && (!title || candidate.duration > title.duration)) {
             title = candidate;
           }
@@ -608,10 +620,10 @@ static const AVInputFormat *sidecarInputFormat(NSURL *url) {
         }
       }
       if (!title)
-        DEMUXER_SET_ERROR_AND_CLOSE(error, 1001, @"No playable Blu-ray or AVCHD playlist in this folder");
-      _selectedPlaylistID = title.identifier;
+        DEMUXER_SET_ERROR_AND_CLOSE(error, 1001, @"No playable Blu-ray or AVCHD title in this folder");
+      _selectedTitleID = title.identifier;
       _supportsDiscMenu = title.supportsHDMVMenu;
-      _discPlaylist = title;
+      _discTitle = title;
       scriptURL = [NSURL fileURLWithPath:[NSTemporaryDirectory()
           stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"ffconcat"]]];
       if (![title.concatScript writeToURL:scriptURL atomically:YES encoding:NSUTF8StringEncoding error:error]) {
@@ -623,7 +635,7 @@ static const AVInputFormat *sidecarInputFormat(NSURL *url) {
       av_dict_set(&discOptions, "protocol_whitelist", "file", 0);
     } else {
       NSError *dvdError = nil;
-      _dvdSession = [DVDVideoSession openURL:url playlistID:playlistID error:&dvdError];
+      _dvdSession = [DVDVideoSession openURL:url titleID:titleID error:&dvdError];
       if (!_dvdSession) {
         if (dvdError) {
           if (error) *error = dvdError;
@@ -633,9 +645,9 @@ static const AVInputFormat *sidecarInputFormat(NSURL *url) {
         DEMUXER_SET_ERROR_AND_CLOSE(error, 1001, @"No playable Blu-ray, AVCHD, or DVD-Video title in this folder");
       }
     }
-  } else if (!_subtitlesOnly && !isDirectory.boolValue && [DVDVideoSession isDVDImageURL:url]) {
+  } else if (!remote && !_subtitlesOnly && !isDirectory.boolValue && [DVDVideoSession isDVDImageURL:url]) {
     NSError *bdError = nil;
-    _blurayISOSession = [BluRayISOSession openURL:url playlistID:playlistID error:&bdError];
+    _blurayISOSession = [BluRayISOSession openURL:url titleID:titleID error:&bdError];
     if (bdError) {
       if (error) *error = bdError;
       [self close];
@@ -643,7 +655,7 @@ static const AVInputFormat *sidecarInputFormat(NSURL *url) {
     }
     if (!_blurayISOSession) {
       NSError *dvdError = nil;
-      _dvdSession = [DVDVideoSession openURL:url playlistID:playlistID error:&dvdError];
+      _dvdSession = [DVDVideoSession openURL:url titleID:titleID error:&dvdError];
       if (!_dvdSession) {
         DEMUXER_SET_ERROR_AND_CLOSE(error, 1001,
                                     dvdError.localizedDescription ?: @"No playable Blu-ray or DVD-Video title in this disc image");
@@ -656,7 +668,7 @@ static const AVInputFormat *sidecarInputFormat(NSURL *url) {
     inputFormat = av_find_input_format("concat");
   } else if (_blurayISOSession) {
     _discTitles = _blurayISOSession.titles;
-    _selectedPlaylistID = _blurayISOSession.selectedTitle.identifier;
+    _selectedTitleID = _blurayISOSession.selectedTitle.identifier;
     _supportsDiscMenu = _blurayISOSession.supportsDiscMenu;
     uint8_t *avioBuffer = static_cast<uint8_t *>(av_malloc(65536));
     if (!avioBuffer)
@@ -673,7 +685,7 @@ static const AVInputFormat *sidecarInputFormat(NSURL *url) {
     filename = "";
   } else if (_dvdSession) {
     _discTitles = _dvdSession.titles;
-    _selectedPlaylistID = _dvdSession.selectedTitle.identifier;
+    _selectedTitleID = _dvdSession.selectedTitle.identifier;
     _supportsDiscMenu = _dvdSession.supportsDiscMenu;
     uint8_t *avioBuffer = static_cast<uint8_t *>(av_malloc(65536));
     if (!avioBuffer)
@@ -688,11 +700,48 @@ static const AVInputFormat *sidecarInputFormat(NSURL *url) {
     _formatContext->flags |= AVFMT_FLAG_CUSTOM_IO;
     inputFormat = av_find_input_format("mpeg");
     filename = "";
+  } else if (remote) {
+    av_dict_set(&discOptions, "protocol_whitelist", rtsp ? "rtp,tcp,udp" : "http,https,tcp,tls,crypto", 0);
+    av_dict_set(&discOptions, "rw_timeout", "12000000", 0);
+    av_dict_set(&discOptions, "tls_verify", "1", 0);
+    if (rtsp) {
+      av_dict_set(&discOptions, "rtsp_transport", "tcp", 0);
+      av_dict_set(&discOptions, "timeout", "12000000", 0);
+    } else if (![@[@"m3u8", @"m3u", @"mpd"] containsObject:url.pathExtension.lowercaseString]) {
+      _httpSource = [[VCHTTPSource alloc] initWithURL:url];
+      __weak FFmpegDemuxer *owner = self;
+      _httpSource.interrupted = ^BOOL { return [owner shouldInterruptIO]; };
+      uint8_t probe[512];
+      int count = [_httpSource read:probe length:sizeof(probe)];
+      if (count < 0 && !_httpSource.useNativeProtocol)
+        DEMUXER_SET_ERROR_AND_CLOSE(error, 1001, @"Could not read the remote resource");
+      if (count < 0 || memmem(probe, count, "#EXTM3U", 7) || memmem(probe, count, "<MPD", 4)) {
+        [_httpSource stop];
+        self.httpSource = nil;
+      } else {
+        [_httpSource seek:0 whence:SEEK_SET];
+        const int capacity = 256 * 1024;
+        uint8_t *buffer = (uint8_t *)av_malloc(capacity);
+        if (buffer) _httpIO = avio_alloc_context(buffer, capacity, 0, (__bridge void *)_httpSource,
+            [](void *ctx, uint8_t *bytes, int size) -> int {
+              @autoreleasepool { return [(__bridge VCHTTPSource *)ctx read:bytes length:size]; }
+            }, nullptr, [](void *ctx, int64_t offset, int whence) -> int64_t {
+              return [(__bridge VCHTTPSource *)ctx seek:offset whence:whence];
+            });
+        if (!_httpIO) {
+          av_free(buffer);
+          DEMUXER_SET_ERROR_AND_CLOSE(error, 1001, @"Could not allocate network buffer");
+        }
+        _formatContext->pb = _httpIO;
+        _formatContext->flags |= AVFMT_FLAG_CUSTOM_IO;
+      }
+    }
   } else if (!_subtitlesOnly && !isDirectory.boolValue && isOnNetworkVolume(url)) {
     if (![self attachNetworkIOForPath:filename])
       DEMUXER_SET_ERROR_AND_CLOSE(error, 1001, @"Failed to open media file");
   }
-  int openResult = avformat_open_input(&_formatContext, filename, inputFormat, title ? &discOptions : options);
+  if (!remote && !title) _formatContext->protocol_whitelist = av_strdup("file,pipe,crypto");
+  int openResult = avformat_open_input(&_formatContext, filename, inputFormat, (title || remote) ? &discOptions : options);
   av_dict_free(&discOptions);
   if (scriptURL)
     [NSFileManager.defaultManager removeItemAtURL:scriptURL error:nil];
@@ -944,8 +993,12 @@ static const AVDOVIDecoderConfigurationRecord *doviConfigForStream(const AVStrea
   return YES;
 }
 
+- (NSDictionary<NSString *, NSNumber *> *)httpStatistics {
+  return self.httpSource.statistics;
+}
+
 - (BOOL)shouldInterruptIO {
-  if (atomic_load_explicit(&_abortRequested, memory_order_relaxed)) {
+  if (_openingProgress.isCancelled || atomic_load_explicit(&_abortRequested, memory_order_relaxed)) {
     return YES;
   }
   int64_t deadline = atomic_load_explicit(&_seekDeadline, memory_order_relaxed);
@@ -1036,7 +1089,7 @@ static const AVDOVIDecoderConfigurationRecord *doviConfigForStream(const AVStrea
     BOOL isAudio = pkt->stream_index == _audioStreamIndex;
     BOOL isSubtitle = pkt->stream_index == _subtitleStreamIndex ||
                       pkt->stream_index == _secondarySubtitleStreamIndex;
-    BOOL inClip = !_selectedPlaylistID || applyDiscClipRange(pkt, _formatContext->streams[pkt->stream_index]);
+    BOOL inClip = !_selectedTitleID || applyDiscClipRange(pkt, _formatContext->streams[pkt->stream_index]);
     if (inClip && (isVideo || isEnhancement || isAudio || isSubtitle)) {
       if (_enhancementStreamIndex >= 0) {
         AVPacket *cloned = av_packet_clone(pkt);
@@ -1295,10 +1348,10 @@ static const AVDOVIDecoderConfigurationRecord *doviConfigForStream(const AVStrea
     _videoInfo.duration = 0;
   }
 
-  if (_discPlaylist || _blurayISOSession || _dvdSession) {
+  if (_discTitle || _blurayISOSession || _dvdSession) {
     // Disc titles reach FFmpeg as a concat script or a custom I/O stream; name the disc instead.
-    BOOL camcorder = [_discPlaylist.identifier.pathExtension.lowercaseString isEqualToString:@"mpl"] ||
-                     [_discPlaylist.concatScript.lowercaseString containsString:@"/avchd/"];
+    BOOL camcorder = [_discTitle.identifier.pathExtension.lowercaseString isEqualToString:@"mpl"] ||
+                     [_discTitle.concatScript.lowercaseString containsString:@"/avchd/"];
     _videoInfo.formatName = _dvdSession ? @"DVD-Video" : camcorder ? @"AVCHD" : @"Blu-ray";
   } else if (_formatContext->iformat) {
     const char *name = _formatContext->iformat->long_name
@@ -1331,6 +1384,10 @@ static const AVDOVIDecoderConfigurationRecord *doviConfigForStream(const AVStrea
     _videoInfo.audioSampleRate = audioStream->codecpar->sample_rate;
     _videoInfo.audioChannels = audioStream->codecpar->ch_layout.nb_channels;
   }
+  const char *format = _formatContext->iformat->name;
+  _videoInfo.networkSeekable = _videoInfo.duration > 0 &&
+      ((_formatContext->pb && (_formatContext->pb->seekable & AVIO_SEEKABLE_NORMAL)) ||
+       !strcmp(format, "hls") || !strcmp(format, "dash"));
 }
 
 #pragma mark - Metadata
@@ -1341,7 +1398,7 @@ static const AVDOVIDecoderConfigurationRecord *doviConfigForStream(const AVStrea
 
 - (NSDictionary<NSNumber *, NSNumber *> *)streamIndicesByTransportPID {
   NSMutableDictionary *indices = [NSMutableDictionary dictionary];
-  if ((_discPlaylist || _blurayISOSession || _dvdSession) && _formatContext) {
+  if ((_discTitle || _blurayISOSession || _dvdSession) && _formatContext) {
     for (unsigned i = 0; i < _formatContext->nb_streams; ++i) {
       const AVStream *stream = _formatContext->streams[i];
       if (stream->id > 0)
@@ -1481,7 +1538,7 @@ static const AVDOVIDecoderConfigurationRecord *doviConfigForStream(const AVStrea
 
   NSMutableDictionary *config = [NSMutableDictionary dictionary];
 
-  if (_discPlaylist)
+  if (_discTitle)
     config[@"discClipRanges"] = @YES;
 
   if (_videoStreamIndex >= 0) {
@@ -1725,7 +1782,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   return YES;
 }
 
-// Use a separate MPEG-TS demuxer for the indexed clip and resume the regular playlist
+// Use a separate MPEG-TS demuxer for the indexed clip and resume the regular title
 // demuxer at the following edit; stream indices remain those of the title.
 - (int)readTitlePacket:(AVPacket *)packet {
   if (_indexedEndOfTitle)
@@ -1784,7 +1841,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   _indexedPoint = nil;
   if (_layerMuxer)
     _layerMuxer->reset();
-  if (next >= llround(_discPlaylist.duration * AV_TIME_BASE)) {
+  if (next >= llround(_discTitle.duration * AV_TIME_BASE)) {
     _indexedEndOfTitle = YES;
     return AVERROR_EOF;
   }
@@ -1929,7 +1986,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
                       _packet->stream_index == _secondarySubtitleStreamIndex ||
                       (_subtitlesOnly && _formatContext->streams[_packet->stream_index]->codecpar->codec_type ==
                                              AVMEDIA_TYPE_SUBTITLE);
-    if (!fromStartup && _discPlaylist && (isVideo || isEnhancement || isAudio || isSubtitle) &&
+    if (!fromStartup && _discTitle && (isVideo || isEnhancement || isAudio || isSubtitle) &&
         !applyDiscClipRange(_packet, _formatContext->streams[_packet->stream_index])) {
       av_packet_unref(_packet);
       continue;
@@ -2023,7 +2080,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   _indexedPoint = nil;
   _indexedEndOfTitle = NO;
   DiscSeekPoint *point = _videoStreamIndex >= 0
-      ? [_discPlaylist seekPointAtTime:seconds videoPID:_formatContext->streams[reference]->id] : nil;
+      ? [_discTitle seekPointAtTime:seconds videoPID:_formatContext->streams[reference]->id] : nil;
   if (point && [self openIndexedClip:point reference:reference]) {
     _startupPackets = nil;
     _startupPacketIndex = 0;
@@ -2071,7 +2128,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
 
 - (double)nextKeyframeTimeAfter:(double)seconds {
   if (!_formatContext || _videoStreamIndex < 0 || !isfinite(seconds) ||
-      _blurayISOSession || _dvdSession || _discPlaylist || _indexedClip) {
+      _blurayISOSession || _dvdSession || _discTitle || _indexedClip) {
     return NAN;
   }
   AVStream *stream = _formatContext->streams[_videoStreamIndex];
@@ -2099,7 +2156,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
 /// latest two blocks at/before `seconds`, so overlapping cues are kept. -INFINITY when no
 /// block falls in the lookback, NAN when the stream has no index.
 - (double)subtitleIndexedScanStartForStream:(int)index time:(double)seconds lookback:(double)lookback {
-  if (index < 0 || !_formatContext || index >= (int)_formatContext->nb_streams || _discPlaylist ||
+  if (index < 0 || !_formatContext || index >= (int)_formatContext->nb_streams || _discTitle ||
       _blurayISOSession || _dvdSession || _indexedClip) {
     return NAN;
   }
@@ -2147,7 +2204,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
                                                      to:(double)end
                                                lookback:(double)lookback
                                               byteLimit:(int64_t)byteLimit {
-  if (_subtitleStreamIndex < 0 && _secondarySubtitleStreamIndex < 0) return @[];
+  if (!_formatContext || (_subtitleStreamIndex < 0 && _secondarySubtitleStreamIndex < 0)) return @[];
   // Indexed subtitle tracks locate their blocks, so scan starts at cues that can still be
   // showing rather than reading the whole video lookback.
   double scanStart = seconds - lookback;
@@ -2186,7 +2243,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
     if (result < 0) break;
     bytes += _packet->size;
     int index = _packet->stream_index;
-    if (_discPlaylist && !applyDiscClipRange(_packet, _formatContext->streams[index])) {
+    if (_discTitle && !applyDiscClipRange(_packet, _formatContext->streams[index])) {
       av_packet_unref(_packet);
       continue;
     }
@@ -2206,6 +2263,35 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
     }
     av_packet_unref(_packet);
   }
+  return packets;
+}
+
+- (NSArray<FFmpegDemuxerPacket *> *)allSubtitlePacketsForStream:(int)streamIndex {
+  if (!_formatContext || streamIndex < 0 || streamIndex >= (int)_formatContext->nb_streams) return @[];
+  if (_formatContext->streams[streamIndex]->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) return @[];
+
+  for (unsigned int i = 0; i < _formatContext->nb_streams; i++) {
+    _formatContext->streams[i]->discard = ((int)i == streamIndex) ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+  }
+
+  NSMutableArray<FFmpegDemuxerPacket *> *packets = [NSMutableArray array];
+  if ([self seekToTime:0] >= 0) {
+    while (![self shouldInterruptIO]) {
+      int result = [self readTitlePacket:_packet];
+      if (result == AVERROR(EAGAIN)) continue;
+      if (result < 0) break;
+      if (_packet->stream_index == streamIndex) {
+        if (_discTitle && !applyDiscClipRange(_packet, _formatContext->streams[streamIndex])) {
+          av_packet_unref(_packet);
+          continue;
+        }
+        [packets addObject:[self createPacketFromAV:_packet isVideo:NO isAudio:NO isSubtitle:YES]];
+      }
+      av_packet_unref(_packet);
+    }
+  }
+
+  [self updateStreamDiscard];
   return packets;
 }
 
@@ -2365,7 +2451,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   avformat_close_input(&_indexedClip);
   _indexedPoint = nil;
   _indexedEndOfTitle = NO;
-  _discPlaylist = nil;
+  _discTitle = nil;
   if (_packet) {
     av_packet_free(&_packet);
     _packet = NULL;
@@ -2379,6 +2465,12 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   if (_dvdIOContext) {
     av_freep(&_dvdIOContext->buffer);
     avio_context_free(&_dvdIOContext);
+  }
+  [_httpSource stop];
+  self.httpSource = nil;
+  if (_httpIO) {
+    av_freep(&_httpIO->buffer);
+    avio_context_free(&_httpIO);
   }
   if (_networkIOContext) {
     delete static_cast<NetworkFileIO *>(_networkIOContext->opaque);
@@ -2400,6 +2492,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   _enhancementStreamIndex = -1;
   _audioStreamIndex = -1;
   _subtitleStreamIndex = -1;
+  _secondarySubtitleStreamIndex = -1;
 }
 
 - (nullable NSArray<FFmpegSubtitleTrackInfo *> *)getSubtitleTracks {

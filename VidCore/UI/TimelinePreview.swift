@@ -52,21 +52,21 @@ struct TimelinePreview: View {
         .playbackControlBackground(in: RoundedRectangle(cornerRadius: 16))
         .shadow(color: .black.opacity(0.17), radius: 14, y: 3)
         .scaleEffect(x: stretch, y: 1 / stretch, anchor: .bottom)
-        // Advance independently of the insertion transaction, even if AppKit batches mouse events.
         .scaleEffect(reduceMotion ? 1 : 0.35 + 0.65 * reveal, anchor: .bottom)
         .opacity(reveal)
-        .task {
-            let start = CACurrentMediaTime()
-            while !Task.isCancelled && reveal < 1 {
-                do { try await Task.sleep(for: .milliseconds(8)) } catch { return }
-                reveal = min(1, (CACurrentMediaTime() - start) / 0.12)
-            }
+        .onAppear {
+            withAnimation(.linear(duration: 0.12)) { reveal = 1 }
         }
         .task(id: x) {
             guard !reduceMotion else { return }
             spring.move(to: x)
-            while !Task.isCancelled && spring.step() {
-                try? await Task.sleep(for: .milliseconds(8))
+            withAnimation(.easeOut(duration: 0.04)) {
+                spring.displacement = min(0.11, max(-0.09, spring.velocity / 60))
+            }
+            do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(.interpolatingSpring(mass: 1, stiffness: 143, damping: 10.5)) {
+                spring.displacement = 0
             }
         }
     }
@@ -80,17 +80,17 @@ struct TimelinePreview: View {
         defer { output.finish() }
         do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
         await Self.decode(url: viewModel.url, stream: decoder.selectedVideoStreamIndex,
-                          playlist: viewModel.selectedPlaylistID, times: times) { result in
+                          title: viewModel.selectedTitleID, times: times) { result in
             if !Task.isCancelled, let result { image = result }
         }
     }
 
     @concurrent
     private static func decode(
-        url: URL, stream: Int, playlist: String?, times: AsyncStream<FrameRequest>,
+        url: URL, stream: Int, title: String?, times: AsyncStream<FrameRequest>,
         display: @MainActor @Sendable (CGImage?) -> Void
     ) async {
-        await TimelineThumbnails.withThumbnailDecoder(url: url, streamIndex: stream, playlistID: playlist, allowHDR: true) { decoder, capture in
+        await TimelineThumbnails.withThumbnailDecoder(url: url, streamIndex: stream, titleID: title, allowHDR: true) { decoder, capture in
             for await request in times {
                 guard !Task.isCancelled else { return }
                 let frame = await TimelineThumbnails.thumbnailFrame(decoder, at: request.time, accurate: request.accurate)
@@ -103,11 +103,10 @@ struct TimelinePreview: View {
 
 private struct PreviewSpring {
     var displacement = 0.0
-    private var velocity = 0.0
+    var velocity = 0.0
     private var pointerVelocity = 0.0
     private var lastX: CGFloat?
     private var lastMove = 0.0
-    private var lastStep = 0.0
 
     mutating func move(to x: CGFloat) {
         let now = CACurrentMediaTime()
@@ -115,20 +114,10 @@ private struct PreviewSpring {
         guard dt > 0.001 else { return }
         if let lastX {
             let speed = (x - lastX) / dt
-            velocity += 0.00512 * (speed - pointerVelocity)
+            velocity = 0.00512 * (speed - pointerVelocity)
             pointerVelocity = speed
         }
         lastX = x
         lastMove = now
-    }
-
-    mutating func step() -> Bool {
-        let now = CACurrentMediaTime()
-        let dt = min(now - lastStep, 1.0 / 30)
-        lastStep = now
-        let omega = 11.94
-        velocity -= (2 * 0.44 * omega * velocity + omega * omega * displacement) * dt
-        displacement = min(0.11, max(-0.09, displacement + velocity * dt))
-        return abs(displacement) > 0.0005 || abs(velocity) > 0.0005
     }
 }

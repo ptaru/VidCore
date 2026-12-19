@@ -28,6 +28,14 @@ enum MKVReorderDepthParser {
         if isMPEG2(codecUpper) {
             return Result(maxReorderFrames: 2, debugReason: "mpeg2-default")
         }
+        // AV1 Matroska blocks carry temporal units in presentation order.
+        // Hidden references within a unit do not reorder visible samples.
+        if codecUpper == "V_AV1" || codecUpper == "AV01" {
+            return Result(maxReorderFrames: 0, debugReason: "av1-temporal-unit")
+        }
+        if codecUpper == "V_VP8" || codecUpper == "VP08" {
+            return Result(maxReorderFrames: 0, debugReason: "vp8-no-reorder")
+        }
         if isVP9(codecUpper) {
             return Result(maxReorderFrames: 0, debugReason: "vp9-no-reorder")
         }

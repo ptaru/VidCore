@@ -25,6 +25,13 @@ enum ExportCommand {
           --video-stream <n>         The video stream to export (a stream index).
           --audio <all|none|n,n>     Audio streams to copy. Default all.
           --subtitles <all|none|n,n> Subtitle streams to copy. Default none.
+          --speech-subtitles <n,n>   Add text subtitles generated from these audio streams' speech
+                                     (macOS 26+). Only the exported range is transcribed.
+          --recognise-subtitles <n,n>
+                                     Add text tracks recognised from these bitmap (PGS, VobSub)
+                                     subtitle streams.
+          --speech-jobs <n>          Parallel speech recognisers. Default suits this Mac.
+          --speech-mix               Transcribe the whole mix, not the centre channel of surround.
 
         Picture
           --processing <file.json>   Processing settings as JSON (see `vidcore-cli processing-template`).
@@ -200,6 +207,18 @@ enum ExportCommand {
         settings.videoStreamIndex = try arguments.value("video-stream", as: { Int($0) }, expected: "a stream index")
         if let audio = try arguments.value("audio") { settings.audio = try trackSelection(audio, "audio") }
         if let subtitles = try arguments.value("subtitles") { settings.subtitles = try trackSelection(subtitles, "subtitles") }
+        if let speech = try arguments.value("speech-subtitles") {
+            settings.textSubtitles += try streamIndices(speech, "speech-subtitles").map { .init(.speech(audioStreamIndex: $0)) }
+        }
+        if let recognise = try arguments.value("recognise-subtitles") {
+            settings.textSubtitles += try streamIndices(recognise, "recognise-subtitles")
+                .map { .init(.recognised(subtitleStreamIndex: $0)) }
+        }
+        if let jobs = try arguments.value("speech-jobs", as: { Int($0) }, expected: "a number of jobs") {
+            guard jobs > 0 else { throw UsageError("--speech-jobs must be at least 1.") }
+            settings.speech.jobs = jobs
+        }
+        if arguments.flag("speech-mix") { settings.speech.preferCentreChannel = false }
 
         // The app's hardware choices unless ignored, overridden by flags.
         let appSettings = arguments.flag("ignore-app-settings") ? nil : AppEnvironment.settings()
@@ -210,6 +229,7 @@ enum ExportCommand {
             settings.hardware.decodeVP9 = false
             settings.hardware.decodeAV1 = false
             settings.hardware.decodeProRes = false
+            settings.hardware.decodeMPEG2 = false
         }
         if arguments.flag("software-encode") {
             settings.hardware.encodeH264 = false
@@ -289,6 +309,14 @@ enum ExportCommand {
         try arguments.set(&geometry.aspectRatio, "aspect")
     }
 
+    private static func streamIndices(_ text: String, _ name: String) throws -> [Int] {
+        let indices = text.split(separator: ",").map { Int($0.trimmingCharacters(in: .whitespaces)) }
+        guard !indices.isEmpty, indices.allSatisfy({ $0 != nil }) else {
+            throw UsageError("--\(name) takes stream indices like 1,3.")
+        }
+        return indices.compactMap { $0 }
+    }
+
     private static func trackSelection(_ text: String, _ name: String) throws -> ExportTrackSelection {
         switch text.lowercased() {
         case "all": return .all
@@ -357,6 +385,12 @@ extension ExportCommand {
             if let lut = processing.sdrLUT { stages.append("SDR LUT \(lut)") }
             if let lut = processing.hdrLUT { stages.append("HDR LUT \(lut)") }
             if !stages.isEmpty { lines.append("  Processing: \(stages.joined(separator: ", "))") }
+            for text in settings.textSubtitles {
+                switch text.source {
+                case .speech(let index): lines.append("  Subtitles generated from the speech of stream \(index)")
+                case .recognised(let index): lines.append("  Subtitles recognised from stream \(index)")
+                }
+            }
             if settings.videoCodec != .copy, let note = source.reconstructionNote(
                 color: settings.color(for: source), hasFullEnhancementLayer: traits?.dolbyVisionFEL) {
                 lines.append("  \(note)")

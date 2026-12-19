@@ -41,6 +41,7 @@ final class MediaDocument: UIDocument {
 final class PlayerDocumentViewController: UIDocumentViewController {
     private let session = PhoneSession()
     private var host: PlayerHostingController?
+    private var networkPresented = false
     private weak var loadedDocument: MediaDocument?
     private weak var presentedSettings: UIViewController?
     private var playerVisible: UIViewController? { host?.view.isHidden == false ? host : nil }
@@ -52,6 +53,11 @@ final class PlayerDocumentViewController: UIDocumentViewController {
         super.viewDidLoad()
         session.closeDocument = { [weak self] in self?.closeDocument() }
         session.openDroppedDocument = { [weak self] url in self?.presentMedia(at: url) }
+        session.pictureInPicture.onRestoreUserInterface = { [weak self] in
+            guard let self else { return }
+            if self.host?.view.isHidden == true { self.setPlayerVisible(true) }
+            self.view.layoutIfNeeded()
+        }
         launchOptions.title = "VidCore"
         launchOptions.background.backgroundColor = UIColor(
             red: 0x01 / 255, green: 0x4A / 255, blue: 0x99 / 255, alpha: 1)
@@ -60,14 +66,17 @@ final class PlayerDocumentViewController: UIDocumentViewController {
         let browser = launchOptions.browserViewController
         browser.allowsDocumentCreation = false
         browser.allowsPickingMultipleItems = false
-        // Settings stays reachable here when the launch view's buttons are repurposed.
-        browser.additionalTrailingNavigationBarButtonItems = [
-            UIBarButtonItem(
-                title: "Settings",
-                image: UIImage(systemName: "gearshape"),
-                primaryAction: UIAction { [weak self] _ in self?.presentSettings() }
-            ),
-        ]
+        let settingsItem = UIBarButtonItem(
+            image: UIImage(systemName: "gearshape"),
+            style: .plain,
+            target: self,
+            action: #selector(presentSettings)
+        )
+        settingsItem.menuRepresentation = UIAction (
+            title: "Settings",
+            image: UIImage(systemName: "gearshape")
+        ) { [weak self] _ in self?.presentSettings() }
+        browser.additionalLeadingNavigationBarButtonItems = [settingsItem]
         loadCurrentDocument()
     }
 
@@ -83,12 +92,87 @@ final class PlayerDocumentViewController: UIDocumentViewController {
         } else {
             launchOptions.primaryAction = nil
         }
-        launchOptions.secondaryAction = UIAction(
-            title: "Settings"
-        ) { [weak self] _ in
-            self?.presentSettings()
+        launchOptions.secondaryAction = UIAction(title: "Open Network Location") { [weak self] _ in
+            self?.promptForNetworkLocation()
         }
     }
+
+    private static func networkURL(_ text: String?) -> URL? {
+        guard let text, let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              ["http", "https", "rtsp"].contains(url.scheme?.lowercased() ?? ""),
+              url.host?.isEmpty == false else { return nil }
+        return url
+    }
+
+    private func promptForNetworkLocation() {
+        let prompt = UIAlertController(title: "Open Network Location",
+                                       message: "Enter an HTTP, HTTPS or RTSP address.", preferredStyle: .alert)
+        let open = UIAlertAction(title: "Open", style: .default) { [weak self, weak prompt] _ in
+            guard let prompt, let url = Self.networkURL(prompt.textFields?.first?.text) else { return }
+            // UIKit dismisses an alert when its action fires. Wait for that transition
+            // before presenting the full-screen player from the launch controller.
+            if let transition = prompt.transitionCoordinator,
+               transition.animate(alongsideTransition: nil, completion: { _ in self?.playNetworkLocation(url) }) {
+                return
+            }
+            if prompt.presentingViewController != nil {
+                prompt.dismiss(animated: true) { self?.playNetworkLocation(url) }
+            } else {
+                self?.playNetworkLocation(url)
+            }
+        }
+        open.isEnabled = false
+        prompt.addTextField { field in
+            field.placeholder = "https://example.com/video.mkv"
+            field.keyboardType = .URL
+            field.autocorrectionType = .no
+            field.autocapitalizationType = .none
+            field.smartQuotesType = .no
+            field.smartDashesType = .no
+            field.returnKeyType = .go
+            field.addAction(UIAction { [weak field] _ in
+                open.isEnabled = Self.networkURL(field?.text) != nil
+            }, for: .editingChanged)
+        }
+        prompt.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        prompt.addAction(open)
+        prompt.preferredAction = open
+        (presentedViewController ?? self).present(prompt, animated: true)
+    }
+
+    // The document browser owns the launch screen. Cover it while playing a URL,
+    // without creating a UIDocument or granting the URL access to local files.
+    private func playNetworkLocation(_ url: URL) {
+        guard !networkPresented, document == nil else { return }
+        let controller = host ?? PlayerHostingController(session: session)
+        if controller.parent != nil {
+            controller.willMove(toParent: nil)
+            controller.view.removeFromSuperview()
+            controller.removeFromParent()
+        }
+        host = controller
+        networkPresented = true
+        controller.view.backgroundColor = .black
+        controller.view.isHidden = false
+        controller.modalPresentationStyle = .fullScreen
+        (presentedViewController ?? self).present(controller, animated: true) { [weak self] in
+            Task { await self?.session.receive(url) }
+        }
+    }
+
+    #if DEBUG
+    private var checkedLaunch = false
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !checkedLaunch else { return }
+        checkedLaunch = true
+        let args = ProcessInfo.processInfo.arguments
+        if let index = args.firstIndex(of: "--network-url"), args.indices.contains(index + 1),
+           let url = Self.networkURL(args[index + 1]) {
+            playNetworkLocation(url)
+        }
+    }
+    #endif
 
     private func continueWatching() {
         for recent in session.recents {
@@ -99,7 +183,7 @@ final class PlayerDocumentViewController: UIDocumentViewController {
         updateLaunchActions()
     }
 
-    private func presentSettings() {
+    @objc private func presentSettings() {
         if let presentedSettings, presentedSettings.presentingViewController != nil { return }
         let panel = PlayerPanel(session: session, panel: .settings)
             .onDisappear { [weak self] in self?.updateLaunchActions() }
@@ -119,6 +203,10 @@ final class PlayerDocumentViewController: UIDocumentViewController {
 
     /// Makes `url` the current document. Repeating the open document is ignored unless it failed to load.
     func presentMedia(at url: URL) {
+        if networkPresented {
+            closeNetworkLocation { [weak self] in self?.presentMedia(at: url) }
+            return
+        }
         guard !isPresenting(url) else { return }
         guard session.warnsAboutEdits else {
             document = MediaDocument(fileURL: url)
@@ -146,7 +234,30 @@ final class PlayerDocumentViewController: UIDocumentViewController {
     func sceneWillEnterForeground() { session.enterForeground() }
     func sceneDidBecomeActive() { session.isSceneActive = true; session.enterForeground(becameActive: true) }
 
+    private func closeNetworkLocation(completion: (() -> Void)? = nil) {
+        guard let host, !host.isBeingDismissed else { return }
+        networkPresented = false
+        let closing = Task { await session.closePlayback() }
+        host.presentingViewController?.dismiss(animated: true) { [weak self] in
+            self?.host = nil
+            self?.updateLaunchActions()
+            Task {
+                await closing.value
+                completion?()
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--network-check") {
+                    print("NetworkCheck returned", self?.view.window != nil, self?.session.file == nil)
+                }
+                #endif
+            }
+        }
+    }
+
     private func closeDocument() {
+        if networkPresented {
+            closeNetworkLocation()
+            return
+        }
         // Unsaved edits are confirmed before the document is closed. The discard flow clears
         // them first, so this only runs the prompt when something else asks to close.
         if session.warnsAboutEdits {

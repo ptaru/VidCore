@@ -485,6 +485,7 @@ actor PlaybackWorker {
                 guard !Task.isCancelled else { break }
                 videoTask?.cancel()
                 audioTask?.cancel()
+                externalAudioTask?.cancel()
                 await packetQueue.close()
                 await audioPacketQueue.close()
                 resolvePrimeWaiters()
@@ -507,11 +508,15 @@ actor PlaybackWorker {
                 await audioPacketQueue.waitUntilResumed()
                 continue
             }
+            if await audioPacketQueue.isClosedQueue { break }
             inFlightLoops += 1
             defer { finishLoopStep() }
             if !pendingBatch.isEmpty {
                 pendingBatch = await audioPacketQueue.pushBatch(pendingBatch)
-                if !pendingBatch.isEmpty { continue }
+                if !pendingBatch.isEmpty {
+                    if await audioPacketQueue.isClosedQueue { break }
+                    continue
+                }
             }
             do {
                 let packets = try await decoder.demuxExternalAudioPackets(maxCount: 32)
@@ -523,6 +528,7 @@ actor PlaybackWorker {
                     continue
                 }
                 pendingBatch = await audioPacketQueue.pushBatch(packets)
+                if !pendingBatch.isEmpty, await audioPacketQueue.isClosedQueue { break }
             } catch DemuxError.interrupted where isPausedForSeek {
                 continue
             } catch {
@@ -673,7 +679,7 @@ actor PlaybackWorker {
         spatialSource.append(batch, playhead: spatialStarted ? output.synchronizer.currentTime().seconds : nil)
         do {
             if spatial == nil, let codec {
-                try startSpatial(codec: codec, floor: decoder.withLock { decoder.seekAudioFloor })
+                try startSpatial(codec: codec, floor: decoder.withLock { decoder.seekAudioFloor }, first: batch.first)
             }
             guard let spatial else { throw APACEncoder.Failure.unavailable }
             let packets: [SpatialPacket]

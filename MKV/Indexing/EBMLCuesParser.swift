@@ -274,7 +274,7 @@ struct EBMLCuesParser {
             let elementDataEnd = elementDataStart + elementSize
             guard elementDataEnd <= clusterData.count else { return nil }
             if idVINT.rawID == ID.clusterTimecode.rawValue {
-                guard elementSize > 0, elementSize <= 8 else { return nil }
+                guard elementSize >= 0, elementSize <= 8 else { return nil }
                 return try reader.readUInt(size: elementSize)
             }
             reader.seek(to: elementDataEnd)

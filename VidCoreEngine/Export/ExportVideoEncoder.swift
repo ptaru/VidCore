@@ -216,9 +216,11 @@ final class ExportVideoEncoder {
     private static func sample(_ buffer: CMSampleBuffer) -> EncodedVideoSample? {
         guard let block = CMSampleBufferGetDataBuffer(buffer) else { return nil }
         let length = CMBlockBufferGetDataLength(block)
+        guard length > 0 else { return nil }
         var data = Data(count: length)
         let copied = data.withUnsafeMutableBytes { bytes in
-            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: bytes.baseAddress!)
+            guard let baseAddress = bytes.baseAddress else { return OSStatus(kCMBlockBufferBadLengthParameterErr) }
+            return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: baseAddress)
         }
         guard copied == noErr else { return nil }
         var isKeyframe = true

@@ -55,6 +55,7 @@ final class AirPlayController {
     /// The player's subtitle choice last shown on, or taken from, the receiver.
     @ObservationIgnored var lastSubtitleTrackIndex: Int?
     @ObservationIgnored private var reloadTask: Task<Void, Never>?
+    @ObservationIgnored private var observationGeneration: UInt64 = 0
 
     func reloadFinished() async {
         await reloadTask?.value
@@ -293,6 +294,7 @@ final class AirPlayController {
         prepareTask = nil
         guard let stream else { return }
         await adopt(stream, at: time, volume: viewModel.volume)
+        guard !Task.isCancelled, active?.session === stream.session, !(self.viewModel?.didCleanup ?? true) else { return }
         if showWindow {
             presentPreviewWindow(title: stream.previewTitle())
         }
@@ -472,7 +474,21 @@ final class AirPlayController {
         await avPlayer.seek(
             to: CMTime(seconds: max(0, time - stream.origin), preferredTimescale: 600),
             toleranceBefore: .zero, toleranceAfter: .zero)
-        if isActive { await applySubtitleSelection() }
+        guard !Task.isCancelled, active?.session === stream.session else {
+            if let previous, previous.session !== stream.session {
+                await previous.session.stop()
+            }
+            return
+        }
+        if isActive {
+            await applySubtitleSelection()
+            guard !Task.isCancelled, active?.session === stream.session else {
+                if let previous, previous.session !== stream.session {
+                    await previous.session.stop()
+                }
+                return
+            }
+        }
         if let previous, previous.session !== stream.session {
             await previous.session.stop()
         }
@@ -613,7 +629,7 @@ final class AirPlayController {
     }
 
     private func enterAirPlay() async {
-        guard !isActive, let viewModel else { return }
+        guard !isActive, let viewModel, !viewModel.didCleanup else { return }
         if active == nil {
             if let prepareTask {
                 await prepareTask.value
@@ -622,7 +638,7 @@ final class AirPlayController {
                 await prepareTask?.value
             }
         }
-        guard let stream = active else { return }
+        guard !Task.isCancelled, !viewModel.didCleanup, let stream = active else { return }
 
         let wasPlaying = viewModel.player.isPlaying
         let startTime = viewModel.player.currentTime
@@ -632,6 +648,7 @@ final class AirPlayController {
 
         let rel = max(0, startTime - stream.origin)
         await avPlayer.seek(to: CMTime(seconds: rel, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        guard !Task.isCancelled, !viewModel.didCleanup, active?.session === stream.session else { return }
         if wasPlaying {
             play()
         } else {
@@ -639,18 +656,21 @@ final class AirPlayController {
         }
         lastLiveSettingsKey = LiveSettingsKey(from: viewModel)
         await applySubtitleSelection()
-        observeLiveSettings()
+        guard !Task.isCancelled, !viewModel.didCleanup, active?.session === stream.session else { return }
+        observationGeneration &+= 1
+        observeLiveSettings(generation: observationGeneration)
         NowPlayingManager.shared.update(from: viewModel)
     }
 
-    private func observeLiveSettings() {
-        guard isActive, let viewModel else { return }
+    private func observeLiveSettings(generation: UInt64) {
+        guard isActive, observationGeneration == generation, let viewModel else { return }
         withObservationTracking {
             _ = LiveSettingsKey(from: viewModel)
             _ = viewModel.player.selectedSubtitleTrackIndex
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, self.isActive, let viewModel = self.viewModel else { return }
+                guard let self, self.isActive, self.observationGeneration == generation,
+                      let viewModel = self.viewModel else { return }
                 let newKey = LiveSettingsKey(from: viewModel)
                 if newKey != self.lastLiveSettingsKey {
                     self.lastLiveSettingsKey = newKey
@@ -658,7 +678,7 @@ final class AirPlayController {
                 } else if viewModel.player.selectedSubtitleTrackIndex != self.lastSubtitleTrackIndex {
                     await self.applySubtitleSelection()
                 }
-                self.observeLiveSettings()
+                self.observeLiveSettings(generation: generation)
             }
         }
     }
@@ -722,8 +742,9 @@ final class AirPlayController {
 
         await teardownSession()
 
-        if resumeLocal, let viewModel {
+        if resumeLocal, let viewModel, !viewModel.didCleanup, !Task.isCancelled {
             await viewModel.player.seek(to: resumeTime)
+            guard !viewModel.didCleanup, !Task.isCancelled else { return }
             if wasPlaying {
                 viewModel.player.play()
             }
@@ -741,6 +762,7 @@ final class AirPlayController {
         prepareTask = nil
         reloadTask?.cancel()
         reloadTask = nil
+        observationGeneration &+= 1
         standbyTeardownTask?.cancel()
         standbyTeardownTask = nil
         lastLiveSettingsKey = nil

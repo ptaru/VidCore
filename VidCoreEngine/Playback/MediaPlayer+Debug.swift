@@ -19,6 +19,7 @@ public struct PlayerDebugStats: Sendable {
     public var audioPacketQueueMax: Int = 0
     public var audioDiagnostics = AudioRendererDiagnostics()
     public var lastVideoPTS: Double = 0
+    public var httpStatistics: [String: Double]?
     public var decoderName: String = "Unknown"
     public var syncRate: Double = 0.0
     /// Rolling content bitrates (bits per second) over the last ~2 s of decoded packets.
@@ -87,6 +88,7 @@ extension MediaPlayer {
         let syncRate = playbackClock.rate
         let decoderName = decoder?.videoInfo.decoderName ?? "Unknown"
 
+        debugStats.httpStatistics = decoder?.demuxerActor.httpStatistics
         debugStats.packetQueueCount = queueCount
         debugStats.packetQueueMax = queueMax
         debugStats.audioPacketQueueCount = audioQueue.count

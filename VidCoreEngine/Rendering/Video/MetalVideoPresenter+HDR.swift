@@ -91,7 +91,14 @@ extension MetalVideoPresenter {
         }
         guard changed else { return }
         DispatchQueue.main.async { [weak self] in
-            self?.layer.edrMetadata = .hdr10(
+            guard let self else { return }
+            let shouldApply = self.state.withLockUnchecked { state in
+                state.colorSpace?.name == CGColorSpace.itur_2100_PQ
+                    && state.edrMinNits == minNits
+                    && state.edrMaxNits == maxNits
+            }
+            guard shouldApply else { return }
+            self.layer.edrMetadata = .hdr10(
                 minLuminance: minNits, maxLuminance: maxNits, opticalOutputScale: 10000
             )
         }

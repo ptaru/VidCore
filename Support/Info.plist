@@ -68,9 +68,42 @@
 				<string>uk.tarun.vidcore.pgs-subtitle</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Playlist</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.m3u-playlist</string>
+				<string>public.pls-playlist</string>
+				<string>uk.tarun.vidcore.xspf</string>
+				<string>com.goldenhawk.cdrwin-cuesheet</string>
+			</array>
+		</dict>
 	</array>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.apple.mediaextension-content</string>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>VidCore Reader Configuration</string>
+			<key>UTTypeIdentifier</key>
+			<string>uk.tarun.vidcore.reader-config</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>vcconfig</string>
+				</array>
+			</dict>
+		</dict>
 		<dict>
 			<key>UTTypeConformsTo</key>
 			<array>
@@ -125,6 +158,23 @@
 				<key>public.filename-extension</key>
 				<array>
 					<string>vidcoreqlprobe</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>VidCore Spotlight Probe</string>
+			<key>UTTypeIdentifier</key>
+			<string>uk.tarun.vidcore.spotlight-probe</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>vidcorespotlightprobe</string>
 				</array>
 			</dict>
 		</dict>
@@ -462,6 +512,26 @@
 				<array>
 					<string>mlp</string>
 				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>uk.tarun.vidcore.xspf</string>
+			<key>UTTypeDescription</key>
+			<string>XSPF Playlist</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.xml</string>
+				<string>public.playlist</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>xspf</string>
+				</array>
+				<key>public.mime-type</key>
+				<string>application/xspf+xml</string>
 			</dict>
 		</dict>
 	</array>

@@ -821,6 +821,10 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
   return YES;
 }
 
+// For FFmpegMuxer+TextSubtitles.mm.
+- (AVFormatContext *)vc_outputContext { return _output; }
+- (BOOL)vc_headerWritten { return _headerWritten; }
+
 - (BOOL)finishWithError:(NSError **)error {
   if (_closed) return YES;
   if (!_headerWritten) {

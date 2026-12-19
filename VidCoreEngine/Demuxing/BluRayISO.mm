@@ -8,7 +8,7 @@ extern "C" {
 }
 
 #import "BluRayISO.h"
-#import "DiscPlaylist.h"
+#import "DiscTitleDescriptor.h"
 #import "FFmpegDemuxer.h"
 
 #include <algorithm>
@@ -76,8 +76,8 @@ void collectLanguages(const BLURAY_STREAM_INFO *streams, uint8_t count,
 } // namespace
 
 @interface BluRayISOSession ()
-@property(nonatomic, readwrite) NSArray<DiscPlaylist *> *titles;
-@property(nonatomic, readwrite) DiscPlaylist *selectedTitle;
+@property(nonatomic, readwrite) NSArray<DiscTitleDescriptor *> *titles;
+@property(nonatomic, readwrite) DiscTitleDescriptor *selectedTitle;
 @property(nonatomic, readwrite) NSArray<FFmpegChapterInfo *> *chapters;
 @property(nonatomic, readwrite) BOOL supportsDiscMenu;
 @end
@@ -91,7 +91,7 @@ void collectLanguages(const BLURAY_STREAM_INFO *streams, uint8_t count,
 }
 
 + (nullable instancetype)openURL:(NSURL *)url
-                      playlistID:(nullable NSString *)playlistID
+                      titleID:(nullable NSString *)titleID
                            error:(NSError **)error {
   BLURAY *bd = bd_open(url.fileSystemRepresentation, nullptr);
   if (!bd)
@@ -114,22 +114,22 @@ void collectLanguages(const BLURAY_STREAM_INFO *streams, uint8_t count,
   }
 
   uint32_t titleCount = bd_get_titles(bd, TITLES_RELEVANT, 0);
-  NSMutableArray<DiscPlaylist *> *titles = [NSMutableArray array];
+  NSMutableArray<DiscTitleDescriptor *> *titles = [NSMutableArray array];
   NSMutableSet<NSString *> *seenIdentifiers = [NSMutableSet set];
 
   for (uint32_t i = 0; i < titleCount; ++i) {
     BLURAY_TITLE_INFO *info = bd_get_title_info(bd, i, 0);
     if (!info)
       continue;
-    NSString *playlistName = [NSString stringWithFormat:@"%05u.mpls", info->playlist];
+    NSString *titleName = [NSString stringWithFormat:@"%05u.mpls", info->playlist];
     double duration = static_cast<double>(info->duration) / kBDTimeBase;
     unsigned angleCount = std::max<unsigned>(1, info->angle_count);
     for (unsigned a = 1; a <= angleCount; ++a) {
-      NSString *identifier = a == 1 ? playlistName : [NSString stringWithFormat:@"%@#%u", playlistName, a];
+      NSString *identifier = a == 1 ? titleName : [NSString stringWithFormat:@"%@#%u", titleName, a];
       if (![seenIdentifiers containsObject:identifier]) {
         [seenIdentifiers addObject:identifier];
-        DiscPlaylist *pl = [[DiscPlaylist alloc] initWithIdentifier:identifier
-                                                       playlistName:playlistName
+        DiscTitleDescriptor *pl = [[DiscTitleDescriptor alloc] initWithIdentifier:identifier
+                                                       titleName:titleName
                                                            duration:duration
                                                               angle:static_cast<NSInteger>(a)];
         [titles addObject:pl];
@@ -140,16 +140,16 @@ void collectLanguages(const BLURAY_STREAM_INFO *streams, uint8_t count,
 
   uint32_t reqPlaylistNum = UINT32_MAX;
   unsigned reqAngle = 1;
-  if (playlistID) {
-    parsePlaylistIdentifier(playlistID, reqPlaylistNum, reqAngle);
-    if (reqPlaylistNum != UINT32_MAX && ![seenIdentifiers containsObject:playlistID]) {
+  if (titleID) {
+    parsePlaylistIdentifier(titleID, reqPlaylistNum, reqAngle);
+    if (reqPlaylistNum != UINT32_MAX && ![seenIdentifiers containsObject:titleID]) {
       BLURAY_TITLE_INFO *extra = bd_get_playlist_info(bd, reqPlaylistNum, reqAngle - 1);
       if (extra) {
-        NSString *playlistName = [NSString stringWithFormat:@"%05u.mpls", extra->playlist];
+        NSString *titleName = [NSString stringWithFormat:@"%05u.mpls", extra->playlist];
         double duration = static_cast<double>(extra->duration) / kBDTimeBase;
-        NSString *identifier = reqAngle == 1 ? playlistName : [NSString stringWithFormat:@"%@#%u", playlistName, reqAngle];
-        DiscPlaylist *pl = [[DiscPlaylist alloc] initWithIdentifier:identifier
-                                                       playlistName:playlistName
+        NSString *identifier = reqAngle == 1 ? titleName : [NSString stringWithFormat:@"%@#%u", titleName, reqAngle];
+        DiscTitleDescriptor *pl = [[DiscTitleDescriptor alloc] initWithIdentifier:identifier
+                                                       titleName:titleName
                                                            duration:duration
                                                               angle:static_cast<NSInteger>(reqAngle)];
         [titles addObject:pl];
@@ -164,26 +164,26 @@ void collectLanguages(const BLURAY_STREAM_INFO *streams, uint8_t count,
   }
 
   double maxDuration = 0;
-  for (DiscPlaylist *t in titles)
+  for (DiscTitleDescriptor *t in titles)
     maxDuration = std::max(maxDuration, t.duration);
   if (maxDuration >= 10.0) {
-    [titles filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(DiscPlaylist *t, NSDictionary *bindings) {
+    [titles filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(DiscTitleDescriptor *t, NSDictionary *bindings) {
       return t.duration >= 10.0 ||
-          (playlistID && [t.identifier caseInsensitiveCompare:playlistID] == NSOrderedSame);
+          (titleID && [t.identifier caseInsensitiveCompare:titleID] == NSOrderedSame);
     }]];
   }
 
-  DiscPlaylist *selected = nil;
-  if (playlistID) {
-    for (DiscPlaylist *t in titles) {
-      if ([t.identifier caseInsensitiveCompare:playlistID] == NSOrderedSame) {
+  DiscTitleDescriptor *selected = nil;
+  if (titleID) {
+    for (DiscTitleDescriptor *t in titles) {
+      if ([t.identifier caseInsensitiveCompare:titleID] == NSOrderedSame) {
         selected = t;
         break;
       }
     }
   }
   if (!selected) {
-    for (DiscPlaylist *t in titles) {
+    for (DiscTitleDescriptor *t in titles) {
       if (t.angle == 1 && (!selected || t.duration > selected.duration))
         selected = t;
     }

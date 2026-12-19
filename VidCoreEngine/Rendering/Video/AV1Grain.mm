@@ -135,6 +135,7 @@ std::atomic<bool> prepared{false};
   id<MTLComputePipelineState> _pipeline;
   id<MTLBuffer> _tables, _blocks;
   CVMetalTextureCacheRef _cache;
+  NSUInteger _frames;
 }
 
 + (void)prepare {
@@ -191,6 +192,10 @@ std::atomic<bool> prepared{false};
 
 - (BOOL)apply:(const Dav1dPicture *)picture
          from:(CVPixelBufferRef)input to:(CVPixelBufferRef)output {
+  if (_frames > 0 && (_frames % 60) == 0) {
+    CVMetalTextureCacheFlush(_cache, 0);
+  }
+  ++_frames;
   const auto p = picture->p;
   size_t count = ((p.w + 31) / 32) * ((p.h + 31) / 32);
   if (count > _blocks.length)

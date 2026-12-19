@@ -47,8 +47,8 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
     private var secondarySubtitleStreamIndex: Int32 = -1
     private var isClosed = false
 
-    let discTitles: [DiscPlaylist] = []
-    let selectedPlaylistID: String? = nil
+    let discTitles: [DiscTitleDescriptor] = []
+    let selectedTitleID: String? = nil
     let supportsDiscMenu = false
     let didSynthesizeExtradata = false
     let timeBaseNum: Int32
@@ -111,8 +111,8 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
         for _ in 0..<4096 {
             let needsMore = audioTracks.contains { !probeDone($0) }
                 || videoTracks.contains { (videoTimes[$0]?.count ?? 0) < 48 }
-            guard needsMore, let frame = try session.nextFrame(),
-                  let index = streamIndexByTrack[frame.trackNumber], let stream = streams[index] else { break }
+            guard needsMore, let frame = try session.nextFrame() else { break }
+            guard let index = streamIndexByTrack[frame.trackNumber], let stream = streams[index] else { continue }
             if stream.track.type == .audio, !probeDone(frame.trackNumber), frame.size <= 1 << 20 {
                 var data = Data(count: frame.size)
                 try data.withUnsafeMutableBytes { try session.readPayload(of: frame, into: $0) }
@@ -123,7 +123,8 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
                 let needsParameterSets = MatroskaCodecSetup.hevcConfigurationLacksParameterSets(
                     codecID: stream.track.codecID, extradata: stream.extradata)
                 if firstVideoPackets[frame.trackNumber] == nil,
-                   stream.track.videoMetadata?.interlaced == nil || needsParameterSets,
+                   stream.track.videoMetadata?.interlaced == nil || needsParameterSets ||
+                   (stream.track.codecID == "V_MPEG2" && stream.extradata == nil),
                    frame.size <= 16 << 20 {
                     var data = Data(count: frame.size)
                     try data.withUnsafeMutableBytes { try session.readPayload(of: frame, into: $0) }
@@ -132,6 +133,13 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
             }
         }
         session.rewind()
+        // FFmpeg's Matroska muxer leaves V_MPEG2 CodecPrivate empty and sends the sequence
+        // header in the first block; build the extradata libavformat synthesises from it.
+        for (index, stream) in streams where stream.track.codecID == "V_MPEG2" && stream.extradata == nil {
+            guard let packet = firstVideoPackets[stream.track.number],
+                  let extradata = MatroskaCodecSetup.mpeg2SequenceExtradata(fromPacket: packet) else { continue }
+            streams[index]?.extradata = extradata
+        }
         // Some muxers leave HEVC VPS/SPS/PPS out of hvcC and send them in-band as libavformat
         // tolerates; build the arrays from the first packet's parameter sets.
         for (index, stream) in streams where MatroskaCodecSetup.hevcConfigurationLacksParameterSets(
@@ -717,6 +725,8 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
             let target = origin + Int64((seconds * Self.nanosecondsPerSecond).rounded(.down))
             try session.seek(toNanoseconds: target, track: reference.track.number)
             return 0
+        } catch MKVDemuxError.interrupted {
+            return MatroskaCodecParameters.errorExit
         } catch {
             Self.logger.error("Matroska seek failed: \(String(describing: error), privacy: .public)")
             return MatroskaCodecParameters.errorInvalidData
@@ -759,6 +769,60 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
         guard let stream = streams[streamIndex], stream.track.type == .subtitle, !stream.isBitmapSubtitle,
               session.hasCuedBlocks(track: stream.track.number) else { return nil }
         return try? session.cuedSubtitlePayloads(track: stream.track.number, byteLimit: byteLimit)
+    }
+
+    /// Timed plain-text cues from Cues-indexed subtitle blocks; nil when Cues do not locate them.
+    func cuedSubtitleCues(streamIndex: Int32) -> [SubtitleSearchCue]? {
+        guard let stream = streams[streamIndex], stream.track.type == .subtitle, !stream.isBitmapSubtitle,
+              session.hasCuedBlocks(track: stream.track.number) else { return nil }
+        guard let blocks = try? session.cuedSubtitleBlocks(track: stream.track.number) else { return nil }
+        let codec = stream.track.codecID == "S_TEXT/ASS" || stream.track.codecID == "S_TEXT/SSA" ? "ass" : "subrip"
+        var cues: [SubtitleSearchCue] = []
+        cues.reserveCapacity(blocks.count)
+        for block in blocks {
+            let start = Double(block.timestampNanoseconds - origin) / Self.nanosecondsPerSecond
+            guard start.isFinite else { continue }
+            let end = block.durationNanoseconds.map { start + Double($0) / Self.nanosecondsPerSecond }
+            let text = SubtitlePlainText.lines(from: block.payload, codec: codec).joined(separator: "\n")
+            guard !text.isEmpty else { continue }
+            cues.append(SubtitleSearchCue(id: cues.count, startTime: max(0, start), endTime: end, text: text))
+        }
+        return cues
+    }
+
+    /// True when Cues locate `streamIndex`'s subtitle blocks directly.
+    func hasCuedSubtitleBlocks(streamIndex: Int32) -> Bool {
+        guard let stream = streams[streamIndex], stream.track.type == .subtitle else { return false }
+        return session.hasCuedBlocks(track: stream.track.number)
+    }
+
+    /// Packets for a Cues-indexed bitmap subtitle stream, or nil when Cues do not locate them.
+    func cuedBitmapSubtitlePackets(streamIndex: Int32) -> [FFmpegDemuxerPacket]? {
+        guard let stream = streams[streamIndex], stream.track.type == .subtitle, stream.isBitmapSubtitle,
+              session.hasCuedBlocks(track: stream.track.number) else { return nil }
+        let blocks: [MKVCuedSubtitleBlock]?
+        if stream.track.codecID == "S_HDMV/PGS" {
+            blocks = try? session.cuedPGSDisplaySetBlocks(track: stream.track.number)
+        } else {
+            blocks = try? session.cuedSubtitleBlocks(track: stream.track.number)
+        }
+        guard let blocks else { return nil }
+        var packets: [FFmpegDemuxerPacket] = []
+        packets.reserveCapacity(blocks.count)
+        for block in blocks {
+            guard block.payload.count <= Int(Int32.max),
+                  let packet = FFmpegDemuxerPacket(streamIndex: streamIndex, payloadSize: Int32(block.payload.count))
+            else { continue }
+            if !block.payload.isEmpty, let dest = packet.mutablePayload {
+                block.payload.copyBytes(to: dest.assumingMemoryBound(to: UInt8.self), count: block.payload.count)
+            }
+            let start = Double(block.timestampNanoseconds - origin) / Self.nanosecondsPerSecond
+            packet.presentationTime = start.isFinite ? max(0, start) : .nan
+            packet.durationSeconds = block.durationNanoseconds.map { Double($0) / Self.nanosecondsPerSecond } ?? 0
+            packet.isSubtitle = true
+            packets.append(packet)
+        }
+        return packets
     }
 
     /// True when the track's own cues let a scan start near any time (`subtitlePackets`).

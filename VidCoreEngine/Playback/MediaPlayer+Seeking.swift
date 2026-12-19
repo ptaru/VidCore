@@ -2,7 +2,7 @@ import Foundation
 
 extension MediaPlayer {
     public var canStepFrame: Bool {
-        guard !isSwitchingVideoTrack, !isScrubbing, (videoInfo?.width ?? 0) > 0, (videoInfo?.height ?? 0) > 0 else {
+        guard canSeek, !isSwitchingVideoTrack, !isScrubbing, (videoInfo?.width ?? 0) > 0, (videoInfo?.height ?? 0) > 0 else {
             return false
         }
         switch state {
@@ -80,8 +80,9 @@ extension MediaPlayer {
     }
 
     public func startScrub(prefersBufferedVideo: Bool = false, keepsFrameStepBuffer: Bool = false) {
-        guard let decoder, !isScrubbing else { return }
+        guard canSeek, let decoder, !isScrubbing else { return }
         if !keepsFrameStepBuffer { frameStepBuffer = nil }
+        cancelPlaybackTransitions()
         let reverseTask = reversePlaybackTask
         reverseTask?.cancel()
         let previousPreparation = scrubPreparationTask
@@ -249,9 +250,11 @@ extension MediaPlayer {
 
         // The release seek's flush restores frame threading for playback. A release that
         // continues the scrub's decode keeps low latency until the next seek.
+        let target = scrubTarget
         await decoder?.videoDecoderActor?.setPrefersLowLatency(false)
-        if scrubTarget != nil || frameStep != nil {
-            launchCommittedSeek(to: scrubTarget, frameStep: frameStep)
+        guard scrubGeneration == generation else { return }
+        if target != nil || frameStep != nil {
+            launchCommittedSeek(to: target, frameStep: frameStep)
         } else if !holdsSteppedFrame {
             currentSeekTask?.cancel()
         }
@@ -553,6 +556,7 @@ extension MediaPlayer {
     }
 
     func performDiscreteSeek(to seconds: Double, forceDecode: Bool = false) async {
+        guard canSeek else { return }
         guard !isSwitchingVideoTrack, !Task.isCancelled, let decoder,
             let target = clampedScrubTime(seconds)
         else { return }
@@ -570,6 +574,7 @@ extension MediaPlayer {
         seekRequestGeneration &+= 1
         scrubGeneration &+= 1
         let generation = scrubGeneration
+        cancelPlaybackTransitions()
         let reverseTask = reversePlaybackTask
         reverseTask?.cancel()
         let previousSeek = currentSeekTask

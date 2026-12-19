@@ -10,8 +10,11 @@ enum VideoDisplaySample {
             || CVBufferHasAttachment(pixels, ColorDescription.bt2020ConstantLuminanceKey)
     }
 
-    static func make(from frame: VideoFrame, duration: CMTime, immediately: Bool) -> CMSampleBuffer? {
-        guard !requiresMetal(frame.pixelBuffer), frame.fieldOrder == .progressive,
+    /// `acceptsFields` admits interlaced pictures, for a layer that is never seen (the PiP standby).
+    static func make(
+        from frame: VideoFrame, duration: CMTime, immediately: Bool, acceptsFields: Bool = false
+    ) -> CMSampleBuffer? {
+        guard !requiresMetal(frame.pixelBuffer), acceptsFields || frame.fieldOrder == .progressive,
               frame.sourcePresentationTime.isFinite else { return nil }
         let pixels = frame.pixelBuffer
         var description: CMVideoFormatDescription?

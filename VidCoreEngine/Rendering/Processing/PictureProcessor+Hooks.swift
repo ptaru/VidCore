@@ -91,6 +91,12 @@ extension PictureProcessor {
                 encoder.setBuffer(mtlBuf, offset: 0, index: 1 + bufIndex)
             }
             if let compute = pass.compute {
+                let requestedThreads = compute.threadsWidth * compute.threadsHeight
+                guard requestedThreads <= pipeline.maxTotalThreadsPerThreadgroup else {
+                    failOffline("The shader \(hook.info.name) requested \(requestedThreads) threads per threadgroup (maximum \(pipeline.maxTotalThreadsPerThreadgroup)).")
+                    encoder.endEncoding()
+                    return false
+                }
                 let groups = MTLSize(
                     width: (passOutput.width + compute.blockWidth - 1) / compute.blockWidth,
                     height: (passOutput.height + compute.blockHeight - 1) / compute.blockHeight,

@@ -10,8 +10,8 @@
 
 @interface HDMVNavigation ()
 - (void)updateOverlay:(const BD_OVERLAY *)event;
-@property(nonatomic, readwrite, nullable) NSString *playlistID;
-@property(nonatomic, readwrite) NSInteger playlistRevision;
+@property(nonatomic, readwrite, nullable) NSString *titleID;
+@property(nonatomic, readwrite) NSInteger titleRevision;
 @property(nonatomic, readwrite) NSInteger seekRevision;
 @property(nonatomic, readwrite) double seekTime;
 @property(nonatomic, readwrite) NSInteger overlayRevision;
@@ -104,8 +104,8 @@
         if (_title) bd_free_title_info(_title);
         _title = bd_get_playlist_info(_disc, event.param, bd_get_current_angle(_disc));
         _playItem = 0;
-        _playlistID = [NSString stringWithFormat:@"%05u.mpls", event.param];
-        ++_playlistRevision;
+        _titleID = [NSString stringWithFormat:@"%05u.mpls", event.param];
+        ++_titleRevision;
         _stillDeadline = 0;
         _popupMenuAvailable = NO;
         _popupShown = NO;

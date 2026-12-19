@@ -126,8 +126,8 @@ final class BlackBarDetector: @unchecked Sendable {
         if Double(bars.y + bars.w) > 0.4 * Double(height) { bars.y = 0; bars.w = 0 }
         let measured = bars
 
-        state.withLock { state in
-            guard state.generation == generation else { return }
+        let cropUpdated = state.withLock { state -> Bool in
+            guard state.generation == generation else { return false }
             let current = SIMD4<Int>(
                 Int((state.applied.x * Float(width)).rounded()),
                 Int((state.applied.y * Float(height)).rounded()),
@@ -140,7 +140,7 @@ final class BlackBarDetector: @unchecked Sendable {
             guard !near(measured, current) else {
                 state.candidate = nil
                 state.candidateCount = 0
-                return
+                return false
             }
             // Picture beyond the current crop: uncrop at once.
             let grows = measured.x < current.x - 2 || measured.y < current.y - 2
@@ -155,16 +155,19 @@ final class BlackBarDetector: @unchecked Sendable {
             }
             // Relax growing edges immediately. Tightening on other edges needs confirmation unless paused.
             guard grows || immediate || state.candidateCount >= 3,
-                  let bars = grows ? pointwiseMin(current, measured) : state.candidate else { return }
+                  let bars = grows ? pointwiseMin(current, measured) : state.candidate else { return false }
             let crop = Crop(
                 Float(bars.x) / Float(width), Float(bars.y) / Float(height),
                 Float(width - bars.x - bars.z) / Float(width), Float(height - bars.y - bars.w) / Float(height))
-            guard crop != state.applied else { return }
+            guard crop != state.applied else { return false }
             state.applied = crop
             state.candidate = nil
             state.candidateCount = 0
             Self.logger.notice(
                 "Black bars: \(bars.y) top, \(bars.w) bottom, \(bars.x) left, \(bars.z) right of \(width)×\(height)")
+            return true
+        }
+        if cropUpdated {
             onCropUpdated?()
         }
     }

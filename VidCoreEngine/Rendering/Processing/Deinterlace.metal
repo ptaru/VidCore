@@ -44,7 +44,8 @@ static int4 codes(texture2d<float, access::read> plane, int x, int y, int offset
 }
 
 static int4 codesAt(texture2d<float, access::read> plane, int x, int row, float scale) {
-    return int4(rint(plane.read(uint2(x, row)) * scale));
+    const int clampedRow = clamp(row, 0, int(plane.get_height()) - 1);
+    return int4(rint(plane.read(uint2(x, clampedRow)) * scale));
 }
 
 /// Works on all channels at once, so one kernel serves luma and interleaved chroma.

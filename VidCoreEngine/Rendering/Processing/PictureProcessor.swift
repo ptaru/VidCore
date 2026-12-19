@@ -211,7 +211,7 @@ final class PictureProcessor: @unchecked Sendable {
                     ?? "The neural model \(name) is not loaded.")
             } else if activeNeuralModel == nil {
                 failOffline("The neural model \(name) upscales, but the picture is not drawn larger than decoded.")
-            } else if !activeNeuralIsRGB, input.decodedLumaOwner == nil {
+            } else if input.decodedLumaOwner == nil {
                 failOffline("The neural model \(name) can't run on deinterlaced pictures.")
             }
         }
@@ -236,6 +236,10 @@ final class PictureProcessor: @unchecked Sendable {
         let planeHooks = planeHooksApply ? allHooks.filter {
             $0.info.isPlaneHook && ($0.info.condition?.matches(with: decodedVars) ?? true)
         } : []
+        if offline, activeNeuralModel != nil, activeNeuralIsRGB, !planeHooks.isEmpty,
+           let name = settings.neuralModel {
+            failOffline("The neural model \(name) can't run with plane shaders.")
+        }
         let hooks = allHooks.filter { !$0.info.isPlaneHook }
         var sourceSize = decodedSize
         let scaling = scalingPlan(from: decodedSize, input: input, settings: settings, hooks: hooks)
@@ -349,7 +353,8 @@ final class PictureProcessor: @unchecked Sendable {
         }
         var current = converted
         var convertEncoded = false
-        if let activeNeuralModel, activeNeuralIsRGB, let neuralModelName = settings.neuralModel {
+        if let activeNeuralModel, activeNeuralIsRGB, let neuralModelName = settings.neuralModel,
+           input.decodedLumaOwner != nil, planeHooks.isEmpty {
             let secondary = neuralRunner.wantsSecondary(frameDuration: input.frameDuration)
                 ? neuralModels.model(named: neuralModelName, computeUnits: .cpuAndGPU) : nil
             if primaryDraw && planeHooks.isEmpty && input.signal != UInt32(VIDEO_SIGNAL_DOVI) {
@@ -382,13 +387,15 @@ final class PictureProcessor: @unchecked Sendable {
                 })
             }
             if let upscaled = neuralRunner.upscaledRGB(
-                source: input.pixelBuffer, rgb: converted, keepAlive: input.decodedLumaOwner,
+                source: input.pixelBuffer, rgb: converted,
+                keepAlive: ([input.decodedLumaOwner].compactMap { $0 } + planes) as AnyObject,
                 model: activeNeuralModel, secondary: secondary, modelKey: neuralModelName,
                 prepareInput: { copyBuffer in
-                    convertEncoded = encodeConvert(copyBuffer, nil)
+                    _ = encodeConvert(copyBuffer, nil)
                 },
                 into: commandBuffer) {
                 current = upscaled
+                convertEncoded = true
                 labels.append(((neuralModelName as NSString).lastPathComponent as NSString).deletingPathExtension)
             } else {
                 failOffline(neuralRunner.error(for: neuralModelName).map { "The neural model \(neuralModelName) failed: \($0)" }
@@ -407,7 +414,7 @@ final class PictureProcessor: @unchecked Sendable {
             labels.append("Deband \(settings.deband.label)" + (isFading ? " (Fade)" : ""))
         }
         if hasDelogo, let matte = input.watermarkMatte {
-            if encodeDelogo(matte, on: current, frameTimer: frameTimer, into: commandBuffer) {
+            if encodeDelogo(matte, on: current, sourceSize: decodedSize, frameTimer: frameTimer, into: commandBuffer) {
                 labels.append("Delogo")
             } else {
                 failOffline("Watermark removal could not be drawn.")
@@ -625,6 +632,7 @@ final class PictureProcessor: @unchecked Sendable {
     /// Drops intermediate textures, e.g. when playback closes.
     func flush() {
         textures.removeAll()
+        shaderBuffers.removeAll()
         delogoTexture = nil
         delogoScratch = nil
         #if canImport(MetalFX)
@@ -637,25 +645,42 @@ final class PictureProcessor: @unchecked Sendable {
     private func encodeDelogo(
         _ matte: WatermarkMatte,
         on picture: MTLTexture,
+        sourceSize: SIMD2<Int>,
         frameTimer: PassTimer.Frame?,
         into commandBuffer: MTLCommandBuffer
     ) -> Bool {
         guard let removePipeline = delogoPipeline, let refinePipeline = delogoRefinePipeline else {
             return false
         }
-        let width = Int(matte.size.x)
-        let height = Int(matte.size.y)
-        let count = width * height
-        guard width > 0, height > 0, matte.alpha.count == count, matte.edgeRibbon.count == count else {
+        let matteWidth = Int(matte.size.x)
+        let matteHeight = Int(matte.size.y)
+        let count = matteWidth * matteHeight
+        guard matteWidth > 0, matteHeight > 0,
+              sourceSize.x > 0, sourceSize.y > 0,
+              matte.alpha.count == count, matte.edgeRibbon.count == count
+        else {
             return false
         }
+
+        let scaleX = Float(picture.width) / Float(sourceSize.x)
+        let scaleY = Float(picture.height) / Float(sourceSize.y)
+        let scaledOrigin = SIMD2<UInt32>(
+            UInt32(max(0, (Float(matte.origin.x) * scaleX).rounded())),
+            UInt32(max(0, (Float(matte.origin.y) * scaleY).rounded()))
+        )
+        let scaledSize = SIMD2<UInt32>(
+            max(1, UInt32((Float(matteWidth) * scaleX).rounded())),
+            max(1, UInt32((Float(matteHeight) * scaleY).rounded()))
+        )
+        let width = Int(scaledSize.x)
+        let height = Int(scaledSize.y)
 
         let matteTex: MTLTexture
         if let cached = delogoTexture, cached.id == matte.id, cached.strength == matte.strength {
             matteTex = cached.texture
         } else {
             let desc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .rgba32Float, width: width, height: height, mipmapped: false)
+                pixelFormat: .rgba16Float, width: matteWidth, height: matteHeight, mipmapped: false)
             desc.usage = [.shaderRead]
             desc.storageMode = .shared
             guard let tex = device.makeTexture(descriptor: desc) else { return false }
@@ -663,20 +688,20 @@ final class PictureProcessor: @unchecked Sendable {
             let alphaMax = max(matte.alpha.max() ?? 1e-4, 1e-4)
             let strength = min(max(matte.strength, WatermarkMatte.strengthRange.lowerBound),
                                WatermarkMatte.strengthRange.upperBound)
-            var packed = [Float](repeating: 0, count: count * 4)
+            var packed = [Float16](repeating: 0, count: count * 4)
             for i in 0..<count {
                 let a = min(matte.alpha[i] * strength, 0.85)
-                packed[i * 4] = a
-                packed[i * 4 + 1] = matte.edgeRibbon[i]
-                packed[i * 4 + 2] = min(a / alphaMax, 1.0)
+                packed[i * 4] = Float16(a)
+                packed[i * 4 + 1] = Float16(matte.edgeRibbon[i])
+                packed[i * 4 + 2] = Float16(min(a / alphaMax, 1.0))
             }
             packed.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }
                 tex.replace(
-                    region: MTLRegionMake2D(0, 0, width, height),
+                    region: MTLRegionMake2D(0, 0, matteWidth, matteHeight),
                     mipmapLevel: 0,
                     withBytes: base,
-                    bytesPerRow: width * 4 * MemoryLayout<Float>.stride
+                    bytesPerRow: matteWidth * 4 * MemoryLayout<Float16>.stride
                 )
             }
             delogoTexture = (matte.id, matte.strength, tex)
@@ -698,8 +723,8 @@ final class PictureProcessor: @unchecked Sendable {
         }
 
         var params = VideoDelogoParameters(
-            origin: matte.origin,
-            size: matte.size,
+            origin: scaledOrigin,
+            size: scaledSize,
             colorAndGamma: SIMD4(matte.color.x, matte.color.y, matte.color.z, matte.gamma)
         )
 

@@ -75,6 +75,11 @@ struct ExportSheet: View {
                         trackSection("Audio", tracks: controller.audioTracks.map { ($0.streamIndex, $0.displayName) }, audio: true)
                         trackSection(
                             "Subtitles", tracks: controller.subtitleTracks.map { ($0.streamIndex, $0.displayName) }, audio: false)
+                        if !controller.isSaving {
+                            ExportTextSubtitleSection(
+                                settings: $controller.settings, audioTracks: controller.audioTracks,
+                                subtitleTracks: controller.subtitleTracks)
+                        }
                     }
                 }
                 .formStyle(.grouped)

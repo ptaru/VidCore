@@ -2,6 +2,7 @@
 // answers `newWindowForTab:` with a New Tab button that opens an empty player.
 
 import AppKit
+import MediaCore
 import Observation
 import SwiftUI
 import VidCoreEngine
@@ -10,14 +11,72 @@ import VidCoreEngine
 @Observable
 final class PlayerWindowContext {
     var viewModel: PlayerViewModel?
+    let playlist = Playlist()
+    var isPointerInSidebar = false
+    var activeSidebar: PlayerSidebarPanel? {
+        didSet {
+            let wantPlaylist = activeSidebar == .playlist
+            if playlist.isSidebarVisible != wantPlaylist {
+                playlist.isSidebarVisible = wantPlaylist
+            }
+        }
+    }
     @ObservationIgnored var onURLChange: ((URL) -> Void)?
 
-    var url: URL {
-        didSet { if url != oldValue { onURLChange?(url) } }
+    /// The file the window shows: the playlist's current item; nil in an empty New Playlist window.
+    private(set) var url: URL? {
+        didSet { if let url, url != oldValue { onURLChange?(url) } }
+    }
+    /// Changes on every load, so the same file can be loaded again (a playlist may list it twice).
+    private(set) var loadRequest = UUID()
+
+    init(url: URL?) {
+        self.url = url
+        playlist.onSidebarVisibleChange = { [weak self] visible in
+            guard let self else { return }
+            if visible, self.activeSidebar != .playlist {
+                self.activeSidebar = .playlist
+            } else if !visible, self.activeSidebar == .playlist {
+                self.activeSidebar = nil
+            }
+        }
     }
 
-    init(url: URL) {
+    func toggleSidebar(_ panel: PlayerSidebarPanel) {
+        activeSidebar = activeSidebar == panel ? nil : panel
+    }
+
+    func showSidebar(_ panel: PlayerSidebarPanel) {
+        activeSidebar = panel
+    }
+
+    func closeSidebar() {
+        activeSidebar = nil
+    }
+
+    func load(_ url: URL) {
         self.url = url
+        loadRequest = UUID()
+    }
+
+    /// True while the previous item's picture stays up for the next one (for `--playlist-test`).
+    var isHandingOver = false
+
+    /// Replaces the playlist with `expanded` and plays the first item.
+    func replace(with expanded: PlaylistLoader.Expanded) {
+        guard let first = setPlaylist(expanded) else { return }
+        load(first.url)
+    }
+
+    /// Fills the playlist without loading; for a new window, whose view loads `url` itself.
+    @discardableResult
+    func setPlaylist(_ expanded: PlaylistLoader.Expanded) -> Playlist.Item? {
+        let items = expanded.entries.map { Playlist.Item(url: $0.location, title: $0.title, duration: $0.duration) }
+        guard let first = items.first else { return nil }
+        for url in expanded.scopedURLs { playlist.holdAccess(to: url) }
+        playlist.reset(items, name: expanded.name)
+        playlist.fileURL = expanded.playlistFile
+        return first
     }
 }
 
@@ -30,6 +89,10 @@ final class PlayerWindows {
     /// Main rather than key: menus, popovers and panels take key but never main. Key changes
     /// and app activation are also followed (inactive windows post no `didBecomeMain`).
     private(set) var activeViewModel: PlayerViewModel?
+    /// The main player window's playlist, including an empty New Playlist window with no player yet.
+    private(set) var activePlaylist: Playlist?
+    /// The main player window's context.
+    private(set) var activeContext: PlayerWindowContext?
 
     @ObservationIgnored private var controllers: [PlayerWindowController] = []
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -67,12 +130,79 @@ final class PlayerWindows {
         })
     }
 
-    var hasWindows: Bool { !controllers.isEmpty }
+    /// True while a window is open or one is still being prepared (a folder being scanned).
+    var blocksUpdatePrompt: Bool {
+        pendingOpens > 0 || controllers.contains { controller in
+            guard let model = controller.context.viewModel else { return true }
+            return model.isPlaying || model.player.state == .loading || model.pictureInPicture.isActive
+        }
+    }
+
+    var hasWindows: Bool { !controllers.isEmpty || pendingOpens > 0 }
+    @ObservationIgnored private var pendingOpens = 0
+
+    /// Opens files, folders or playlist files; several files make one playlist when Settings say so.
+    func open(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if urls.count > 1 && !Preferences.opensFilesAsPlaylist {
+            for url in urls { open(url) }
+            return
+        }
+        pendingOpens += 1
+        Task {
+            let expanded = await PlaylistLoader.expanding(urls)
+            pendingOpens -= 1
+            guard !expanded.entries.isEmpty else {
+                let alert = NSAlert()
+                alert.messageText = "Nothing to play in “\(urls[0].lastPathComponent)”"
+                alert.informativeText = "VidCore found no video or audio files it can open."
+                alert.runModal()
+                return
+            }
+            if let file = expanded.playlistFile { RecentDocuments.shared.noteOpened(file) }
+            open(expanded)
+        }
+    }
+
+    func open(_ expanded: PlaylistLoader.Expanded) {
+        guard let first = expanded.entries.first else { return }
+        let controller = makeController(url: first.location)
+        controller.context.setPlaylist(expanded)
+        if expanded.entries.count > 1 { controller.context.playlist.isSidebarVisible = true }
+        show(controller)
+    }
 
     func open(_ url: URL) {
+        show(makeController(url: url))
+    }
+
+    /// A window restored by macOS with its playlist; nil when none of its files can be found.
+    func restore(_ snapshot: PlaylistSnapshot) -> NSWindow? {
+        let controller = makeController(url: nil)
+        guard let start = controller.context.playlist.restore(snapshot) else {
+            controller.close()
+            return nil
+        }
+        controller.context.load(start.url)
+        controller.showWindow(nil)
+        return controller.window
+    }
+
+    /// A window with an empty playlist, open in its sidebar, to drop or add files into.
+    func openEmptyPlaylist() {
+        let controller = makeController(url: nil)
+        controller.context.playlist.isSidebarVisible = true
+        show(controller)
+    }
+
+    private func makeController(url: URL?) -> PlayerWindowController {
         let controller = PlayerWindowController(url: url)
         controllers.append(controller)
         updateTabDragWatch()
+        return controller
+    }
+
+    private func show(_ controller: PlayerWindowController) {
         if let window = controller.window {
             if let lastFrameTopLeft {
                 self.lastFrameTopLeft = window.cascadeTopLeft(from: lastFrameTopLeft)
@@ -116,6 +246,7 @@ final class PlayerWindows {
         let isFrontmost = NSApp.orderedWindows.first { $0.canBecomeMain && $0.isVisible } === window
         if window.isMainWindow || window.isKeyWindow || isFrontmost {
             activeViewModel = controller.context.viewModel
+            activePlaylist = controller.context.playlist
         }
     }
 
@@ -160,9 +291,15 @@ final class PlayerWindows {
     }
 
     private func updateActive(mainWindow: NSWindow?) {
-        activeViewModel = controllers.first {
+        let controller = controllers.first {
             $0.window === mainWindow || $0.context.viewModel?.airPlay.ownsWindow(mainWindow) == true
-        }?.context.viewModel
+        }
+        activeViewModel = controller?.context.viewModel
+        activePlaylist = controller?.context.playlist
+        activeContext = controller?.context
+        if let activeViewModel {
+            NowPlayingManager.shared.activate(activeViewModel)
+        }
     }
 }
 
@@ -170,7 +307,7 @@ final class PlayerWindows {
 final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     let context: PlayerWindowContext
 
-    init(url: URL) {
+    init(url: URL?) {
         context = PlayerWindowContext(url: url)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 960, height: 540),
@@ -183,6 +320,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         window.collectionBehavior.insert(.fullScreenPrimary)
         // PlayerView draws the title bar's backdrop so it fades with the controls.
         window.titlebarAppearsTransparent = true
+        window.isRestorable = true
+        window.identifier = PlayerWindowRestoration.identifier
+        window.restorationClass = PlayerWindowRestoration.self
         super.init(window: window)
         window.delegate = self
 
@@ -192,15 +332,42 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         window.setContentSize(NSSize(width: 960, height: 540))
 
         context.onURLChange = { [weak self] url in self?.showURL(url) }
-        showURL(url)
+        context.playlist.undoManager = window.undoManager
+        if let url {
+            context.playlist.reset([Playlist.Item(url: url)])
+            showURL(url)
+        } else {
+            window.title = "Untitled Playlist"
+        }
         observeViewModel()
+        observePlaylist()
     }
 
     required init?(coder: NSCoder) { nil }
 
     private func showURL(_ url: URL) {
         window?.title = url.lastPathComponent
-        window?.representedURL = url
+        window?.representedURL = url.isFileURL ? url : nil
+    }
+
+    /// Asks macOS to save the window's state again when its playlist changes.
+    private func observePlaylist() {
+        withObservationTracking {
+            let playlist = context.playlist
+            _ = (playlist.items, playlist.currentID, playlist.repeatMode, playlist.isShuffled,
+                 playlist.isSidebarVisible, playlist.name)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.window?.invalidateRestorableState()
+                self?.observePlaylist()
+            }
+        }
+    }
+
+    func window(_ window: NSWindow, willEncodeRestorableState state: NSCoder) {
+        guard !context.playlist.items.isEmpty,
+              let data = try? JSONEncoder().encode(PlaylistSnapshot(context.playlist)) else { return }
+        state.encode(data as NSData, forKey: PlaylistSnapshot.coderKey)
     }
 
     private func observeViewModel() {
@@ -213,6 +380,39 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
                 self.observeViewModel()
             }
         }
+    }
+
+    /// Set while a pinned sidebar sits beside the video: live resizing keeps the video area, not
+    /// the whole window, at the video's aspect ratio (`contentAspectRatio` cannot leave room).
+    var videoAspectLock: (ratio: Double, inset: CGFloat)?
+    /// Which side leads the current live resize; nil until the drag first changes the size.
+    private var resizeLeadsWithWidth: Bool?
+
+    func windowWillStartLiveResize(_ notification: Notification) { resizeLeadsWithWidth = nil }
+    func windowDidEndLiveResize(_ notification: Notification) { resizeLeadsWithWidth = nil }
+    /// Width of the pinned sidebar beside the video (0 when floating or hidden), for pinch resizing.
+    var trailingInset: CGFloat = 0
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        guard let lock = videoAspectLock, !sender.styleMask.contains(.fullScreen) else { return frameSize }
+        let proposed = sender.contentRect(forFrameRect: NSRect(origin: .zero, size: frameSize)).size
+        let current = sender.contentRect(forFrameRect: sender.frame).size
+        var video = NSSize(width: proposed.width - lock.inset, height: proposed.height)
+        // The first change in a drag picks the leading side for the whole drag: deciding per event
+        // flips whenever a corner drag moves along one axis only, which makes the window twitch.
+        if resizeLeadsWithWidth == nil, proposed != current {
+            resizeLeadsWithWidth = proposed.width != current.width
+        }
+        // Whole points, so rounding never nudges the other side back and forth.
+        if resizeLeadsWithWidth ?? true {
+            video.width = video.width.rounded()
+            video.height = (video.width / lock.ratio).rounded()
+        } else {
+            video.height = video.height.rounded()
+            video.width = (video.height * lock.ratio).rounded()
+        }
+        let content = NSSize(width: video.width + lock.inset, height: video.height)
+        return sender.frameRect(forContentRect: NSRect(origin: .zero, size: content)).size
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

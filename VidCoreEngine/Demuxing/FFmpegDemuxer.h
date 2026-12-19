@@ -8,6 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 #pragma mark - Data Structures
 
 @interface FFmpegDemuxerVideoInfo : NSObject
+@property(nonatomic, assign) BOOL networkSeekable;
 @property(nonatomic, assign) int32_t width;
 @property(nonatomic, assign) int32_t height;
 @property(nonatomic, assign) double frameRate;
@@ -153,10 +154,12 @@ typedef NS_ENUM(NSInteger, FFmpegDemuxReadStatus) {
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
-@class DiscPlaylist;
+@class DiscTitleDescriptor;
 
 /// Demuxing only; decoding is FFmpegDecoder's job.
 @interface FFmpegDemuxer : NSObject
+/// Safe during reads and close. The source snapshots its counters under its cache lock.
+@property(nonatomic, readonly, nullable) NSDictionary<NSString *, NSNumber *> *httpStatistics;
 
 #pragma mark - Initialization
 
@@ -171,10 +174,10 @@ typedef NS_ENUM(NSInteger, FFmpegDemuxReadStatus) {
 
 - (nullable instancetype)initWithURL:(NSURL *)url
                    videoStreamIndex:(int)streamIndex
-                         playlistID:(nullable NSString *)playlistID
+                         titleID:(nullable NSString *)titleID
                               error:(NSError **)error;
-@property(nonatomic, readonly) NSArray<DiscPlaylist *> *discTitles;
-@property(nonatomic, readonly, nullable) NSString *selectedPlaylistID;
+@property(nonatomic, readonly) NSArray<DiscTitleDescriptor *> *discTitles;
+@property(nonatomic, readonly, nullable) NSString *selectedTitleID;
 @property(nonatomic, readonly) BOOL supportsDiscMenu;
 
 @property(nonatomic, assign, readonly) int videoStreamIndex;
@@ -245,6 +248,10 @@ typedef NS_ENUM(NSInteger, FFmpegDemuxReadStatus) {
                                                      to:(double)end
                                                lookback:(double)lookback
     NS_SWIFT_NAME(subtitlePackets(from:to:lookback:));
+
+/// Reads every packet of `streamIndex` from the start of the file. Moves the demux position.
+- (NSArray<FFmpegDemuxerPacket *> *)allSubtitlePacketsForStream:(int)streamIndex
+    NS_SWIFT_NAME(allSubtitlePackets(forStream:));
 
 /// Position the demuxer using elapsed playback time. Returns a libavformat status.
 - (int)seekToTime:(double)seconds NS_SWIFT_NAME(seek(to:));

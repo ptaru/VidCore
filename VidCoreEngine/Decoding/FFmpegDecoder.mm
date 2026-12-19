@@ -18,6 +18,7 @@ extern "C" {
 #import "SoftwarePlanarFormat.h"
 #import "Dav1dPlaybackDecoder.h"
 #import "UnreferencedPictures.h"
+#import "MPEG2PictureHeader.h"
 #import "HDR10PlusLuminance.h"
 #import "AV1Grain.h"
 #import <AVFoundation/AVFoundation.h>
@@ -197,8 +198,6 @@ static const enum AVSampleFormat kAudioSampleFormat = AV_SAMPLE_FMT_FLTP;
 static const int kAudioSampleRateFallback = 48000;
 static const int kAudioChannelsFallback = 2;
 
-static enum AVPixelFormat s_hwPixelFormat = AV_PIX_FMT_NONE;
-
 static UInt32
 CoreAudioChannelBitmapFromFFmpegLayout(const AVChannelLayout *layout) {
   if (!layout || layout->order != AV_CHANNEL_ORDER_NATIVE) {
@@ -273,8 +272,10 @@ CreateChannelLayoutFromFFmpeg(const AVChannelLayout *layout, int channels) {
 
 static enum AVPixelFormat get_hw_format(AVCodecContext *ctx,
                                         const enum AVPixelFormat *pix_fmts) {
+  FFmpegDecoder *decoder = ctx ? (__bridge FFmpegDecoder *)ctx->opaque : nil;
+  enum AVPixelFormat target = decoder ? decoder.hwPixelFormat : AV_PIX_FMT_VIDEOTOOLBOX;
   for (const enum AVPixelFormat *p = pix_fmts; *p != AV_PIX_FMT_NONE; p++) {
-    if (*p == s_hwPixelFormat) {
+    if (*p == target) {
       return *p;
     }
   }
@@ -329,6 +330,13 @@ static enum AVPixelFormat get_hw_format(AVCodecContext *ctx,
   DolbyVisionRPUParser *_vtRPUParser;
   /// Profile 5 decoded as Dolby Vision HEVC, which VideoToolbox tags itself.
   BOOL _vtNativeProfile5;
+  /// Whether the live VideoToolbox session uses a hardware decoder rather than its software one.
+  BOOL _vtHardwareAccelerated;
+  /// MPEG-2 sequence and picture header state, owned by the decoder actor.
+  MPEG2SequenceInfo _mpeg2Sequence;
+  MPEG2HeaderState _mpeg2HeaderState;
+  /// Set after a flush or session replacement so the next MPEG-2 packet gets the sequence prefix.
+  BOOL _vtMPEG2NeedsSequencePrefix;
 }
 
 #pragma mark - Initialization & Lifecycle
@@ -449,6 +457,7 @@ static enum AVPixelFormat get_hw_format(AVCodecContext *ctx,
         BOOL hwSuccess = allowHardware && [self initHardwareDecoder:codec error:nil];
         if (hwSuccess && _hwDeviceCtx) {
           _codecContext->hw_device_ctx = av_buffer_ref(_hwDeviceCtx);
+          _codecContext->opaque = (__bridge void *)self;
           _codecContext->get_format = get_hw_format;
           _usingHardwareDecoder = YES;
         } else {
@@ -520,6 +529,7 @@ static enum AVPixelFormat get_hw_format(AVCodecContext *ctx,
       return nil;
     }
 
+    BOOL directVideoToolboxHardware = _vtSession ? _vtHardwareAccelerated : _usingHardwareDecoder;
     _videoInfo = [[FFmpegVideoInfo alloc] init];
     _videoInfo.width = width;
     _videoInfo.height = height;
@@ -529,15 +539,19 @@ static enum AVPixelFormat get_hw_format(AVCodecContext *ctx,
           _usingHardwareDecoder
               ? [NSString stringWithFormat:@"%s_videotoolbox", avcodec_get_name(codec->id)]
               : [NSString stringWithFormat:@"%s", codec->name];
-      _videoInfo.decoderDescription =
-          _usingHardwareDecoder ? @"Hardware Acceleration (VideoToolbox)"
-                                : @"Software Decoding (CPU)";
+      if (!_usingHardwareDecoder) {
+        _videoInfo.decoderDescription = @"Software Decoding (CPU)";
+      } else if (directVideoToolboxHardware) {
+        _videoInfo.decoderDescription = @"Hardware Acceleration (VideoToolbox)";
+      } else {
+        _videoInfo.decoderDescription = @"Software Decoding (VideoToolbox)";
+      }
     } else {
       _videoInfo.codecName = @"none";
       _videoInfo.decoderName = @"none";
       _videoInfo.decoderDescription = @"None";
     }
-    _videoInfo.isHardwareAccelerated = _usingHardwareDecoder;
+    _videoInfo.isHardwareAccelerated = directVideoToolboxHardware;
     _videoInfo.colorPrimaries = [config[@"colorPrimaries"] intValue];
     _videoInfo.colorTransfer = [config[@"colorTransfer"] intValue];
     _videoInfo.colorSpace = [config[@"colorSpace"] intValue];
@@ -608,7 +622,6 @@ static CMVideoCodecType videoToolboxCodecType(enum AVCodecID codecID) {
     if (config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX &&
         config->device_type == AV_HWDEVICE_TYPE_VIDEOTOOLBOX) {
       _hwPixelFormat = config->pix_fmt;
-      s_hwPixelFormat = _hwPixelFormat;
 
       break;
     }
@@ -666,6 +679,7 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
   case AV_CODEC_ID_VP9: key = @"vp9"; break;
   case AV_CODEC_ID_AV1: key = @"av1"; break;
   case AV_CODEC_ID_PRORES: key = @"prores"; break;
+  case AV_CODEC_ID_MPEG2VIDEO: key = @"mpeg2"; break;
   default: return YES;
   }
   NSNumber *enabled = codecs[key];
@@ -705,13 +719,38 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
   int colorTransfer = [config[@"colorTransfer"] intValue];
   int colorSpace = [config[@"colorSpace"] intValue];
   int colorRange = [config[@"colorRange"] intValue];
-  BOOL isFullRange = (colorRange == AVCOL_RANGE_JPEG) || (pixelFormat == AV_PIX_FMT_YUVJ420P);
+  NSData *videoExtradata = config[@"videoExtradata"];
+  MPEG2SequenceInfo mpeg2Sequence = {0, YES, NO};
+  if (videoCodecId == AV_CODEC_ID_MPEG2VIDEO && videoExtradata.length > 0) {
+    mpeg2Sequence = MPEG2ParseSequenceInfo((const uint8_t *)videoExtradata.bytes,
+                                           videoExtradata.length);
+  }
+  BOOL isFullRange = (colorRange == AVCOL_RANGE_JPEG) ||
+                     (pixelFormat == AV_PIX_FMT_YUVJ420P) ||
+                     (pixelFormat == AV_PIX_FMT_YUVJ422P);
 
   uint8_t bitDepth = 8;
   OSType cvPixelFormat = isFullRange
       ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
       : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
-  if (pixelFormat == AV_PIX_FMT_YUV420P10LE) {
+  if (videoCodecId == AV_CODEC_ID_MPEG2VIDEO) {
+    if (mpeg2Sequence.hasSequenceExtension && mpeg2Sequence.chromaFormat == 3) {
+      return NO;
+    }
+    const BOOL is422 =
+        (mpeg2Sequence.hasSequenceExtension && mpeg2Sequence.chromaFormat == 2) ||
+        pixelFormat == AV_PIX_FMT_YUV422P || pixelFormat == AV_PIX_FMT_YUVJ422P;
+    if (pixelFormat != AV_PIX_FMT_YUV420P && pixelFormat != AV_PIX_FMT_YUVJ420P &&
+        pixelFormat != AV_PIX_FMT_YUV422P && pixelFormat != AV_PIX_FMT_YUVJ422P &&
+        pixelFormat != AV_PIX_FMT_NONE) {
+      return NO;
+    }
+    cvPixelFormat = is422
+        ? (isFullRange ? kCVPixelFormatType_422YpCbCr8BiPlanarFullRange
+                       : kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange)
+        : (isFullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                       : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+  } else if (pixelFormat == AV_PIX_FMT_YUV420P10LE) {
     if (videoCodecId == AV_CODEC_ID_H264) {
       // Apple Silicon H.264 hardware decode is 8-bit only.
       return NO;
@@ -725,7 +764,6 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
     return NO;
   }
 
-  NSData *videoExtradata = config[@"videoExtradata"];
   CMVideoCodecType vtCodec = 0;
   NSDictionary *atoms = nil;
 
@@ -796,17 +834,35 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
     atoms = @{@"av1C" : videoExtradata};
     break;
   }
+  case AV_CODEC_ID_MPEG2VIDEO: {
+    static dispatch_once_t mpeg2Once;
+    dispatch_once(&mpeg2Once, ^{
+#if TARGET_OS_OSX
+      if (@available(macOS 11.0, *)) {
+        VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_MPEG2Video);
+      }
+#else
+      if (@available(iOS 26.2, *)) {
+        VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_MPEG2Video);
+      }
+#endif
+    });
+    vtCodec = kCMVideoCodecType_MPEG2Video;
+    break;
+  }
   default:
     return NO;
   }
 
-  if (!VTIsHardwareDecodeSupported(vtCodec)) {
+  if (videoCodecId != AV_CODEC_ID_MPEG2VIDEO && !VTIsHardwareDecodeSupported(vtCodec)) {
     return NO;
   }
 
-  NSDictionary *extensions = @{
-      (__bridge NSString *)kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms : atoms,
-  };
+  NSDictionary *extensions = atoms
+      ? @{
+          (__bridge NSString *)kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms : atoms,
+        }
+      : nil;
 
   CMVideoFormatDescriptionRef formatDesc = NULL;
   OSStatus status = CMVideoFormatDescriptionCreate(
@@ -833,11 +889,27 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
     return NO;
   }
 
+  BOOL vtHardwareAccelerated = NO;
+  CFTypeRef hardwareValue = NULL;
+  if (VTSessionCopyProperty(session,
+                            kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
+                            kCFAllocatorDefault, &hardwareValue) == noErr &&
+      hardwareValue) {
+    vtHardwareAccelerated = CFEqual(hardwareValue, kCFBooleanTrue);
+    CFRelease(hardwareValue);
+  } else {
+    vtHardwareAccelerated = VTIsHardwareDecodeSupported(vtCodec);
+  }
+
   _vtFormatDesc = formatDesc;
   _vtSession = session;
   _vtDecoderSpecification = decoderSpec;
   _vtImageAttributes = imageAttrs;
   _vtCodecID = videoCodecId;
+  _vtHardwareAccelerated = vtHardwareAccelerated;
+  _mpeg2Sequence = mpeg2Sequence;
+  _mpeg2HeaderState = MPEG2DefaultHeaderState(mpeg2Sequence);
+  _vtMPEG2NeedsSequencePrefix = videoCodecId == AV_CODEC_ID_MPEG2VIDEO;
   _vtH264NALLengthSize = videoCodecId == AV_CODEC_ID_H264
       ? FFmpegH264NALLengthSize((const uint8_t *)videoExtradata.bytes, videoExtradata.length)
       : 0;
@@ -846,7 +918,11 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
   _vtOutputFrames = [NSMutableArray array];
   _vtGeneration = 0;
   _vtInFlight = 0;
-  _vtReorderDepth = (videoCodecId == AV_CODEC_ID_H264 || videoCodecId == AV_CODEC_ID_HEVC) ? 4 : 0;
+  _vtReorderDepth =
+      (videoCodecId == AV_CODEC_ID_H264 || videoCodecId == AV_CODEC_ID_HEVC ||
+       videoCodecId == AV_CODEC_ID_MPEG2VIDEO)
+          ? 4
+          : 0;
   _vtColorPrimaries = colorPrimaries;
   _vtColorTransfer = colorTransfer;
   _vtColorSpace = colorSpace;
@@ -888,10 +964,35 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
     os_log_error(decoder_log(), "VideoToolbox session replacement failed: %d", (int)status);
     return NO;
   }
+  {
+    std::lock_guard<std::mutex> lock(_vtMutex);
+    _vtGeneration++;
+    _vtSessionInvalidated = NO;
+    _vtInFlight = 0;
+  }
   VTDecompressionSessionInvalidate(_vtSession);
   CFRelease(_vtSession);
   _vtSession = session;
+  if (_vtCodecID == AV_CODEC_ID_MPEG2VIDEO) {
+    _mpeg2HeaderState = MPEG2DefaultHeaderState(_mpeg2Sequence);
+    _vtMPEG2NeedsSequencePrefix = YES;
+  }
   return YES;
+}
+
+static CMBlockBufferRef CreateCopiedBlockBuffer(NSData *data) CF_RETURNS_RETAINED {
+  if (data.length == 0) return NULL;
+  CMBlockBufferRef blockBuffer = NULL;
+  OSStatus status = CMBlockBufferCreateWithMemoryBlock(
+      kCFAllocatorDefault, NULL, data.length, kCFAllocatorDefault, NULL, 0, data.length,
+      kCMBlockBufferAssureMemoryNowFlag, &blockBuffer);
+  if (status != noErr || !blockBuffer) return NULL;
+  status = CMBlockBufferReplaceDataBytes(data.bytes, blockBuffer, 0, data.length);
+  if (status != noErr) {
+    CFRelease(blockBuffer);
+    return NULL;
+  }
+  return blockBuffer;
 }
 
 - (void)submitPacketToVT:(FFmpegDemuxerPacket *)packetData {
@@ -909,7 +1010,26 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
     if ([self replaceVTSession]) _vtH264ReferencesStale = NO;
   }
   [self resetStaleVTReferencesBeforePacket:packetData];
-  CMBlockBufferRef blockBuffer = [packetData createCMBlockBuffer];
+
+  const BOOL isMPEG2 = _vtCodecID == AV_CODEC_ID_MPEG2VIDEO;
+  NSData *payload = packetData.data;
+  MPEG2PacketInfo mpeg2Packet = {};
+  BOOL prefixed = NO;
+  if (isMPEG2 && payload.length > 0) {
+    mpeg2Packet = MPEG2ParsePacketInfo(
+        (const uint8_t *)payload.bytes, payload.length, &_mpeg2HeaderState);
+    if (!mpeg2Packet.containsSequenceHeader &&
+        (_vtMPEG2NeedsSequencePrefix || packetData.isKeyframe) &&
+        _videoExtradata.length > 0) {
+      NSMutableData *combined = [NSMutableData dataWithData:_videoExtradata];
+      [combined appendData:payload];
+      payload = combined;
+      prefixed = YES;
+    }
+    _vtMPEG2NeedsSequencePrefix = NO;
+  }
+  CMBlockBufferRef blockBuffer =
+      prefixed ? CreateCopiedBlockBuffer(payload) : [packetData createCMBlockBuffer];
   if (!blockBuffer) {
     return;
   }
@@ -923,7 +1043,7 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
           : kCMTimeInvalid,
       .decodeTimeStamp = kCMTimeInvalid,
   };
-  size_t sampleSize = (size_t)packetData.size;
+  size_t sampleSize = (size_t)payload.length;
   CMSampleBufferRef sampleBuffer = NULL;
   OSStatus status = CMSampleBufferCreateReady(
       kCFAllocatorDefault, blockBuffer, _vtFormatDesc, 1, 1, &timing, 1, &sampleSize, &sampleBuffer);
@@ -932,7 +1052,7 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
     return;
   }
 
-  uint64_t generation = 0;
+  __block uint64_t generation = 0;
   {
     std::lock_guard<std::mutex> lock(_vtMutex);
     generation = _vtGeneration;
@@ -988,6 +1108,7 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
 
   double pktPTS = packetData.presentationTime;
   double pktDur = packetData.durationSeconds;
+  const MPEG2PictureInfo mpeg2Picture = mpeg2Packet.picture;
   VTDecodeInfoFlags infoFlags = 0;
   VTDecompressionOutputHandler handler =
       ^(OSStatus frameStatus, VTDecodeInfoFlags outputFlags, CVImageBufferRef imageBuffer,
@@ -1017,6 +1138,11 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
               ? CMTimeGetSeconds(presentationDuration)
               : (pktDur > 0 ? pktDur : 0.0);
           videoFrame.doviProfile = self->_videoInfo.doviProfile;
+          if (isMPEG2) {
+            videoFrame.interlaced = mpeg2Picture.interlaced;
+            videoFrame.topFieldFirst = mpeg2Picture.topFieldFirst;
+            videoFrame.repeatsFirstField = mpeg2Picture.repeatsFirstField;
+          }
           // Messages to a nil `inBand` read as nil and NO, so carried HDR10+ still applies.
           if (inBand || hasHDR10Plus) {
             if (inBand.dolbyVisionRPU && !profile7Frame) {
@@ -1070,22 +1196,23 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
           }
         }
         std::lock_guard<std::mutex> lock(self->_vtMutex);
-        if (frameStatus == kVTInvalidSessionErr) self->_vtSessionInvalidated = YES;
-        if (self->_vtInFlight > 0) {
-          self->_vtInFlight--;
+        if (self->_vtGeneration == generation) {
+          if (frameStatus == kVTInvalidSessionErr) self->_vtSessionInvalidated = YES;
+          if (self->_vtInFlight > 0) {
+            self->_vtInFlight--;
+          }
         }
       };
   OSStatus decodeStatus = VTDecompressionSessionDecodeFrameWithOutputHandler(
       _vtSession, sampleBuffer, kVTDecodeFrame_EnableAsynchronousDecompression, &infoFlags, handler);
   if (decodeStatus == kVTInvalidSessionErr) {
-    // The handler is not called when submission fails, so `_vtInFlight` still counts this
-    // packet once for the retry.
     os_log(decoder_log(), "VideoToolbox session was invalidated; replacing it and retrying");
-    {
-      std::lock_guard<std::mutex> lock(_vtMutex);
-      _vtSessionInvalidated = NO;
-    }
     if ([self replaceVTSession]) {
+      {
+        std::lock_guard<std::mutex> lock(_vtMutex);
+        generation = _vtGeneration;
+        _vtInFlight++;
+      }
       infoFlags = 0;
       decodeStatus = VTDecompressionSessionDecodeFrameWithOutputHandler(
           _vtSession, sampleBuffer, kVTDecodeFrame_EnableAsynchronousDecompression, &infoFlags, handler);
@@ -1145,7 +1272,7 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
       kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
       kCFAllocatorDefault, &value);
   if (status != noErr || !value)
-    return @"vt-unknown";
+    return _vtHardwareAccelerated ? @"vt-hardware" : @"vt-software";
   BOOL hardware = CFEqual(value, kCFBooleanTrue);
   CFRelease(value);
   return hardware ? @"vt-hardware" : @"vt-software";
@@ -1279,7 +1406,7 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
       }
     }
     VTDecompressionSessionWaitForAsynchronousFrames(_vtSession);
-    return [self pairVTOutputFrames:[self drainVTOutputFramesKeepingReorderWindow:NO] draining:NO];
+    return [self pairVTOutputFrames:[self drainVTOutputFramesKeepingReorderWindow:YES] draining:NO];
   }
   if (!_codecContext || !_packet) {
     return nil;
@@ -1300,6 +1427,14 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
     }
   }
   return allFrames.count > 0 ? allFrames : nil;
+}
+
+- (nullable NSArray<FFmpegVideoFrame *> *)drainVideoReorderWindow {
+  if (!_vtSession) {
+    return nil;
+  }
+  VTDecompressionSessionWaitForAsynchronousFrames(_vtSession);
+  return [self pairVTOutputFrames:[self drainVTOutputFramesKeepingReorderWindow:NO] draining:NO];
 }
 
 - (nullable AVPacket *)createAVPacketFromPacket:(FFmpegDemuxerPacket *)packetData {
@@ -1387,7 +1522,7 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
     av_buffer_unref(&pkt->opaque_ref);
     pkt->opaque_ref = av_buffer_alloc(sizeof(int64_t));
     if (pkt->opaque_ref) {
-      if (_pendingBasePictures) pictureID = ++_nextPictureID;
+      if (_pendingBasePictures && !discard) pictureID = ++_nextPictureID;
       int64_t outputID = discard ? -1 : pictureID;
       memcpy(pkt->opaque_ref->data, &outputID, sizeof(outputID));
     }
@@ -1686,33 +1821,28 @@ static constexpr NSUInteger kMaximumPendingBasePictures = 8;
       } else if (rect->type == SUBTITLE_BITMAP) {
         int w = rect->w;
         int h = rect->h;
+        uint8_t *srcData = rect->data[0];
+        int srcLinesize = rect->linesize[0];
+        uint32_t *palette =
+            (uint32_t *)rect->data[1]; // AVPacket usually provides
+                                       // palette in data[1] for bitmaps
 
-        if (w > 0 && h > 0) {
-          size_t dataSize = w * h * 4;
+        if (w > 0 && h > 0 && w <= 16384 && h <= 16384 &&
+            rect->nb_colors > 0 && palette && srcData && srcLinesize >= w) {
+          size_t dataSize = (size_t)w * (size_t)h * 4;
           uint8_t *rgbaData = (uint8_t *)malloc(dataSize);
 
           if (rgbaData) {
-            uint8_t *srcData = rect->data[0];
-            int srcLinesize = rect->linesize[0];
-            uint32_t *palette =
-                (uint32_t *)rect->data[1]; // AVPacket usually provides
-                                           // palette in data[1] for bitmaps
-
-            if (rect->nb_colors > 0 && palette) {
-              // Paletted image (e.g. DVD/VobSub or PGS).
-              for (int y = 0; y < h; y++) {
-                for (int x = 0; x < w; x++) {
-                  uint8_t colorIndex = srcData[y * srcLinesize + x];
-                  // Copy palette color as-is (AABBGGRR).
-                  uint32_t color = palette[colorIndex];
-                  uint32_t *dstPixel = (uint32_t *)(rgbaData + (y * w + x) * 4);
-                  *dstPixel = color;
-                }
+            // Paletted image (e.g. DVD/VobSub or PGS).
+            for (int y = 0; y < h; y++) {
+              for (int x = 0; x < w; x++) {
+                uint8_t colorIndex = srcData[(size_t)y * (size_t)srcLinesize + (size_t)x];
+                // Copy palette color as-is (AABBGGRR).
+                uint32_t color = (colorIndex < rect->nb_colors) ? palette[colorIndex] : 0;
+                uint32_t *dstPixel =
+                    (uint32_t *)(rgbaData + ((size_t)y * (size_t)w + (size_t)x) * 4);
+                *dstPixel = color;
               }
-            } else {
-              // Unsupported non-paletted subtitle bitmap.
-              free(rgbaData);
-              rgbaData = NULL;
             }
 
             if (rgbaData) {
@@ -1918,6 +2048,10 @@ static constexpr NSUInteger kMaximumPendingBasePictures = 8;
       _vtInFlight = 0;
     }
     _vtH264ReferencesStale = _vtCodecID == AV_CODEC_ID_H264;
+    if (_vtCodecID == AV_CODEC_ID_MPEG2VIDEO) {
+      _mpeg2HeaderState = MPEG2DefaultHeaderState(_mpeg2Sequence);
+      _vtMPEG2NeedsSequencePrefix = YES;
+    }
   }
   if (_dav1d) {
     [_dav1d flush];
@@ -2325,26 +2459,6 @@ static constexpr int kBorrowedRPUPictures = 3;
         videoFrame.inferredDolbyVisionCompatibilityID = 4;
     }
   }
-  if (_frame->color_trc == AVCOL_TRC_SMPTE2084) {
-    const AVFrameSideData *hdrPlusSide =
-        av_frame_get_side_data(_frame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS);
-    double peakNits = 0, avgNits = 0;
-    if (hdrPlusSide && hdrPlusSide->size >= sizeof(AVDynamicHDRPlus) &&
-        FFmpegHDR10PlusNits(reinterpret_cast<const AVDynamicHDRPlus *>(hdrPlusSide->data),
-                            &peakNits, &avgNits)) {
-      videoFrame.isHDR10Plus = YES;
-      videoFrame.hdr10PlusPeakNits = static_cast<float>(peakNits);
-      if (videoFrame.doviProfile == 0 || _preferHDR10Plus) {
-        NSData *synthesized = SynthesizeProfile81RPUFromHDR10Plus(
-            0, nitsToPQ12(peakNits), nitsToPQ12(avgNits));
-        if (synthesized) {
-          videoFrame.doviProfile = 8;
-          videoFrame.inferredDolbyVisionCompatibilityID = 1;
-          videoFrame.dolbyVisionRPU = synthesized;
-        }
-      }
-    }
-  }
   if (videoFrame.doviProfile > 0) {
     if (videoFrame.doviProfile == 5)
       videoFrame.doviMetadata = [FFmpegDoViMetadata metadataFromFrame:_frame];
@@ -2370,6 +2484,26 @@ static constexpr int kBorrowedRPUPictures = 3;
       }
     }
     if (_videoInfo.doviProfile == 7) [self borrowProfile7RPUForFrame:videoFrame];
+  }
+  if (_frame->color_trc == AVCOL_TRC_SMPTE2084) {
+    const AVFrameSideData *hdrPlusSide =
+        av_frame_get_side_data(_frame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS);
+    double peakNits = 0, avgNits = 0;
+    if (hdrPlusSide && hdrPlusSide->size >= sizeof(AVDynamicHDRPlus) &&
+        FFmpegHDR10PlusNits(reinterpret_cast<const AVDynamicHDRPlus *>(hdrPlusSide->data),
+                            &peakNits, &avgNits)) {
+      videoFrame.isHDR10Plus = YES;
+      videoFrame.hdr10PlusPeakNits = static_cast<float>(peakNits);
+      if (videoFrame.doviProfile == 0 || _preferHDR10Plus) {
+        NSData *synthesized = SynthesizeProfile81RPUFromHDR10Plus(
+            0, nitsToPQ12(peakNits), nitsToPQ12(avgNits));
+        if (synthesized) {
+          videoFrame.doviProfile = 8;
+          videoFrame.inferredDolbyVisionCompatibilityID = 1;
+          videoFrame.dolbyVisionRPU = synthesized;
+        }
+      }
+    }
   }
 
   AVFrameSideData *sd =

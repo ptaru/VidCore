@@ -132,6 +132,22 @@ struct UserShaderBufferBinding: Hashable, Sendable {
     let channels: Int
 }
 
+private func clampedShaderDimension(_ value: Double) -> Int {
+    guard value.isFinite else { return 1 }
+    return Int(min(max(1.0, value.rounded()), 16384.0))
+}
+
+private enum UserShaderCompileError: LocalizedError {
+    case threadgroupTooLarge(pass: String, requested: Int, maximum: Int)
+
+    var errorDescription: String? {
+        switch self {
+        case let .threadgroupTooLarge(pass, requested, maximum):
+            "Pass '\(pass)' requested \(requested) threads per threadgroup, which exceeds the device maximum of \(maximum)."
+        }
+    }
+}
+
 struct UserShaderPassInfo: Hashable, Sendable {
     /// MSL function name to invoke (e.g. `"hook"` for single-pass shaders, or the name after `//!PASS`).
     let functionName: String
@@ -164,11 +180,11 @@ struct UserShaderPassInfo: Hashable, Sendable {
 
     func outputSize(for vars: UserShaderExpression.Variables, forceInputSize: Bool = false) -> SIMD2<Int> {
         if forceInputSize { return vars.hooked }
-        let w = width?.evaluate(with: vars).map { Int($0.rounded()) }
-            ?? Int((Double(vars.hooked.x) * scale).rounded())
-        let h = height?.evaluate(with: vars).map { Int($0.rounded()) }
-            ?? Int((Double(vars.hooked.y) * scale).rounded())
-        return SIMD2(min(max(1, w), 16384), min(max(1, h), 16384))
+        let w = width?.evaluate(with: vars).map(clampedShaderDimension)
+            ?? clampedShaderDimension(Double(vars.hooked.x) * scale)
+        let h = height?.evaluate(with: vars).map(clampedShaderDimension)
+            ?? clampedShaderDimension(Double(vars.hooked.y) * scale)
+        return SIMD2(w, h)
     }
 }
 
@@ -194,11 +210,11 @@ public struct UserShaderInfo: Identifiable, Hashable, Sendable {
         if let finalPass = passes.last(where: { $0.saves.isEmpty }) {
             return finalPass.outputSize(for: vars)
         }
-        let w = width?.evaluate(with: vars).map { Int($0.rounded()) }
-            ?? Int((Double(vars.hooked.x) * scale).rounded())
-        let h = height?.evaluate(with: vars).map { Int($0.rounded()) }
-            ?? Int((Double(vars.hooked.y) * scale).rounded())
-        return SIMD2(min(max(1, w), 16384), min(max(1, h), 16384))
+        let w = width?.evaluate(with: vars).map(clampedShaderDimension)
+            ?? clampedShaderDimension(Double(vars.hooked.x) * scale)
+        let h = height?.evaluate(with: vars).map(clampedShaderDimension)
+            ?? clampedShaderDimension(Double(vars.hooked.y) * scale)
+        return SIMD2(w, h)
     }
 }
 
@@ -525,6 +541,16 @@ public enum UserShaderLibrary {
                     throw CocoaError(.featureUnsupported)
                 }
                 let pipeline = try await device.makeComputePipelineState(function: function)
+                if let compute = pass.compute {
+                    let requested = compute.threadsWidth * compute.threadsHeight
+                    if requested > pipeline.maxTotalThreadsPerThreadgroup {
+                        throw UserShaderCompileError.threadgroupTooLarge(
+                            pass: pass.functionName,
+                            requested: requested,
+                            maximum: pipeline.maxTotalThreadsPerThreadgroup
+                        )
+                    }
+                }
                 pipelines.append(pipeline)
             }
             return .success((info, pipelines))
