@@ -1,0 +1,117 @@
+name: Update Homebrew cask
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+concurrency:
+  group: vidcore-homebrew-cask
+  cancel-in-progress: false
+
+jobs:
+  update-cask:
+    if: ${{ github.repository == 'ptaru/VidCore' && !github.event.release.prerelease && !github.event.release.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download and verify the release DMG
+        id: dmg
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          release = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["release"]
+          version = release["tag_name"]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?-[0-9]+", version):
+              raise SystemExit(f"Unexpected VidCore release tag: {version!r}")
+          name = f"VidCore-{version}.dmg"
+          url = f"https://github.com/ptaru/VidCore/releases/download/{version}/{name}"
+          assets = [a for a in release["assets"] if a["name"] == name and a["state"] == "uploaded"]
+          if len(assets) != 1 or assets[0]["browser_download_url"] != url:
+              raise SystemExit(f"Expected exactly one uploaded {name}. Attach it before publishing.")
+          published = assets[0].get("digest")
+          if not re.fullmatch(r"sha256:[0-9a-f]{64}", published or ""):
+              raise SystemExit(f"GitHub did not provide a SHA-256 digest for {name}.")
+
+          with tempfile.TemporaryDirectory() as temp:
+              dmg = Path(temp) / name
+              subprocess.run(
+                  ["curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
+                   "--proto-redir", "=https", "--retry", "3", "--max-time", "120", "--output", str(dmg), url],
+                  check=True,
+              )
+              sha256 = hashlib.sha256()
+              with dmg.open("rb") as source:
+                  for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                      sha256.update(chunk)
+          digest = sha256.hexdigest()
+          if f"sha256:{digest}" != published:
+              raise SystemExit(f"Downloaded {name} does not match GitHub's SHA-256 digest.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"version={version}\nsha256={digest}", file=output)
+          PY
+
+      - name: Update the cask on the tap's main branch
+        shell: bash
+        env:
+          VERSION: ${{ steps.dmg.outputs.version }}
+          SHA256: ${{ steps.dmg.outputs.sha256 }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          tap="$(mktemp -d)"
+          trap 'rm -rf -- "$tap"' EXIT
+          git clone --quiet --depth 1 --branch main https://github.com/ptaru/homebrew-tap.git "$tap"
+          cd "$tap"
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          def version_key(value):
+              match = re.fullmatch(r"([0-9]+)\.([0-9]+)(?:\.([0-9]+))?-([0-9]+)", value)
+              if not match:
+                  raise SystemExit(f"Unexpected cask version: {value!r}")
+              return tuple(int(part or 0) for part in match.groups())
+
+          path = Path("Casks/vidcore.rb")
+          original = path.read_text()
+          versions = re.findall(r'^  version "([^"]+)"$', original, re.M)
+          digests = re.findall(r'^  sha256 "([0-9a-f]{64})"$', original, re.M)
+          if len(versions) != 1 or len(digests) != 1:
+              raise SystemExit("Expected exactly one version and SHA-256 in the cask.")
+          version, digest = os.environ["VERSION"], os.environ["SHA256"]
+          if version_key(version) < version_key(versions[0]):
+              print("Skipping an older release; the tap is already ahead.")
+          elif versions[0] == version and digests[0] == digest:
+              print("The cask already matches this release.")
+          elif version_key(version) == version_key(versions[0]):
+              raise SystemExit("The cask already uses this version with a different tag or digest; bump the release version.")
+          else:
+              updated = re.sub(r'^  version "[^"]+"$', f'  version "{version}"', original, flags=re.M)
+              updated = re.sub(r'^  sha256 "[0-9a-f]{64}"$', f'  sha256 "{digest}"', updated, flags=re.M)
+              path.write_text(updated)
+          PY
+          if git diff --quiet -- Casks/vidcore.rb; then exit 0; fi
+          if [[ -z "$HOMEBREW_TAP_TOKEN" ]]; then
+            echo "::error::Set HOMEBREW_TAP_TOKEN with Contents write access to ptaru/homebrew-tap."
+            exit 1
+          fi
+          git diff --check
+          ruby -c Casks/vidcore.rb
+          git add -- Casks/vidcore.rb
+          git -c user.name=github-actions\[bot\] -c user.email=41898282+github-actions\[bot\]@users.noreply.github.com \
+            commit -m "Update VidCore cask to ${VERSION}"
+          auth="$(printf 'x-access-token:%s' "$HOMEBREW_TAP_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" GIT_TERMINAL_PROMPT=0 \
+            git push origin HEAD:refs/heads/main
