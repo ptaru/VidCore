@@ -1,8 +1,8 @@
 import Compression
 import Foundation
 
-/// Inflates Matroska zlib content compression (ContentCompAlgo 0): an RFC 1950 stream
-/// that `Compression` reads as raw deflate once the two-byte header is skipped.
+/// Matroska zlib compression (ContentCompAlgo 0): RFC 1950 stream inflated as raw deflate after skipping the
+/// 2-byte header.
 enum MKVZlib {
     /// Output beyond this is treated as invalid data, bounding a hostile block.
     static let outputLimit = 64 * 1024 * 1024

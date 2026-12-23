@@ -1,49 +1,13 @@
 import SwiftUI
 import VidCoreEngine
 
-/// Glass capsule shared by the phone player's notices.
-struct PhoneNoticePill<Content: View>: View {
-    var maxWidth: CGFloat = 360
-    private let content: Content
-
-    init(maxWidth: CGFloat = 360, @ViewBuilder content: () -> Content) {
-        self.maxWidth = maxWidth
-        self.content = content()
-    }
-
-    var body: some View {
-        content
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
-            .playbackControlBackground(in: Capsule())
-            .frame(maxWidth: maxWidth)
-    }
-}
-
-private struct PhoneNoticeDismissButton: View {
-    let systemImage: String
-    let label: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.caption.weight(.semibold))
-                .frame(width: 32, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .accessibilityLabel(label)
-    }
-}
-
 struct PhoneWatermarkProgressNotice: View {
     let player: MediaPlayer
     let progress: Double
 
     var body: some View {
         let fraction = min(max(progress, 0), 1)
-        PhoneNoticePill {
+        PlayerNoticePill {
             HStack(spacing: 8) {
                 ProgressView(value: fraction)
                     .progressViewStyle(.circular)
@@ -52,16 +16,9 @@ struct PhoneWatermarkProgressNotice: View {
                     .font(.caption.weight(.medium))
                     .monospacedDigit()
                     .lineLimit(1)
-                Button {
+                PlayerNoticeActionButton("Cancel") {
                     player.cancelWatermarkEstimation()
-                } label: {
-                    Text("Cancel")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 4)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
                 .accessibilityLabel("Cancel watermark removal")
             }
         }
@@ -73,32 +30,17 @@ struct PhoneWatermarkErrorNotice: View {
     let message: String
 
     var body: some View {
-        PhoneNoticePill(maxWidth: 380) {
+        PlayerNoticePill(maxWidth: 380) {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Couldn't remove the watermark")
-                        .font(.caption.weight(.semibold))
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                }
-                Button {
+                PlayerNoticeText(title: "Couldn't remove the watermark", detail: message)
+                PlayerNoticeActionButton("Try Again") {
                     player.watermarkError = nil
                     player.isSelectingWatermarkRegion = true
-                } label: {
-                    Text("Try Again")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 4)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
                 .accessibilityHint("Choose the watermark region again")
-                PhoneNoticeDismissButton(systemImage: "xmark", label: "Dismiss") {
+                PlayerNoticeDismissButton(label: "Dismiss") {
                     player.watermarkError = nil
                 }
             }
@@ -106,38 +48,25 @@ struct PhoneWatermarkErrorNotice: View {
     }
 }
 
-/// Reports dropped frames from picture processing without changing it.
 struct PhoneProcessingLagNotice: View {
     let lag: ProcessingLag
     let dismiss: () -> Void
 
     var body: some View {
-        PhoneNoticePill(maxWidth: 380) {
+        PlayerNoticePill(maxWidth: 380) {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Video processing isn't keeping up")
-                        .font(.caption.weight(.semibold))
-                    Text("\(lag.dropPercent)% of frames dropped · \(lag.processing)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                }
-                PhoneNoticeDismissButton(
-                    systemImage: "xmark",
-                    label: "Hide until the processing changes",
-                    action: dismiss
+                PlayerNoticeText(
+                    title: "Video processing isn't keeping up",
+                    detail: "\(lag.dropPercent)% of frames dropped · \(lag.processing)"
                 )
+                PlayerNoticeDismissButton(label: "Hide", action: dismiss)
             }
         }
     }
 }
 
-/// Phone watermark/processing notices and bypass badge, mirroring the Mac stack. Keep mounted
-/// while the player is open so a dismissed lag notice stays hidden until processing/file changes.
-/// Progress of subtitles being generated from speech: Stop, or hide while it carries on.
 struct PhoneSubtitleGenerationNotice: View {
     let player: MediaPlayer
     let progress: SpeechSubtitleProgress
@@ -145,7 +74,7 @@ struct PhoneSubtitleGenerationNotice: View {
 
     var body: some View {
         let notice = progress.notice
-        PhoneNoticePill(maxWidth: 380) {
+        PlayerNoticePill(maxWidth: 380) {
             HStack(spacing: 8) {
                 Image(systemName: "waveform")
                     .foregroundStyle(.tint)
@@ -162,18 +91,11 @@ struct PhoneSubtitleGenerationNotice: View {
                 }
                 .frame(minWidth: 180, alignment: .leading)
                 .padding(.vertical, 6)
-                Button {
+                PlayerNoticeActionButton("Stop") {
                     player.cancelSubtitleGeneration()
-                } label: {
-                    Text("Stop")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 4)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
                 .accessibilityLabel("Stop generating subtitles")
-                PhoneNoticeDismissButton(systemImage: "xmark", label: "Hide", action: hide)
+                PlayerNoticeDismissButton(label: "Hide", action: hide)
                     .accessibilityHint("Subtitles keep generating")
             }
         }
@@ -185,19 +107,12 @@ struct PhoneSubtitleGenerationErrorNotice: View {
     let message: String
 
     var body: some View {
-        PhoneNoticePill(maxWidth: 380) {
+        PlayerNoticePill(maxWidth: 380) {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Subtitles couldn’t be generated")
-                        .font(.caption.weight(.semibold))
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-                PhoneNoticeDismissButton(systemImage: "xmark", label: "Dismiss") {
+                PlayerNoticeText(title: "Subtitles couldn’t be generated", detail: message)
+                PlayerNoticeDismissButton(label: "Dismiss") {
                     player.dismissSubtitleGenerationError()
                 }
             }
@@ -205,10 +120,85 @@ struct PhoneSubtitleGenerationErrorNotice: View {
     }
 }
 
+struct PhoneUpNextNotice: View {
+    let session: PhoneSession
+    @AppStorage(Self.key) private var showUpNext = true
+    @State private var dismissedItem: Playlist.Item.ID?
+
+    static let key = "playlistShowUpNext"
+    private static let lead = 10.0
+    private static let preparationLead = 20.0
+
+    var body: some View {
+        let playlist = session.playlist
+        let remaining = session.duration - session.currentTime
+        let nearEnd = session.file?.isFileURL == true && session.duration > 30
+            && remaining > 0 && remaining <= Self.preparationLead
+        let next = nearEnd && !playlist.loopsCurrentItem ? playlist.nextItem : nil
+        let shows = showUpNext && next != nil && session.isPlaying && remaining <= Self.lead
+            && dismissedItem != playlist.currentID
+            && !session.isTrimming && !session.discMenuActive && !session.warnsAboutEdits
+        VStack(spacing: 0) {
+            if shows, let next {
+                notice(next, progress: remaining / Self.lead)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: shows)
+        .onChange(of: playlist.currentID) { dismissedItem = nil }
+        // Twenty seconds out, ready the next item (see `PlaylistPreparation`).
+        .task(id: next?.id) {
+            guard let next else { return }
+            let start = PhonePlaybackHistory.shared.savedPosition(for: next.url) ?? 0
+            if await !PlaylistPreparation.prepare(next.url, at: start), !Task.isCancelled {
+                playlist.update(next.id, isMissing: true)
+            }
+        }
+    }
+
+    private func notice(_ next: Playlist.Item, progress: Double) -> some View {
+        PlayerNoticePill {
+            HStack(spacing: 10) {
+                PlaylistThumbnail(url: next.url)
+                    .frame(width: PlaylistLoader.kind(of: next.url) == .audio ? 32 : 57, height: 32)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Up Next").font(.caption).foregroundStyle(.secondary)
+                    Text(next.title).font(.caption.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                }
+                .accessibilityElement(children: .combine)
+                Button {
+                    _ = session.playlist.advance(.user)
+                } label: {
+                    Image(systemName: "play.fill")
+                        .font(.caption)
+                        .frame(width: 26, height: 26)
+                        .overlay {
+                            Circle().stroke(.quaternary, lineWidth: 2)
+                            Circle().trim(from: 0, to: progress)
+                                .stroke(.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                        }
+                        .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Play now")
+                PlayerNoticeDismissButton(label: "Don’t play next") {
+                    dismissedItem = session.playlist.currentID
+                    session.playlist.holdsAtEnd = session.playlist.currentID
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+}
+
 struct PhoneNoticeStack: View {
     let session: PhoneSession
     /// Top inset inside the player's safe-area frame; nil embeds the stack without positioning.
-    var topInset: CGFloat? = 54
+    var topInset: CGFloat? = PlayerControlsMetrics.topOverlayInset
     var showsBypassBadge: Bool = true
 
     @State private var dismissedLagProcessing: String?
@@ -223,6 +213,17 @@ struct PhoneNoticeStack: View {
     @ViewBuilder
     private var notices: some View {
         let stack = VStack(spacing: 8) {
+            PhoneUpNextNotice(session: session)
+            if let notice = session.playlist.notice {
+                PlayerNoticePill(maxWidth: 380) {
+                    HStack(spacing: 8) {
+                        Image(systemName: notice.symbol).foregroundStyle(.secondary)
+                        PlayerNoticeText(title: notice.title, detail: notice.detail)
+                        PlayerNoticeDismissButton(label: "Dismiss") { session.playlist.dismissNotice() }
+                    }
+                }
+                .transition(.opacity)
+            }
             if let progress = player.watermarkEstimationProgress {
                 PhoneWatermarkProgressNotice(player: player, progress: progress)
                     .transition(.opacity)
@@ -249,6 +250,7 @@ struct PhoneNoticeStack: View {
                 .transition(.opacity)
             }
         }
+        .animation(.default, value: session.playlist.notice)
         .animation(.default, value: player.processingLag)
         .animation(.default, value: player.watermarkError)
         .animation(.default, value: player.speechSubtitleError)

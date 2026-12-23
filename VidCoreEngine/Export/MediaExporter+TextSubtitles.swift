@@ -36,8 +36,7 @@ struct ExportTextTrack: Sendable {
     }
 }
 
-/// Writes prepared text tracks into a muxer interleaved with its other streams. Owned by one
-/// export (inside the `MediaExporter` actor); not shared.
+/// Writes text tracks interleaved into a muxer; owned solely by one `MediaExporter` actor.
 final class ExportTextSubtitleWriter {
     private struct Stream {
         let index: Int
@@ -80,8 +79,7 @@ final class ExportTextSubtitleWriter {
 }
 
 extension MediaExporter {
-    /// Makes the requested text tracks before any video is written: from the playback caches
-    /// where they hold the range, otherwise transcribing or recognising just the range.
+    /// Makes text tracks from playback caches where they hold the range, else transcribing/recognising just it.
     func prepareTextSubtitles(
         decoder: MediaDecoder, range: ClosedRange<Double>, progress: @escaping @Sendable (ExportProgress) -> Void
     ) async throws -> [ExportTextTrack] {

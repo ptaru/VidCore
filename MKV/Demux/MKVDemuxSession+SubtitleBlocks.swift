@@ -44,14 +44,14 @@ extension MKVDemuxSession {
         return blocks
     }
 
-    /// `track`'s cued payloads in file order, inflated and with stripped headers restored, until `byteLimit` payload bytes;
-    /// laced blocks contribute their first frame. Leaves the read position alone; call from the session's serial owner.
+    /// Cued payloads for `track` in file order (inflated, headers restored, first lace only) until
+    /// `byteLimit`; leaves read position alone; call from serial owner.
     public func cuedSubtitlePayloads(track: Int, byteLimit: Int) throws -> [Data] {
         try cuedSubtitleBlocks(track: track, byteLimit: byteLimit).map(\.payload)
     }
 
-    /// `track`'s cued blocks with cue timestamps and optional block durations in file order, until `byteLimit` payload bytes.
-    /// Reads go through 64 KB windows since neighbouring subtitle blocks usually share one.
+    /// Cued blocks for `track` in file order until `byteLimit`; reads use 64 KB windows since neighbouring
+    /// subtitle blocks usually share one.
     public func cuedSubtitleBlocks(track: Int, byteLimit: Int = .max) throws -> [MKVCuedSubtitleBlock] {
         guard let blocks = cuedTextBlocks()[track] else { return [] }
         var window = WindowedReader(file: file)
@@ -76,8 +76,8 @@ extension MKVDemuxSession {
         return result
     }
 
-    /// For PGS tracks, reads each cued display set (PCS, WDS, PDS, ODS, END segments) by walking forward
-    /// from each cued block until an END segment (`0x80`), skipping unrelated video/audio payloads.
+    /// PGS display sets (PCS, WDS, PDS, ODS, END): walks forward from each cued block until END (`0x80`),
+    /// skipping other payloads.
     public func cuedPGSDisplaySetBlocks(track: Int) throws -> [MKVCuedSubtitleBlock] {
         guard let blocks = cuedTextBlocks()[track] else { return [] }
         var window = WindowedReader(file: file)

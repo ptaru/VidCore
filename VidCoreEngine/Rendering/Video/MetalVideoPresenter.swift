@@ -10,23 +10,20 @@ import OSLog
 import QuartzCore
 import os
 
-/// Presents decoded frames into a `CAMetalLayer` in time with the playback clock. A bounded
-/// presentation-time queue is driven by a `CAMetalDisplayLink` on `renderThread` (seek previews
-/// bypass it); while covered, frames advance without drawing. Sendable: shared state is in
-/// `state`; `displayLink`, `drawnQueueGeneration`, `displayLinkRangeSettled` are `renderThread`-only,
-/// and `screen`, `headroomTimer`, `clockRateObserver` are main-actor-only.
+/// Presents decoded frames into a `CAMetalLayer` in time with the playback clock; a bounded queue is driven
+/// by a `CAMetalDisplayLink` on `renderThread`.
+/// Sendable: shared state is in `state`; `displayLink`, `drawnQueueGeneration`, `displayLinkRangeSettled` are
+/// `renderThread`-only, and `screen`, `headroomTimer`, `clockRateObserver` are main-actor-only.
 final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLinkDelegate,
     @unchecked Sendable
 {
-    /// The layer frames are rendered into. Hosted by ``MetalVideoView``.
     let layer = CAMetalLayer()
 
     let reconstructor = DolbyVisionReconstructor()
     let engine: RenderingEngine?
     /// Measures combing ahead of queueing, for automatic deinterlacing.
     let combDetector: CombDetector?
-    /// VideoToolbox denoising, super resolution and interpolation ahead of the queue
-    /// (`VideoEnhancer` where available).
+    /// VideoToolbox denoising, super resolution and interpolation ahead of the queue.
     let enhancer: AnyObject? = {
         if #available(macOS 26.0, *) { return VideoEnhancer() }
         return nil
@@ -308,11 +305,10 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
                 if state.deinterlacer.lastTreatment != before {
                     treatmentChange = (before, state.deinterlacer.lastTreatment)
                 }
-                if state.surfaceWindow != nil { state.scrubNeedsUpdate = true }
                 if frame.reconstruction != nil || state.queue.count == 1 {
                     state.updatePictureRequests(using: reconstructor)
                 }
-                return wasEmpty || state.scrubNeedsUpdate
+                return wasEmpty
             }
             if let (before, after) = treatmentChange {
                 let combing = frame.combing.map { String(describing: $0) } ?? "unmeasured"
@@ -332,90 +328,14 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
         return false
     }
 
-    func surfaceSeed() -> [VideoFrame] {
-        state.withLockUnchecked { $0.recentFrames + Array($0.queue.prefix(8)) }
-    }
-
-    func publishSurface(_ window: SurfaceWindow) {
-        state.withLockUnchecked {
-            if let previous = $0.surfaceWindow, previous.hasMotion, previous.backwards != window.backwards {
-                // A submitted drawable cannot be withdrawn. Start the new leg
-                // at the visible picture while the pointer catches up to it.
-                let visible = $0.systemScrubSink != nil ? $0.systemScrubShown : $0.drawn?.presentationTime
-                if let time = visible, abs(time - window.target) < 0.2 {
-                    $0.turnPicture = (time, .now + .milliseconds(40))
-                } else {
-                    $0.turnPicture = nil
-                }
-            } else if $0.surfaceWindow == nil {
-                $0.turnPicture = nil
-            }
-            $0.surfaceWindow = window
-            $0.scrubNeedsUpdate = true
-        }
-        scheduleDisplayLinkUpdate()
-    }
-
-    /// Hands each surface scrub picture the display link chooses to `sink` instead of
-    /// drawing it, while another layer presents the scrub. `nil` stops the hand-off.
-    @MainActor
-    func setSystemScrubSink(_ sink: (@MainActor @Sendable (VideoFrame) -> Void)?) {
-        state.withLockUnchecked {
-            if let sink {
-                $0.systemScrubSink = sink
-                $0.systemScrubShown = $0.current?.presentationTime
-            } else {
-                $0.endSystemScrub()
-            }
-        }
-    }
-
-    /// An FEL picture may still be on the GPU when the gesture reverses, so anchor turns
-    /// to the last sample accepted by the renderer.
-    @MainActor
-    func noteSystemScrubSubmission(_ pts: Double) {
-        state.withLockUnchecked {
-            if $0.systemScrubSink != nil { $0.systemScrubShown = pts }
-        }
-    }
-
-    /// Runs on the main actor after the display link queued a picture. Delivers only the
-    /// newest, so a busy main thread skips stale pictures instead of falling behind.
-    @MainActor
-    private func deliverSystemScrubPicture() {
-        let delivery = state.withLockUnchecked { state -> (VideoFrame, @MainActor @Sendable (VideoFrame) -> Void)? in
-            state.systemScrubDeliveryScheduled = false
-            // A committed seek's `display` ends the window; a late pick must not replace its picture.
-            guard state.surfaceWindow != nil, let frame = state.systemScrubPending,
-                  let sink = state.systemScrubSink else { return nil }
-            state.systemScrubPending = nil
-            return (frame, sink)
-        }
-        if let (frame, sink) = delivery { sink(frame) }
-    }
-
-    func beginScrubPresentation(window: SurfaceWindow?) {
-        state.withLockUnchecked { state in
-            state.isScrubbing = true
-            if let window {
-                state.surfaceWindow = window
-                state.turnPicture = nil
-                if state.advanceScrub() {
-                    state.updatePictureRequests(using: reconstructor)
-                    state.needsRedraw = true
-                }
-            }
-        }
+    func beginScrubPresentation() {
+        state.withLockUnchecked { $0.isScrubbing = true }
         scheduleDisplayLinkUpdate()
     }
 
     func endScrubPresentation() {
         state.withLockUnchecked {
-            $0.endSystemScrub()
             $0.isScrubbing = false
-            $0.surfaceWindow = nil
-            $0.scrubNeedsUpdate = false
-            $0.trimRecentFrames()
         }
         scheduleDisplayLinkUpdate()
     }
@@ -433,12 +353,10 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
         state.withLockUnchecked { ($0.current, $0.queue) }
     }
 
-    /// Stops drawing while another layer shows the video. Frames keep advancing with
-    /// the clock, so capture, seek previews and queue space stay current. A redraw
-    /// while covered only clears, so a resized layer never stretches a stale picture.
-    ///
-    /// Uncovering draws the current frame on the next refresh. `onDrawn` runs on the
-    /// main actor once that frame is on screen.
+    /// Stops drawing while another layer shows the video; frames keep advancing with the clock, so capture,
+    /// seek previews and queue space stay current. A redraw while covered only clears, so a resized layer
+    /// never stretches a stale picture.
+    /// Uncovering draws the current frame on the next refresh; `onDrawn` runs on the main actor once it is on screen.
     @MainActor
     func setCovered(_ covered: Bool, onDrawn: (@MainActor @Sendable () -> Void)? = nil) {
         state.withLockUnchecked {
@@ -459,14 +377,10 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
         let (waiters, generation, measures) = state.withLockUnchecked { state in
             state.resetPictureRequests()
             state.queue.removeAll()
-            state.recentFrames.removeAll()
-            state.surfaceWindow = nil
-            state.scrubNeedsUpdate = false
             state.queueGeneration += 1
             state.resetDeinterlacing()
             let frame = state.deinterlacer.still(frame)
             state.current = frame
-            state.remember(frame)
             state.statistics.scheduledFrames += 1
             state.displayGeneration += 1
             state.updatePictureRequests(using: reconstructor)
@@ -481,8 +395,8 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
         }
     }
 
-    /// Replaces a single displayed picture, shown first from the stream's last
-    /// decision, with one decided from its own combing once that is measured.
+    /// Replaces a displayed picture, initially decided from the stream's last treatment, once its own combing
+    /// is measured.
     func redecide(_ frame: VideoFrame, generation: Int, using detector: CombDetector) async {
         guard let result = await detector.measureWithPrevious(frame) else { return }
         let changed = state.withLockUnchecked { state -> Bool in
@@ -492,9 +406,6 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
             var measured = frame
             measured.combing = result.measurement
             let picture = state.deinterlacer.still(measured, previous: result.previous)
-            if let index = state.recentFrames.lastIndex(where: { $0.pixelBuffer === frame.pixelBuffer }) {
-                state.recentFrames[index] = picture
-            }
             state.current = picture
             state.needsRedraw = true
             return true
@@ -502,27 +413,10 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
         if changed { scheduleDisplayLinkUpdate() }
     }
 
-    /// The playback worker has stopped. Keep the visible picture, preview
-    /// clock and outstanding native-to-Metal handoff intact.
-    func discardPlaybackQueue() {
-        let waiters = state.withLockUnchecked { state in
-            state.queue.removeAll()
-            state.recentFrames.removeAll()
-            state.queueGeneration += 1
-            state.resetDeinterlacing()
-            state.updatePictureRequests(using: reconstructor)
-            return state.takeSpaceWaiters()
-        }
-        waiters.forEach { $0.resume() }
-    }
-
     func flush() {
         let waiters = state.withLockUnchecked { state in
             state.resetPictureRequests()
             state.queue.removeAll()
-            state.recentFrames.removeAll()
-            state.surfaceWindow = nil
-            state.scrubNeedsUpdate = false
             state.queueGeneration += 1
             state.resetDeinterlacing()
             state.displayGeneration += 1
@@ -537,9 +431,6 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
         let (waiters, generation) = state.withLockUnchecked { state in
             state.resetPictureRequests()
             state.queue.removeAll()
-            state.recentFrames.removeAll()
-            state.surfaceWindow = nil
-            state.scrubNeedsUpdate = false
             state.queueGeneration += 1
             state.deinterlacer.resetStream()
             state.current = nil
@@ -625,9 +516,8 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
 
     // MARK: - Queue Space
 
-    /// Waits until the queue has room or `spaceWaitTimeout` passes. Because the display
-    /// link stops firing while hidden or occluded, the bounded wait lets the producer
-    /// retire due frames against the clock and keep decoding in sync with audio.
+    /// Waits until the queue has room or `spaceWaitTimeout` passes. The display link stops while hidden or
+    /// occluded, so the bounded wait lets the producer retire due frames and stay in sync with audio.
     func waitForSpace() async {
         if retireFramesIfDisplayStalled() {
             return
@@ -636,8 +526,8 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
         var timeout: Task<Void, Never>?
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                // Registration and cancellation take the same lock, so cancellation either
-                // finds the waiter or is already visible here.
+                // Registration and cancellation take the same lock, so cancellation either finds the waiter
+                // or is already visible here.
                 let registered = state.withLockUnchecked { state -> Bool in
                     guard !Task.isCancelled, state.queue.count >= state.queueLimit else {
                         return false
@@ -662,8 +552,8 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
 
     static let spaceWaitTimeout: Duration = .milliseconds(100)
 
-    /// The host time of the display link's next refresh, for anchoring the clock; nil while
-    /// covered or when the link does not call back in time (hidden window, no display link).
+    /// Host time of the display link's next refresh for clock anchoring; nil while covered or when the link
+    /// does not answer in time.
     func nextPresentationTime() async -> CFTimeInterval? {
         let id = UUID()
         let result = await withCheckedContinuation { (continuation: CheckedContinuation<CFTimeInterval?, Never>) in
@@ -680,8 +570,8 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
             // Holds the state, not the presenter, so the wait ends even if it goes away.
             let state = state
             Task {
-                // Under load the link may settle late; a refresh possibly one off the new
-                // cadence still beats starting unanchored, which drops every due picture.
+                // Under load the link may settle late; a refresh one off the new cadence still beats starting
+                // unanchored, which drops every due picture.
                 do { try await Task.sleep(for: Self.startSettleTimeout) } catch {}
                 state.withLockUnchecked { state in
                     if state.startWaiters[id] != nil { state.impatientStartWaiters.insert(id) }
@@ -716,10 +606,9 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
         waiter?.resume()
     }
 
-    /// Advances to the frame due now when the display link has not fired recently.
-    /// Returns whether that freed space in the queue.
+    /// Advances to the frame due now when the display link has not fired recently; returns whether that freed
+    /// queue space.
     func retireFramesIfDisplayStalled() -> Bool {
-        var deliversSystemScrub = false
         let result = state.withLockUnchecked { state -> (hasSpace: Bool, shouldWake: Bool, shouldRecreate: Bool) in
             let now = CACurrentMediaTime()
             let stalledFor = now - state.lastUpdateHostTime
@@ -729,31 +618,22 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
                 return (false, false, false)
             }
             // Nothing is on screen to drop frames from; these are not counted.
-            let advanced: Bool
-            if state.surfaceWindow != nil {
-                advanced = state.advanceScrub()
-                if advanced { deliversSystemScrub = state.queueSystemScrubPicture() }
-            } else {
-                advanced = state.advance(
-                    to: clock.mediaTime(atHostTime: now).seconds + state.audioDelay,
-                    countingDrops: false
-                )
-            }
+            let advanced = state.advance(
+                to: clock.mediaTime(atHostTime: now).seconds + state.audioDelay,
+                countingDrops: false
+            )
             if advanced {
                 state.updatePictureRequests(using: reconstructor)
                 state.needsRedraw = true
             }
             let rate = (clock as? PlaybackClock)?.rate ?? 1
-            let shouldRecreate = state.isWindowVisible && (rate > 0 || state.scrubNeedsUpdate)
+            let shouldRecreate = state.isWindowVisible && rate > 0
                 && stalledFor > Self.displayRecoveryInterval
                 && now - state.lastDisplayLinkRecoveryHostTime > Self.displayRecoveryCooldown
             if shouldRecreate {
                 state.lastDisplayLinkRecoveryHostTime = now
             }
             return (state.queue.count < state.queueLimit, advanced || state.needsRedraw, shouldRecreate)
-        }
-        if deliversSystemScrub {
-            Task { @MainActor [weak self] in self?.deliverSystemScrubPicture() }
         }
         if result.shouldRecreate {
             recoverDisplayLink()
@@ -862,22 +742,19 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
     /// Applies the latest state on the render thread, where link callbacks also run.
     func updateDisplayLink() {
         guard let displayLink else { return }
-        let latency: Float = state.withLockUnchecked { $0.surfaceWindow == nil ? 2 : 1 }
-        if displayLink.preferredFrameLatency != latency { displayLink.preferredFrameLatency = latency }
         let wasPaused = displayLink.isPaused
         let (shouldPause, range) = state.withLockUnchecked { state -> (Bool, CAFrameRateRange) in
-            // The rate can become positive before the timebase starts; keep callbacks
-            // enabled during that transition so primed frames can drain.
+            // Rate can be positive before the timebase starts; keep callbacks enabled so primed frames drain.
             let rate = (state.clock as? PlaybackClock)?.rate ?? (state.clock == nil ? 0 : 1)
             let hasPlaybackWork = (rate > 0 || !state.startWaiters.isEmpty)
                 && (!state.queue.isEmpty || state.current != nil)
-            let shouldPause = !state.needsRedraw && !state.scrubNeedsUpdate && !state.isScrubbing && state.surfaceWindow == nil && !hasPlaybackWork
+            let shouldPause = !state.needsRedraw && !state.isScrubbing && !hasPlaybackWork
             if shouldPause {
                 state.lastPresentationTime = 0
             } else if wasPaused {
                 state.lastUpdateHostTime = CACurrentMediaTime()
             }
-            if (state.isScrubbing || state.surfaceWindow != nil), let maximum = state.adaptiveMaximumFPS {
+            if state.isScrubbing, let maximum = state.adaptiveMaximumFPS {
                 return (shouldPause, CAFrameRateRange(minimum: maximum, maximum: maximum, preferred: maximum))
             }
             // A clock waiting to start plays at the cadence it is about to need.
@@ -886,8 +763,7 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
                 fps.isFinite, fps > 0
             else { return (shouldPause, .default) }
 
-            // Ask for at least one callback per source frame where the display can keep
-            // up; a higher cadence remains available for uneven frame spacing.
+            // Ask for at least one callback per source frame; a higher cadence covers uneven frame spacing.
             let preferred = Float(min(Double(maximum), ceil(fps)))
             return (shouldPause, CAFrameRateRange(
                 minimum: preferred, maximum: maximum, preferred: preferred))
@@ -919,13 +795,12 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
         // Host time minus media time at this refresh, to give queued frames host deadlines.
         var hostOffset: Double?
         var starts: [CheckedContinuation<CFTimeInterval?, Never>] = []
-        var deliversSystemScrub = false
         let linkCadenceSettled = displayLinkRangeSettled
         displayLinkRangeSettled = true
         let work = state.withLockUnchecked { state -> RenderWork? in
             state.lastUpdateHostTime = CACurrentMediaTime()
-            // Answer only on the playback cadence: the first callback after the link
-            // resumes or changes rate can still be on the old one.
+            // Answer only on the playback cadence: the first callback after resume or rate change can still
+            // be on the old one.
             if !state.startWaiters.isEmpty, linkCadenceSettled {
                 starts = Array(state.startWaiters.values)
                 state.startWaiters.removeAll()
@@ -941,18 +816,13 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
             state.lastPresentationTime = presentationTime
 
             var advanced = false
-            if state.surfaceWindow != nil {
-                state.scrubNeedsUpdate = false
-                advanced = state.advanceScrub()
-                if advanced { deliversSystemScrub = state.queueSystemScrubPicture() }
-                waiters = state.takeSpaceWaiters()
-            } else if !state.queue.isEmpty, let clock = state.clock {
+            if !state.queue.isEmpty, let clock = state.clock {
                 let (mediaTime, rate) = clock.mediaTime(atHostTime: presentationTime)
                 let target = mediaTime + state.audioDelay
                 if abs(rate - 1) < 0.01 { hostOffset = presentationTime - target }
                 if abs(rate - 1) < 0.01, state.smoothMotionHelps {
-                    // Smooth motion: show the frame that covers the start of this
-                    // refresh, blended with the next by the share of it that one covers.
+                    // Smooth motion: show the frame covering the start of this refresh, blended with the next
+                    // by the share it covers.
                     let half = 0.5 * state.refreshInterval
                     advanced = state.advance(to: target - half + 0.0005)
                     if let next = state.queue.first, next.reconstruction == nil,
@@ -1010,18 +880,13 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
             work.fillsBounds = state.fillsBounds
             work.frameBudget = state.refreshInterval
             if frame?.reconstruction == nil { work.blend = blend }
-            if state.surfaceWindow == nil {
-                work.upcoming = state.queue.prefix(3).map { frame in
-                    (frame, hostOffset.map { frame.presentationTime + $0 } ?? .infinity)
-                }
+            work.upcoming = state.queue.prefix(3).map { frame in
+                (frame, hostOffset.map { frame.presentationTime + $0 } ?? .infinity)
             }
             return work
         }
         waiters.forEach { $0.resume() }
         starts.forEach { $0.resume(returning: presentationTime) }
-        if deliversSystemScrub {
-            Task { @MainActor [weak self] in self?.deliverSystemScrubPicture() }
-        }
         if let work { render(work, into: update.drawable) }
         updateDisplayLink()
     }
@@ -1045,8 +910,8 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
         var frameBudget: Double?
         /// The next frame and its weight, for smooth motion.
         var blend: (frame: VideoFrame, weight: Float)?
-        /// Frames queued after this one, which slow processing can start on early, with the
-        /// host time each is due (infinity when not playing at normal speed).
+        /// Frames queued after this one, which slow processing can start early, with their host deadline
+        /// (infinity unless playing at normal speed).
         var upcoming: [(frame: VideoFrame, deadline: Double)] = []
     }
 
@@ -1068,8 +933,8 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
                         tolerance: 1.0)
                 } else if work.picture.processing.dynamicPeakDetection,
                           let measured = engine.processingStatistics.measuredPeakNits {
-                    // Dynamic peak detection: describe the scene's measured peak so macOS maps
-                    // it to the display, as Dolby Vision metadata does.
+                    // Dynamic peak detection: report the measured scene peak so macOS maps it to the display,
+                    // as Dolby Vision metadata does.
                     let minNits = state.withLockUnchecked { $0.edrMinNits }
                     let maxNits = min(max(measured, 100.0), 10000.0)
                     updateEDRMetadata(
@@ -1100,7 +965,7 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
             commandBuffer = engine.clear(drawable.texture)
         }
         guard let commandBuffer else {
-            // Don't hold a hand back on a frame that cannot be drawn.
+            // Don't hold back onDrawn when a frame cannot be drawn.
             let onDrawn = state.withLockUnchecked { state -> (@MainActor @Sendable () -> Void)? in
                 guard state.displayGeneration == work.displayGeneration else { return nil }
                 defer { state.onDrawn = nil }
@@ -1119,9 +984,9 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
                     if presentedTime > 0 {
                         if work.frame != nil { state.statistics.presentedFrames += 1 }
                     } else {
-                        // The last drawable before the link idles (e.g. a paused seek) can reach
-                        // the screen without a timestamp; a discarded drawable has a newer
-                        // submission, so only the latest counts as shown.
+                        // The last drawable before the link idles (e.g. a paused seek) can reach the screen
+                        // without a timestamp; a discarded drawable has a newer submission, so only the
+                        // latest counts.
                         guard submission == state.drawableSubmissions else { return nil }
                         if work.frame != nil {
                             state.statistics.presentedFrames += 1
@@ -1132,8 +997,8 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
                           presentedTime >= state.lastDrawnTime || presentedTime == 0 else { return nil }
                     state.lastDrawnTime = max(state.lastDrawnTime, presentedTime)
                     state.drawn = work.frame
-                    // A scrub calls `display` faster than drawables reach the screen, so `drawn`
-                    // follows every presented picture while `onDrawn` waits for the latest.
+                    // A scrub calls `display` faster than drawables reach the screen, so `drawn` follows
+                    // every presented picture while `onDrawn` waits for the latest.
                     guard state.displayGeneration == work.displayGeneration else { return nil }
                     defer { state.onDrawn = nil }
                     return state.onDrawn
@@ -1141,8 +1006,8 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
                 if let onDrawn { Task { @MainActor in onDrawn() } }
             }
             #if targetEnvironment(simulator)
-            // Simulator drawables have no presented handler: count the picture as shown,
-            // without a timestamp, once its command buffer completes.
+            // Simulator drawables have no presented handler: count the picture as shown without a timestamp
+            // on completion.
             commandBuffer.addCompletedHandler { _ in markPresented(0) }
             #else
             drawable.addPresentedHandler { drawable in markPresented(drawable.presentedTime) }
@@ -1182,8 +1047,8 @@ final class MetalVideoPresenter: NSObject, VideoRendererTarget, CAMetalDisplayLi
 
 }
 
-/// A thread with a run loop that drives the display link.
-/// Sendable: its run loop is used only from the thread itself; others enqueue work with `perform`.
+/// A thread with a run loop that drives the display link. Sendable: its run loop is used only from the thread
+/// itself; others enqueue work with `perform`.
 final class PresentationThread: Thread, @unchecked Sendable {
     let started = DispatchSemaphore(value: 0)
     var runLoop: CFRunLoop?

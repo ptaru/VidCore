@@ -2,49 +2,45 @@ import SwiftUI
 import VidCoreEngine
 
 extension PlayerView {
-    /// The glass capsule every player message uses.
+    var airPlayOverlay: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "airplayvideo")
+                .font(.system(size: 40, weight: .light))
+                .foregroundStyle(.secondary)
+            Text("Streaming via AirPlay")
+                .font(.headline)
+            Button("Disconnect") {
+                viewModel.airPlay.disconnect()
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(24)
+        .playbackControlBackground(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     func playerNotice(
         symbol: String, tint: Color, title: String, detail: String?, detailLines: Int = 2,
         progress: Double? = nil, action: (title: String, perform: () -> Void)? = nil,
         closeHelp: String, close: @escaping () -> Void
     ) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: symbol)
-                .foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                if let detail {
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(detailLines)
-                        .truncationMode(.middle)
+        PlayerNoticePill {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .foregroundStyle(tint)
+                PlayerNoticeText(
+                    title: title,
+                    detail: detail,
+                    detailLines: detailLines,
+                    progress: progress
+                )
+                // The text shares the bar's width; fixing the bar alone let the row squeeze the text.
+                .frame(minWidth: progress == nil ? nil : 260, alignment: .leading)
+                if let action {
+                    PlayerNoticeActionButton(action.title, action: action.perform)
                 }
-                if let progress {
-                    ProgressView(value: progress)
-                        .progressViewStyle(.linear)
-                        .controlSize(.small)
-                        .padding(.top, 3)
-                }
+                PlayerNoticeDismissButton(label: "Close", help: closeHelp, action: close)
             }
-            // The text shares the bar's width; fixing the bar alone let the row squeeze the text.
-            .frame(minWidth: progress == nil ? nil : 260, alignment: .leading)
-            if let action {
-                Button(action.title, action: action.perform)
-                    .buttonStyle(.borderless)
-                    .font(.caption.weight(.semibold))
-            }
-            Button(action: close) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
-            }
-            .buttonStyle(.borderless)
-            .help(closeHelp)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .playbackControlBackground(in: Capsule())
-        .frame(maxWidth: 420)
     }
 }

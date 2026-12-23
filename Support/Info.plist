@@ -6,6 +6,40 @@
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
+			<string>Audio</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.audio</string>
+				<string>public.mp3</string>
+				<string>public.mp2</string>
+				<string>com.apple.m4a-audio</string>
+				<string>com.apple.protected-mpeg-4-audio-b</string>
+				<string>public.aac-audio</string>
+				<string>org.xiph.flac</string>
+				<string>com.microsoft.waveform-audio</string>
+				<string>public.aiff-audio</string>
+				<string>public.aifc-audio</string>
+				<string>com.apple.coreaudio-format</string>
+				<string>public.au-audio</string>
+				<string>public.ac3-audio</string>
+				<string>public.enhanced-ac3-audio</string>
+				<string>com.microsoft.windows-media-wma</string>
+				<string>org.3gpp.adaptive-multi-rate-audio</string>
+				<string>org.xiph.opus</string>
+				<string>org.matroska.mka</string>
+				<string>org.xiph.ogg-audio</string>
+				<string>uk.tarun.vidcore.weba</string>
+				<string>uk.tarun.vidcore.dts</string>
+				<string>uk.tarun.vidcore.truehd</string>
+				<string>uk.tarun.vidcore.mlp</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
 			<string>Video</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
@@ -41,17 +75,11 @@
 				<string>uk.tarun.vidcore.divx</string>
 				<string>uk.tarun.vidcore.mod</string>
 				<string>uk.tarun.vidcore.evo</string>
-				<string>org.matroska.mka</string>
-				<string>org.xiph.ogg-audio</string>
-				<string>uk.tarun.vidcore.weba</string>
-				<string>uk.tarun.vidcore.dts</string>
-				<string>uk.tarun.vidcore.truehd</string>
-				<string>uk.tarun.vidcore.mlp</string>
 			</array>
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Sidecar Subtitle</string>
+			<string>Sidecar Subtitles and Lyrics</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>LSHandlerRank</key>
@@ -60,6 +88,8 @@
 			<true/>
 			<key>LSItemContentTypes</key>
 			<array>
+				<string>uk.tarun.vidcore.lrc</string>
+				<string>public.yaml</string>
 				<string>public.srt</string>
 				<string>public.ssa</string>
 				<string>org.w3.webvtt</string>
@@ -86,6 +116,24 @@
 	</array>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.apple.mediaextension-content</string>
+				<string>public.movie</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>MP4/MOV Video (VidCore)</string>
+			<key>UTTypeIdentifier</key>
+			<string>uk.tarun.vidcore.mp4vc</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>mp4vc</string>
+				</array>
+			</dict>
+		</dict>
 		<dict>
 			<key>UTTypeConformsTo</key>
 			<array>
@@ -181,6 +229,21 @@
 	</array>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>uk.tarun.vidcore.lrc</string>
+			<key>UTTypeDescription</key>
+			<string>LRC Lyrics</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.plain-text</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<string>lrc</string>
+			</dict>
+		</dict>
 		<dict>
 			<key>UTTypeIdentifier</key>
 			<string>uk.tarun.vidcore.subtitle-sub</string>
@@ -494,6 +557,7 @@
 				<key>public.filename-extension</key>
 				<array>
 					<string>thd</string>
+					<string>truehd</string>
 				</array>
 			</dict>
 		</dict>

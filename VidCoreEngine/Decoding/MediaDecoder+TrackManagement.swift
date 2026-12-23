@@ -14,7 +14,7 @@ extension MediaDecoder {
         return Int(await demuxerActor.selectedAudioStreamIndex())
     }
 
-    /// Reinitialises the audio decoder for the new codec; false on error or when closed/unavailable.
+    /// Reinitialises audio decoder for a new codec; false on error or when closed/unavailable.
     public func switchAudioTrack(to streamIndex: Int) async -> Bool {
         guard !checkIsClosed() else {
             return false

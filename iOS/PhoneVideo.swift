@@ -3,8 +3,7 @@ import SwiftUI
 import AVKit
 import UIKit.UIGestureRecognizerSubclass
 
-/// Keep taps possible until horizontal intent is clear; UIKit's pan recogniser waits for
-/// a larger translation before reporting its first sample.
+/// Keep taps possible until horizontal intent is clear; UIKit's pan recogniser waits for a larger translation.
 @MainActor
 private final class SurfacePan: UIGestureRecognizer {
     var catchOnContact: () -> Bool = { false }
@@ -18,8 +17,7 @@ private final class SurfacePan: UIGestureRecognizer {
     /// Touch slop UIKit delivers in one or two steps as movement starts, left out of the scrub.
     private var absorbed = 0.0
     private var settleStart: Double?
-    /// After the scrub starts, a step larger than this within the settle time is leftover slop;
-    /// a slow drag moves well under this per frame.
+    /// After the scrub starts, a step larger than this within the settle time is leftover slop.
     private static let slopStep = 3.0
     private static let slopSettle = 0.1
     var scrubTranslation: Double { translation - absorbed }
@@ -48,8 +46,7 @@ private final class SurfacePan: UIGestureRecognizer {
         absorbed = 0
         settleStart = nil
         if catchOnContact() {
-            // The picture is already gliding, so the slop in the first movement
-            // report goes unnoticed. Absorbing it would stall a repeated flick.
+            // Already gliding: first-movement slop goes unnoticed; absorbing it would stall a repeated flick.
             state = .began
         }
     }
@@ -103,8 +100,7 @@ private final class SurfacePan: UIGestureRecognizer {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         guard state != .possible else { state = .failed; return }
         if let touch = touches.first {
-            // Lift-off can move the contact centroid. Apply its distance without
-            // turning that final tiny movement into a high-speed flick.
+            // Lift-off can move the centroid; apply its distance without turning it into a high-speed flick.
             timestamp = touch.timestamp
             translation = Double(touch.location(in: nil).x - origin.x)
             if timestamp - lastMotion > 0.07 || abs(translation) < 8 { velocity = 0 }
@@ -236,8 +232,7 @@ struct PhoneVideo: UIViewRepresentable {
             recognizer.state == .began || recognizer.state == .changed
         }
 
-        /// Pinch and two-finger drag form one zoom: it starts with whichever begins first and
-        /// ends once both have; the drag alone keeps a scale of 1.
+        /// Pinch and two-finger drag form one zoom from first begin to last end; drag alone has scale 1.
         @objc func handleZoom(_ recognizer: UIGestureRecognizer) {
             guard let view = recognizer.view else { return }
             let recognizers: [UIGestureRecognizer] = [pinchRecognizer, twoFingerRecognizer].compactMap { $0 }

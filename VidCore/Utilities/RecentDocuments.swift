@@ -1,7 +1,7 @@
 import AppKit
 import Observation
 
-/// Bridges AppKit's recent documents to SwiftUI without a separate list.
+/// Bridges AppKit recent documents to SwiftUI.
 @Observable
 @MainActor
 final class RecentDocuments {

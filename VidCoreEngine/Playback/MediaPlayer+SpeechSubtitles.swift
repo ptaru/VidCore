@@ -10,22 +10,18 @@ extension MediaPlayer {
 
     public var isGeneratingSubtitles: Bool { speechSubtitleProgress != nil }
 
-    /// ID of the track generated from speech, if there is one.
     public var generatedSubtitleTrackID: Int? {
         externalSubtitleTracks.first { $0.metadata.sourceURL == GeneratedSubtitleCache.defaultDirectory }?.metadata.id
     }
 
-    /// Number of cues in the generated track; changes as generation adds to it.
+    /// Cue count in the generated track; changes as generation adds cues.
     public var generatedSubtitleCueCount: Int {
         externalSubtitleTracks.first { $0.metadata.sourceURL == GeneratedSubtitleCache.defaultDirectory }?
             .textCues.count ?? 0
     }
 
-    /// Generates a subtitle track from the selected audio track's speech, in its language.
-    ///
-    /// The track appears as soon as the first piece is transcribed and fills in as generation goes on; finished
-    /// parts are cached, so the same file and track open with them already there. The track is selected as
-    /// soon as it exists.
+    /// Generates a track from selected audio's speech in its language, streaming pieces and selecting it when
+    /// it appears; parts cached.
     public func generateSubtitles(options: SpeechSubtitleOptions) {
         guard #available(macOS 26, iOS 26, *) else {
             speechSubtitleError = SpeechSubtitleError.unsupported.errorDescription
@@ -45,7 +41,7 @@ extension MediaPlayer {
         selectsGeneratedSubtitles = true
         let marker = GeneratedSubtitleCache.defaultDirectory
         if let index = subtitleTracks.firstIndex(where: { $0.sourceURL == marker }) {
-            // Already generated in part: show it now rather than when the first new piece arrives.
+            // Already partly generated: show it now rather than when the first new piece arrives.
             selectsGeneratedSubtitles = false
             Task { await selectSubtitleTrack(at: index) }
         }
@@ -97,7 +93,6 @@ extension MediaPlayer {
         return Locale.current.localizedString(forLanguageCode: code) ?? code
     }
 
-    /// Replaces the generated track's cues (adding the track the first time) and records progress.
     private func applyGeneratedSubtitles(
         _ cues: [TranscriptCue]?, progress: SpeechSubtitleProgress, for decoder: MediaDecoder, locale: Locale
     ) async {

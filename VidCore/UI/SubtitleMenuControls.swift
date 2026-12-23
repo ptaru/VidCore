@@ -296,25 +296,8 @@ struct SubtitleAppearanceControls: View {
         step: Double,
         @ViewBuilder valueLabel: () -> ValueLabel
     ) -> some View {
-        let label = Text(title).frame(width: 110, alignment: .leading)
-        return HStack {
-            #if os(iOS)
-            Text(title).frame(width: 100, alignment: .leading).accessibilityHidden(true)
-            #endif
-            Group {
-                if #available(macOS 26, *) {
-                    // SwiftUI adds ticks for stepped sliders on macOS 26 and later.
-                    Slider(value: Binding(
-                        get: { value.wrappedValue },
-                        set: { newValue in
-                            let steps = ((newValue - range.lowerBound) / step).rounded()
-                            value.wrappedValue = min(range.upperBound, range.lowerBound + steps * step)
-                        }
-                    ), in: range) { label }
-                } else {
-                    Slider(value: value, in: range, step: step) { label }
-                }
-            }
+        HStack {
+            SteppedSlider(value: value, range: range, step: step, label: title, labelWidth: 110)
             valueLabel()
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -380,7 +363,6 @@ struct ExternalSubtitleCommands: View {
     }
 }
 
-/// Settings for subtitles generated from speech, shared by the Mac and iOS apps.
 enum SpeechSubtitleSettings {
     enum Key {
         static let schedule = "speechSubtitleSchedule"
@@ -394,7 +376,6 @@ enum SpeechSubtitleSettings {
     /// Parallel job counts offered; 0 means automatic.
     static let jobChoices = [0, 1, 2, 4, 6]
 
-    /// Whether this system has the speech model (macOS 26 / iOS 26 and later).
     static var isSupported: Bool {
         if #available(macOS 26, iOS 26, *) { return true }
         return false
@@ -418,7 +399,6 @@ enum SpeechSubtitleSettings {
     }
 }
 
-/// Menu item that starts, or stops, generating subtitles from the video's speech.
 struct GenerateSubtitlesButton: View {
     let player: MediaPlayer
     var onAction: () -> Void = {}
@@ -440,7 +420,6 @@ struct GenerateSubtitlesButton: View {
 }
 
 extension SpeechSubtitleProgress {
-    /// Title, detail and bar fraction for the progress notice, the same on Mac and iOS.
     var notice: (title: String, detail: String, fraction: Double?) {
         switch phase {
         case .preparingLanguage(let downloaded):
@@ -452,7 +431,6 @@ extension SpeechSubtitleProgress {
     }
 }
 
-/// The Generated Subtitles settings section, shared by the Mac and iOS settings.
 struct SpeechSubtitleSettingsSection: View {
     @AppStorage(SpeechSubtitleSettings.Key.schedule) private var schedule = SpeechSubtitleSettings.automatic
     @AppStorage(SpeechSubtitleSettings.Key.jobs) private var jobs = 0
@@ -475,17 +453,13 @@ struct SpeechSubtitleSettingsSection: View {
                     }
                 }
             }
-            Toggle("Use the centre channel of surround audio", isOn: $usesCentre)
-            LabeledContent("Generated subtitle cache") {
-                HStack(spacing: 12) {
-                    Text(cacheDescription)
-                        .foregroundStyle(.secondary)
-                    Button("Clear") {
-                        GeneratedSubtitleCache.clear()
-                        cache = GeneratedSubtitleCache.summary()
-                    }
-                    .disabled(cache.entryCount == 0)
-                }
+            Toggle("Prefer centre channel", isOn: $usesCentre)
+            CacheSummaryRow(
+                title: "Generated subtitle cache",
+                cache: cache
+            ) {
+                GeneratedSubtitleCache.clear()
+                cache = GeneratedSubtitleCache.summary()
             }
         } header: {
             Text("Generated Subtitles")
@@ -501,10 +475,4 @@ struct SpeechSubtitleSettingsSection: View {
     #else
     private static let system = "iOS"
     #endif
-
-    private var cacheDescription: String {
-        guard cache.entryCount > 0 else { return "Empty" }
-        let tracks = cache.entryCount == 1 ? "1 track" : "\(cache.entryCount) tracks"
-        return "\(tracks) · \(cache.totalBytes.formatted(.byteCount(style: .file)))"
-    }
 }

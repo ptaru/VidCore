@@ -11,14 +11,12 @@ enum VidCoreLog {
     }
 }
 
-/// Render fallback ladder: full `PictureProcessor` chain, then chain without an unavailable optional stage
-/// (recorded here once, shown in the debug overlay), then direct plane draw, Core Image for unsupported formats,
-/// then keeping the previous picture. Native Dolby Vision falls back to the Metal path (1).
+/// Render fallback ladder: full chain, chain minus unavailable stage (logged once), direct plane draw,
+/// Core Image, previous picture; native Dolby Vision falls back to the Metal path (1).
 final class RenderFallbacks: Sendable {
     static let shared = RenderFallbacks()
 
     private static let logger = VidCoreLog.logger("Fallbacks")
-    /// Stage name → why it is unavailable.
     private let unavailable = OSAllocatedUnfairLock(initialState: [String: String]())
 
     func record(_ stage: String, reason: String) {
@@ -77,8 +75,7 @@ extension MTLDevice {
 }
 
 extension MTLCommandBuffer {
-    /// Keeps `objects` (pixel buffers, Core Video textures, intermediates) alive until GPU completion;
-    /// cached textures are valid only while their `CVMetalTexture` is retained.
+    /// Retains objects until GPU completion; cached CV textures stay valid only while their CVMetalTexture is.
     func retain(untilCompleted objects: Any...) {
         let retained = RetainedGPUResources(objects: objects)
         addCompletedHandler { _ in withExtendedLifetime(retained) {} }

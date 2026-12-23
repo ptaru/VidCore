@@ -1,0 +1,44 @@
+@_exported import MediaReaderCore
+
+// Compatibility aliases while the shared kernel lives in MediaReaderCore.
+public typealias MKVContainerMetadata = MediaContainerMetadata
+public typealias MKVTrackMetadata = MediaTrackMetadata
+public typealias MKVMetadataConfidence = MediaMetadataConfidence
+public typealias MKVCodecConfigSource = MediaCodecConfigSource
+public typealias MKVVideoBitstreamMetadata = MediaVideoBitstreamMetadata
+public typealias MKVProjectionPose = MediaProjectionPose
+public typealias MKVTrackType = MediaTrackType
+public typealias MKVSampleModel = MediaSample
+public typealias MKVTrackModel = MediaTrackModel
+public typealias MKVParsedCoverage = MediaParsedCoverage
+
+public typealias MKVSampleRecords = MediaSampleRecords
+public typealias MKVSampleChunk = MediaSampleChunk
+public typealias MKVTimingReconstructionEvidence = MediaTimingReconstructionEvidence
+
+public typealias MKVSampleCoverageTimeline = MediaSampleCoverageTimeline
+public typealias MKVCursorCacheSnapshot = MediaCursorCacheSnapshot
+public typealias MKVSampleWindow = MediaSampleWindow
+public typealias MKVCursorNavigationEvidence = MediaCursorNavigationEvidence
+public typealias MKVCursorSampleAnalysis = MediaCursorSampleAnalysis
+public typealias MKVCursorAnalysisCache = MediaCursorAnalysisCache
+public typealias MKVCursorSnapshotBuilder = MediaCursorSnapshotBuilder
+public typealias MKVSnapshotMerge = MediaSnapshotMerge
+public typealias MKVSnapshotAssembler = MediaSnapshotAssembler
+public typealias MKVCursorWindowStoreConfiguration = MediaCursorWindowStoreConfiguration
+public typealias MKVCursorWindowStore = MediaCursorWindowStore
+
+public typealias MKVByteSource = MediaByteSource
+public typealias MKVProviderError = MediaProviderError
+public typealias MKVBufferedByteSource = BufferedMediaByteSource
+
+public typealias MKVSampleTimingValidation = MediaSampleTimingValidation
+public typealias MKVAudioTimingPolicy = MediaAudioTimingPolicy
+public typealias MKVAudioFormatPolicy = MediaAudioFormatPolicy
+public typealias MKVCodecReadinessPolicy = MediaCodecReadinessPolicy
+public typealias MKVReorderDepthParser = MediaReorderDepthParser
+public typealias MKVCursorPositionMath = CursorPositionMath
+public typealias MKVTrackSampleMetrics = MediaTrackSampleMetrics
+public typealias MKVCodecFormatBuilder = MediaCodecFormatBuilder
+public typealias MKVVideoFormatDescriptionSupport = MediaVideoFormatDescriptionSupport
+public typealias MKVVP9CodecConfiguration = MediaVP9CodecConfiguration

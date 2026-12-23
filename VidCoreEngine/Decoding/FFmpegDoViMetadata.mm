@@ -69,8 +69,7 @@ static simd_float3x3 MatrixFromRows(const float rows[3][3]) {
                               enhancement:(BOOL)enhancement {
   const AVDOVIRpuDataHeader *header = av_dovi_get_header(metadata);
 
-  // Profile 5 metadata drives IPTPQc2 conversion; FEL uses the same curve representation
-  // for reconstruction before display management.
+  // Profile 5 drives IPTPQc2 conversion; FEL reuses the same curve representation.
   if (enhancement
       ? (header->disable_residual_flag || header->bl_bit_depth != 10 ||
          header->el_bit_depth != 10 || header->vdr_bit_depth != 12 ||
@@ -111,7 +110,6 @@ static simd_float3x3 MatrixFromRows(const float rows[3][3]) {
       (float)av_q2d(color->ycc_to_rgb_offset[1]),
       (float)av_q2d(color->ycc_to_rgb_offset[2]), 0);
 
-  // Reshaping curves for I, P and T.
   DoViReshapeComponent components[3] = {};
   const float pivotScale = 1.0f / (float)((1 << header->bl_bit_depth) - (enhancement ? 0 : 1));
   const float coefScale = 1.0f / (float)(1LL << header->coef_log2_denom);
@@ -150,7 +148,6 @@ static simd_float3x3 MatrixFromRows(const float rows[3][3]) {
     }
   }
 
-  // Level 1 scene peak informs the renderer's tone mapping.
   float sceneMaxPQ = -1;
   for (int i = 0; i < metadata->num_ext_blocks; i++) {
     const AVDOVIDmData *block = av_dovi_get_ext(metadata, i);

@@ -150,8 +150,7 @@ static int WriteBurstBytes(void *opaque, const uint8_t *buf, int size);
   FFmpegSpdifBurst *burst = [[FFmpegSpdifBurst alloc] initWithData:[_output copy]
                                                   presentationTime:_pendingStart];
   [_output setLength:0];
-  // A TrueHD access unit that completed a MAT frame may also start the next; its time is
-  // the closest available start for the following burst.
+  // A TrueHD AU completing a MAT frame may also start next; its time is closest for following burst.
   _pendingStart = NAN;
   return burst;
 }

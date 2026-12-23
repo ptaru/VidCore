@@ -50,7 +50,7 @@ struct NeuralModelPickerView: View {
                 Section {
                     modelRow(
                         title: "Off",
-                        subtitle: "Disable CoreML neural processing",
+                        subtitle: nil,
                         isSelected: selection == nil,
                         isBundled: false,
                         hasShader: false

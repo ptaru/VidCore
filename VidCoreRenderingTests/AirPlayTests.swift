@@ -208,7 +208,6 @@ final class AirPlayTests: XCTestCase {
         muxer.abort()
     }
 
-    /// A stopped session (AirPlay route dropped) must serve its stream again after restarting.
     func testStoppedSessionServesAgainAfterRestart() async throws {
         let fixture = try await makeTestMP4(durationSeconds: 4.0)
         defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
@@ -303,8 +302,7 @@ final class AirPlayTests: XCTestCase {
         }
     }
 
-    /// Video and audio renditions built after a seek share a timeline. A replaced rendition shuts
-    /// down when idle; the last requested video and audio stay up (they go quiet when buffered).
+    /// The last requested video and audio stay up when idle (quiet while buffered).
     func testIdleShutdownSparesRenditionsInUse() async throws {
         let fixture = try await makeTestMP4(durationSeconds: 6.0)
         defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
@@ -345,7 +343,6 @@ final class AirPlayTests: XCTestCase {
         }
     }
 
-    /// A reload that leaves video alone keeps the running renditions; one that changes video builds its own.
     func testReloadKeepsVideoRenditionsWhenVideoIsUnchanged() async throws {
         let fixture = try await makeTestMP4(durationSeconds: 6.0)
         defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
@@ -395,8 +392,8 @@ final class AirPlayTests: XCTestCase {
             let audioTimes = try await Self.presentationTimes(base: base, rendition: "a0", segments: [0, 2]).filter { $0 > 3 }
             XCTAssertGreaterThan(audioTimes.count, 50)
             guard audioTimes.count > 2 else { return }
-            // Copied audio starts at its first packet at or after the window start: up to a packet
-            // plus the source's encoder priming after the keyframe.
+            // Copied audio starts at its first packet at or after the window start, up to a packet plus
+            // encoder priming.
             XCTAssertLessThanOrEqual(abs(audioTimes[0] - video), 0.08, "seeked A/V start: video \(video) audio \(audioTimes[0])")
             let sequential = try await Self.presentationTimes(base: base, rendition: "a0", segments: [0, 1, 2])
                 .filter { $0 >= audioTimes[0] - 0.001 }
@@ -412,8 +409,8 @@ final class AirPlayTests: XCTestCase {
         }
     }
 
-    /// Presentation times of a rendition's segments read with its init segment. The demuxer
-    /// counts from the file's first packet, so start with segment 0 for the stream's own times.
+    /// Presentation times of segments with the init segment; include segment 0 because the demuxer counts
+    /// from the first packet.
     private static func presentationTimes(base: URL, rendition: String, segments: [Int]) async throws -> [Double] {
         var data = try await URLSession.shared.data(from: base.appendingPathComponent("\(rendition)/init.mp4")).0
         for segment in segments {
@@ -478,8 +475,7 @@ final class AirPlayTests: XCTestCase {
         )
     }
 
-    /// An interlaced source is never copied: it is deinterlaced one picture per field, advertised
-    /// and encoded at field rate.
+    /// Interlaced sources are deinterlaced one picture per field, never stream-copied.
     func testInterlacedSourceEncodesAtFieldRate() async throws {
         let fixture = try XCTUnwrap(
             Bundle(for: Self.self).url(forResource: "mpeg2-interlaced", withExtension: "mkv"), "missing fixture")
@@ -518,8 +514,7 @@ final class AirPlayTests: XCTestCase {
         return nil
     }
 
-    /// With every sample indexed (MP4) a window's rate is the video's own bytes; otherwise the
-    /// keyframe spans less the other streams' declared rates.
+    /// MP4 sample indexes give a window's video bytes; otherwise keyframe spans less other streams' declared rates.
     func testAirPlayVideoOnlyStreamCopyBitrates() {
         typealias P = AirPlayDeliveryPlanner
         let windows = [AirPlaySegmentWindow(index: 0, start: 0, end: 2), AirPlaySegmentWindow(index: 1, start: 2, end: 4)]
@@ -575,8 +570,8 @@ final class AirPlayTests: XCTestCase {
         XCTAssertNil(AirPlayReceiverError.receiverStatus(of: nil))
     }
 
-    /// The first re-encoded variant's first segment is built without the session waiting for it,
-    /// so a receiver that can't take the copy finds it ready; warm-up off encodes nothing until asked.
+    /// Warm-up prebuilds the fallback's first segment so a receiver that can't take the copy finds it ready;
+    /// off encodes nothing until asked.
     func testFallbackWarmUpBuildsFirstEncodedSegment() async throws {
         let fixture = try await makeTestMP4(durationSeconds: 6.0, codec: .hevc)
         defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
@@ -607,8 +602,8 @@ final class AirPlayTests: XCTestCase {
         }
     }
 
-    /// The multivariant playlist follows the authoring spec: each variant paired with each audio
-    /// group, explicit VIDEO-RANGE/CLOSED-CAPTIONS/HDCP-LEVEL, supplemental Dolby Vision, I-frame variants.
+    /// Multivariant playlist follows the authoring spec: paired audio groups, explicit range/CC/HDCP,
+    /// supplemental DV, I-frame variants.
     func testMultivariantPlaylist() throws {
         let copy = AirPlayHLSVideoVariant(
             id: "v0", width: 3840, height: 2160, frameRate: 23.976, bandwidth: 30_000_000, averageBandwidth: 20_000_000,
@@ -651,7 +646,6 @@ final class AirPlayTests: XCTestCase {
         XCTAssertFalse(media.contains("#EXT-X-I-FRAMES-ONLY"))
     }
 
-    /// The AAC rendition encodes the source's audio alone, on the stream's media timeline.
     func testAudioSegmentGeneratorEncodesAAC() async throws {
         let fixture = try await makeTestMP4(durationSeconds: 6.0)
         defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
@@ -676,8 +670,8 @@ final class AirPlayTests: XCTestCase {
         XCTAssertGreaterThan(audio.last ?? 0, 5.8)
     }
 
-    /// A large buffer comes out whole from one encode call: AudioConverter returns a few packets
-    /// per call, and leftovers used to arrive a segment later.
+    /// One encode call must drain a large buffer: AudioConverter returns few packets per call, and leftovers
+    /// used to arrive a segment later.
     func testAACEncoderDrainsLargeBuffers() throws {
         let encoder = try AudioToolboxAACEncoder(channelCount: 2)
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
@@ -688,8 +682,8 @@ final class AirPlayTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(samples.count, 44, "\(samples.count) packets from one second")
     }
 
-    /// HE-AAC signalled by a backward-compatible SBR extension has an AAC-LC core object
-    /// type; CODECS must still name it HE-AAC (Apple's validator, 535060).
+    /// HE-AAC with a backward-compatible SBR extension has an AAC-LC core type, but CODECS must still name
+    /// HE-AAC (validator 535060).
     func testCodecStringNamesExplicitlySignalledHEAAC() throws {
         func box(_ type: String, _ body: [UInt8]) -> [UInt8] {
             [0, 0, 0, UInt8(8 + body.count)] + Array(type.utf8) + body
@@ -795,6 +789,7 @@ final class AirPlayTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
 
         let viewModel = PlayerViewModel(url: fixture)
+        viewModel.player.volume = 0
         defer { viewModel.cleanup() }
         await viewModel.loadVideo()
         XCTAssertNotEqual(viewModel.playbackState, .idle)
@@ -844,6 +839,7 @@ final class AirPlayTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
 
         let viewModel = PlayerViewModel(url: fixture)
+        viewModel.player.volume = 0
         defer { viewModel.cleanup() }
         await viewModel.loadVideo()
         viewModel.pause(manually: true)
@@ -860,7 +856,6 @@ final class AirPlayTests: XCTestCase {
         avPlayer.pause()
         try await waitUntil { !viewModel.isPlaying }
 
-        // Forward seek triggered directly on AVPlayer while paused.
         await avPlayer.seek(to: CMTime(seconds: 3.5, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         try await waitUntil { abs(viewModel.currentTime - 3.5) < 0.25 }
 
@@ -926,7 +921,6 @@ final class AirPlayTests: XCTestCase {
 
         try await waitUntil { item.status == .readyToPlay }
 
-        // Issue rapid back-to-back seeks without waiting for playback to settle.
         async let s1: Bool = player.seek(to: CMTime(seconds: 7.0, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         try await Task.sleep(for: .milliseconds(25))
         async let s2: Bool = player.seek(to: CMTime(seconds: 2.0, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -950,6 +944,7 @@ final class AirPlayTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
 
         let viewModel = PlayerViewModel(url: fixture)
+        viewModel.player.volume = 0
         defer { viewModel.cleanup() }
         await viewModel.loadVideo()
         viewModel.pause(manually: true)
@@ -963,7 +958,6 @@ final class AirPlayTests: XCTestCase {
         viewModel.play(manually: true)
         try await waitUntil { viewModel.currentTime > 2.1 }
 
-        // Adjusting brightness while AirPlaying should live-reload into Render + Encode at ~currentTime.
         viewModel.player.pictureAdjustments.brightness = 0.25
 
         var switchedToEncode = false
@@ -1033,8 +1027,8 @@ final class AirPlayTests: XCTestCase {
         XCTAssertEqual(AirPlayDeliveryPlanner.hlsVideoRange(for: plainHEVC), "SDR")
     }
 
-    /// A seek jumps the source time; the encoder must not see that jump, or its rate control
-    /// spends the skipped time's budget on the next segment, far beyond `BANDWIDTH`.
+    /// A seek jumps source time; the encoder must not see that jump, or its rate control overspends the next
+    /// segment's budget.
     func testReencodedSegmentAfterSeekStaysWithinBandwidth() async throws {
         let fixture = try await makeTestMP4(durationSeconds: 90.0, noise: true)
         defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
@@ -1139,7 +1133,6 @@ final class AirPlayTests: XCTestCase {
         XCTFail("Timed out waiting for condition")
     }
 
-    /// Fetches every segment of a rendition, checks tfdt advances, and returns packet presentation times.
     private func renditionTimes(base: URL, rendition: String) async throws -> [Double] {
         let (mediaData, _) = try await URLSession.shared.data(from: base.appendingPathComponent("\(rendition).m3u8"))
         let segmentNames = String(decoding: mediaData, as: UTF8.self)
@@ -1270,7 +1263,6 @@ final class AirPlayTests: XCTestCase {
 
     // MARK: - Rendition lifecycle
 
-    /// A client asking for the segment being primed waits instead of entering the generator alongside warm-up.
     func testPrimeAndClientRequestDoNotOverlapInGenerator() async throws {
         let probe = OverlapProbe()
         let windows = (0..<4).map { AirPlaySegmentWindow(index: $0, start: Double($0) * 2, end: Double($0 + 1) * 2) }
@@ -1289,7 +1281,6 @@ final class AirPlayTests: XCTestCase {
         await rendition.stop()
     }
 
-    /// A reload that fails after taking over the running video leaves that video serving the stream it replaced.
     func testFailedReloadLeavesSharedVideoServing() async throws {
         struct Injected: Error {}
         let fixture = try await makeTestMP4(durationSeconds: 6.0)
@@ -1317,7 +1308,6 @@ final class AirPlayTests: XCTestCase {
         await first.stop()
     }
 
-    /// A rendition shared by two streams keeps serving after one claim is given up.
     func testSharedRenditionSurvivesOneRelease() async throws {
         let windows = [AirPlaySegmentWindow(index: 0, start: 0, end: 2)]
         let rendition = AirPlayHLSRendition(id: "v0", kind: .video, windows: windows) { _ in
@@ -1336,8 +1326,7 @@ final class AirPlayTests: XCTestCase {
 }
 
 
-/// Records how many segments a fake generator builds at once; counters are guarded by `lock`,
-/// shared between the test and the generator's actor.
+/// Records concurrent segments; counters are guarded by `lock`, shared between the test and the generator's actor.
 private final class OverlapProbe: @unchecked Sendable {
     private let lock = NSLock()
     private var current = 0

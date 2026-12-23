@@ -1,7 +1,6 @@
 import Foundation
 
-/// Walks children of an in-memory EBML master without copying, for large metadata
-/// (Cues can hold hundreds of thousands of children with many tracks).
+/// Zero-copy walker for large EBML masters (Cues can hold hundreds of thousands of children).
 enum EBMLBufferWalker {
     /// Calls `body` with each child's ID (marker kept, matching `ID` constants) and payload range in order; throws on bad size or overrun.
     static func forEachChild(

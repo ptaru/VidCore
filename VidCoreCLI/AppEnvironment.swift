@@ -1,11 +1,9 @@
 import Foundation
 import VidCoreEngine
 
-/// Where the app's shared user models, shaders, LUTs and Settings live: the app is
-/// sandboxed, so the unsandboxed tool reads them from its container rather than its own Library.
+/// The app's shared models, shaders, LUTs and Settings, read from its sandbox container since the tool is unsandboxed.
 enum AppEnvironment {
-    /// The app's bundle identifier; when started through a symlink on `PATH`, resolves
-    /// the symlink back to the `.app` bundle.
+    /// The app's bundle identifier; resolves through a symlink on `PATH` back to the `.app` bundle.
     static var appIdentifier: String {
         if let identifier = Bundle.main.bundleIdentifier { return identifier }
         if let executable = Bundle.main.executableURL?.resolvingSymlinksInPath() {
@@ -41,8 +39,8 @@ enum AppEnvironment {
         return defaults
     }
 
-    /// Whether `directory` can be listed; a missing folder counts as readable. macOS
-    /// refuses other apps' containers unless the terminal running the tool is allowed.
+    /// Whether `directory` can be listed (missing counts as readable); macOS blocks other apps' containers
+    /// unless allowed.
     static func canRead(_ directory: URL) -> Bool {
         do {
             _ = try FileManager.default.contentsOfDirectory(atPath: directory.path)

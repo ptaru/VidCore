@@ -1,12 +1,12 @@
-// UserDefaults keys and typed accessors for Settings. These are defaults for player windows;
-// open windows follow changes except options changed in that window.
+// UserDefaults keys/accessors for Settings; defaults for new player windows, live windows follow changes
+// except local overrides.
 
 import AppKit
 import VidCoreEngine
 
 enum Preferences {
     enum Key {
-        static let resumePlayback = "resumePlayback"
+        static let resumePlayback = ResumePlayback.key
         static let rememberVolume = "rememberVolume"
         static let doubleClickToFullScreen = "doubleClickToFullScreen"
         static let singleClickToPause = "singleClickToPause"
@@ -21,12 +21,13 @@ enum Preferences {
         static let playlistEndAction = "playlistEndAction"
         static let showUpNext = "playlistShowUpNext"
         static let openFilesAsPlaylist = "openFilesAsPlaylist"
-        static let playlistNavigationButtons = "playlistNavigationButtons"
         static let playlistSidebarWidth = "playlistSidebarWidth"
-        /// The playlist sits beside the video, widening the window, instead of floating over it.
+        /// Sidebar sits beside video (widening window) instead of floating.
         static let playlistSidebarPinned = "playlistSidebarPinned"
-        /// Last selected tab in the trailing Tracks sidebar.
+        /// Last selected Tracks-sidebar tab.
         static let trackSidebarTab = "trackSidebarTab"
+        /// Audio-only files' own tab, starting on Audio.
+        static let audioTrackSidebarTab = "audioTrackSidebarTab"
 
         static let deinterlaceMode = "defaultDeinterlaceMode"
         static let deinterlaceRate = "defaultDeinterlaceRate"
@@ -48,6 +49,7 @@ enum Preferences {
         static let hardwareEncodeHEVC = "hardwareEncodeHEVC"
         static let hardwareEncodeProRes = "hardwareEncodeProRes"
         static let nativeMatroskaDemuxing = NativeMatroskaDemuxing.preferenceKey
+        static let nativeISOBMFFDemuxing = NativeISOBMFFDemuxing.preferenceKey
 
         static let chromaUpscaler = "defaultChromaUpscaler"
         static let upscaler = "defaultUpscaler"
@@ -72,7 +74,7 @@ enum Preferences {
         static let cropBlackBars = "defaultCropBlackBars"
         static let blackBars = "defaultBlackBars"
         static let processing = "defaultProcessing"
-        /// One key per option, from before processing settings were stored whole.
+        /// Legacy per-option keys from before settings were stored whole.
         static let legacyProcessing = [
             chromaUpscaler, upscaler, downscaler, linearLightDownscaling, antiRinging, deband, dither,
             dynamicPeakDetection, adaptiveQuality, userShaders, superResolution, sharpen, deblock,
@@ -95,16 +97,15 @@ enum Preferences {
         static let includeSubtitlesInScreenshots = "includeSubtitlesInScreenshots"
         static let subtitleOCRAccuracy = SubtitleOCRAccuracy.preferenceKey
 
-        /// AirPlay options removed when HLS began offering every variant, plus the delivery
-        /// choice; cleared from stored settings at launch.
+        /// Removed AirPlay options cleared at launch after HLS offered every variant.
         static let retiredAirPlayOptions = [
             "airPlayStreamCopy", "airPlayMaximumBitRate", "airPlayVideoCodec", "airPlayConvertHDRToSDR",
             "airPlayDelivery", airPlayEncodedFallbacks,
         ]
-        /// Off offered the original alone; folded into the ladder by `migrateAirPlayFallbacks`.
+        /// Legacy off=original-only flag, folded into ladder by `migrateAirPlayFallbacks`.
         static let airPlayEncodedFallbacks = "airPlayEncodedFallbacks"
         static let airPlayWarmFallback = "airPlayWarmFallback"
-        /// The re-encoded variant ladder as JSON; absent for the standard ladder.
+        /// Re-encoded variant ladder JSON; absent = standard ladder.
         static let airPlayLadder = "airPlayLadder"
         static let airPlay = [airPlayWarmFallback, airPlayLadder]
 
@@ -112,8 +113,8 @@ enum Preferences {
         static let general = [
             resumePlayback, rememberVolume, doubleClickToFullScreen, singleClickToPause,
             pinchAction, showTimelinePreviews, newWindowSize, lockAspectRatio, warnAboutUnsavedEdits,
-            playlistEndAction, showUpNext, openFilesAsPlaylist, playlistNavigationButtons,
-        ]
+            playlistEndAction, showUpNext, openFilesAsPlaylist,
+        ] + TransportSettings.keys
         static let video = [
             hardwareDecodeH264, hardwareDecodeHEVC, hardwareDecodeVP9, hardwareDecodeAV1,
             hardwareDecodeProRes, hardwareDecodeMPEG2,
@@ -121,7 +122,7 @@ enum Preferences {
             hardwareDecodeExportAV1, hardwareDecodeExportProRes, hardwareDecodeExportMPEG2,
             hardwareEncodeH264, hardwareEncodeHEVC, hardwareEncodeProRes,
             deinterlaceMode, deinterlaceRate, deinterlaceInterpolation, deinterlaceDominance,
-            nativeMatroskaDemuxing,
+            nativeMatroskaDemuxing, nativeISOBMFFDemuxing,
         ]
         static func subtitles(secondary: Bool) -> [String] {
             [
@@ -134,7 +135,6 @@ enum Preferences {
         }
     }
 
-    /// Removes `keys`, so each reads as its registered default again.
     static func reset(_ keys: [String]) {
         for key in keys { defaults.removeObject(forKey: key) }
     }
@@ -145,7 +145,7 @@ enum Preferences {
         defaults.bool(forKey: Key.airPlayWarmFallback)
     }
 
-    /// The ladder the user set; the standard one when none is stored or it can't be read.
+    /// User's ladder, or standard when absent/unreadable.
     static var airPlayLadder: AirPlayLadder {
         get {
             defaults.data(forKey: Key.airPlayLadder)
@@ -160,7 +160,7 @@ enum Preferences {
         }
     }
 
-    /// A ladder of just the original for those who had turned re-encoded versions off.
+    /// Original-only ladder for legacy users who turned re-encoding off.
     private static func migrateAirPlayFallbacks() {
         guard defaults.object(forKey: Key.airPlayEncodedFallbacks) as? Bool == false,
               defaults.object(forKey: Key.airPlayLadder) == nil else { return }
@@ -169,10 +169,10 @@ enum Preferences {
 
     static func register() {
         migrateAirPlayFallbacks()
+        ResumePlayback.migrate()
         reset(Key.retiredAirPlayOptions)
         defaults.removeObject(forKey: "recentFilePaths")
         defaults.register(defaults: [
-            Key.resumePlayback: true,
             Key.airPlayWarmFallback: true,
             Key.rememberVolume: true,
             Key.doubleClickToFullScreen: true,
@@ -185,7 +185,6 @@ enum Preferences {
             Key.playlistEndAction: PlaylistEndAction.playNextInFolder.rawValue,
             Key.showUpNext: true,
             Key.openFilesAsPlaylist: true,
-            Key.playlistNavigationButtons: PlaylistNavigationButtons.hidden.rawValue,
             Key.volume: 1.0,
             Key.deinterlaceMode: VideoDeinterlaceMode.automatic.rawValue,
             Key.deinterlaceRate: VideoDeinterlaceRate.field.rawValue,
@@ -207,6 +206,7 @@ enum Preferences {
             Key.hardwareEncodeHEVC: true,
             Key.hardwareEncodeProRes: true,
             Key.nativeMatroskaDemuxing: true,
+            Key.nativeISOBMFFDemuxing: true,
             Key.subtitleScale(secondary: false): 1.0,
             Key.subtitlePosition(secondary: false): 0.0,
             Key.subtitleTextOpacity(secondary: false): 1.0,
@@ -220,8 +220,6 @@ enum Preferences {
         ])
     }
 
-    static var resumePlayback: Bool { defaults.bool(forKey: Key.resumePlayback) }
-
     static var playlistEndAction: PlaylistEndAction {
         defaults.string(forKey: Key.playlistEndAction).flatMap(PlaylistEndAction.init(rawValue:)) ?? .playNextInFolder
     }
@@ -229,14 +227,14 @@ enum Preferences {
     static var opensFilesAsPlaylist: Bool { defaults.bool(forKey: Key.openFilesAsPlaylist) }
 
     static var lockAspectRatio: Bool { defaults.bool(forKey: Key.lockAspectRatio) }
-    /// Off makes windows behave as a player: edits never mark a window edited or ask to be saved.
+    /// Off: player behaviour, edits never mark edited or ask to save.
     static var warnAboutUnsavedEdits: Bool { defaults.bool(forKey: Key.warnAboutUnsavedEdits) }
 
     static var newWindowSize: NewWindowSize {
         defaults.string(forKey: Key.newWindowSize).flatMap(NewWindowSize.init(rawValue:)) ?? .standard
     }
 
-    /// Content size new player windows fit the video into, when window size is remembered.
+    /// Content size to fit video into when window size remembered.
     static var rememberedWindowSize: NSSize? {
         let width = defaults.double(forKey: Key.windowWidth)
         let height = defaults.double(forKey: Key.windowHeight)
@@ -250,7 +248,7 @@ enum Preferences {
         defaults.set(Double(size.height), forKey: Key.windowHeight)
     }
 
-    /// Volume gain for new windows, or nil when volume is not remembered.
+    /// Volume gain for new windows; nil if not remembered.
     static var initialVolume: Double? {
         defaults.bool(forKey: Key.rememberVolume) ? defaults.double(forKey: Key.volume) : nil
     }
@@ -272,8 +270,7 @@ enum Preferences {
         return settings
     }
 
-    /// Default processing settings stored whole so every option is kept. Legacy one-key-per-option
-    /// settings are read once and replaced on write.
+    /// Default processing settings stored whole; legacy per-option keys read once and replaced on write.
     static var processing: VideoProcessingSettings {
         if let data = defaults.data(forKey: Key.processing),
            let settings = try? JSONDecoder().decode(VideoProcessingSettings.self, from: data) {
@@ -321,7 +318,7 @@ enum Preferences {
         return settings
     }
 
-    /// Processing profiles, in the order their rules are checked.
+    /// Processing profiles in rule-check order.
     static var processingProfiles: [VideoProcessingProfile] {
         guard let data = defaults.data(forKey: Key.processingProfiles) else { return [] }
         return (try? JSONDecoder().decode([VideoProcessingProfile].self, from: data)) ?? []
@@ -395,7 +392,7 @@ enum Preferences {
     }
 }
 
-/// What a two-finger pinch on the trackpad does over the player.
+/// Trackpad pinch action over the player.
 enum PinchAction: String, CaseIterable {
     case resizeWindow
     case fullScreen
@@ -411,11 +408,11 @@ enum PinchAction: String, CaseIterable {
 }
 
 enum NewWindowSize: String, CaseIterable {
-    /// The default window size, reshaped to the video's aspect ratio.
+    /// Default size reshaped to video aspect ratio.
     case standard
-    /// One video pixel per point, scaled down to fit the screen.
+    /// One video pixel per point, scaled down to fit screen.
     case video
-    /// The size the user last resized a player window to.
+    /// Last user-resized player window size.
     case last
 
     var label: String {
@@ -427,7 +424,7 @@ enum NewWindowSize: String, CaseIterable {
     }
 }
 
-/// What a window does when its last playlist item, or a lone file, ends.
+/// Action when last playlist item or lone file ends.
 enum PlaylistEndAction: String, CaseIterable, Identifiable {
     case stop
     case playNextInFolder
@@ -438,23 +435,6 @@ enum PlaylistEndAction: String, CaseIterable, Identifiable {
         switch self {
         case .stop: "Stop"
         case .playNextInFolder: "Play next file in folder"
-        }
-    }
-}
-
-/// How Previous and Next buttons appear in the playback controls during a playlist.
-enum PlaylistNavigationButtons: String, CaseIterable, Identifiable {
-    case hidden
-    case besideSkip
-    case replaceSkip
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .hidden: "Don’t show"
-        case .besideSkip: "Show beside skip buttons"
-        case .replaceSkip: "Replace skip buttons"
         }
     }
 }

@@ -107,7 +107,7 @@ struct VideoProcessingControls: View {
             }
             if settings.deband != .off {
                 Toggle("Boost debanding during fades", isOn: $settings.debandFadeBoost)
-                    .help("Increases debanding strength during smooth fade-in and fade-out transitions without softening normal scenes.")
+                    .help("Leaves normal scenes untouched.")
             }
             Picker("Deblocking", selection: $settings.deblock) {
                 ForEach(VideoFilterStrength.allCases, id: \.self) { Text($0.label).tag($0) }
@@ -287,7 +287,7 @@ struct VideoProcessingControls: View {
                     }
                 }
             } header: {
-                Text("Neural Models (CoreML / ANE)")
+                Text("Neural Models")
             } footer: {
                 Text("Supports 1× filters and 2×–4× upscalers (luma or RGB), with optional sidecar .metal shaders.")
                     .foregroundStyle(.secondary)
@@ -489,8 +489,7 @@ struct BlackBarControls: View {
     }
 }
 
-/// Neural model picker shown via `presentSettingsSheet`: the sheet is built once, so it
-/// holds and rescans its own model list.
+/// Shown via `presentSettingsSheet`; the sheet is built once, so it holds and rescans its own model list.
 private struct DetachedNeuralModelPicker: View {
     @Binding var selection: String?
     @State var models: [NeuralModelInfo]

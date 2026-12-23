@@ -112,7 +112,6 @@ struct ProbeReport: Encodable {
         /// Dynamic ranges an HEVC export to MP4 or Matroska can be.
         var dynamicRanges: [String]
         var canExportDolbyVision: Bool
-        /// Containers that can hold the video stream copied as it is.
         var copyContainers: [String]
         var reconstruction: String?
     }

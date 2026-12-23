@@ -1,67 +1,22 @@
 import SwiftUI
 import VidCoreEngine
 
-/// Buttons in the playback bar's trailing tools group, in display order.
-enum PlaybackTool: CaseIterable, Hashable {
-    case video, audio, subtitles, disc, airPlay, pictureInPicture
-
-    /// Fold order when the row is short: least used first, the disc's controls last.
-    static var foldOrder: [PlaybackTool] {
-        [.pictureInPicture, .airPlay, .video, .subtitles, .audio, .disc]
-    }
+enum PlaybackTool: Hashable {
+    case disc, airPlay, pictureInPicture
 
     var accessibilityLabel: String {
         switch self {
-        case .video: "Video"
-        case .audio: "Audio Tracks"
-        case .subtitles: "Subtitles"
         case .disc: "Disc"
         case .airPlay: "AirPlay"
         case .pictureInPicture: "Picture in Picture"
         }
     }
 
-    func symbol(hasSelectedSubtitle: Bool = false) -> String {
+    func symbol() -> String {
         switch self {
-        case .video: "film"
-        case .audio: "waveform"
-        case .subtitles: hasSelectedSubtitle ? "captions.bubble.fill" : "captions.bubble"
         case .disc: "opticaldisc"
         case .airPlay: "airplay.video"
         case .pictureInPicture: "pip.enter"
-        }
-    }
-}
-
-extension PlayerViewModel {
-    private var showsSubtitleControl: Bool {
-        switch playbackState {
-        case .ready, .playing, .paused, .seeking, .scrubbing, .finished:
-            return true
-        case .idle, .loading, .error:
-            return false
-        }
-    }
-
-    var hasSelectedSubtitle: Bool {
-        selectedSubtitleTrackIndex >= 0 || player.selectedSecondarySubtitleTrackIndex >= 0
-    }
-
-    /// The tools available for the current media, in the order they appear in the bar.
-    var playbackTools: [PlaybackTool] {
-        PlaybackTool.allCases.filter { tool in
-            switch tool {
-            case .video:
-                return videoInfo != nil
-            case .audio:
-                return player.decoder != nil
-            case .subtitles:
-                return showsSubtitleControl
-            case .disc:
-                return discMenuActive || supportsDiscMenu || !discTitles.isEmpty
-            case .airPlay, .pictureInPicture:
-                return true
-            }
         }
     }
 }
@@ -76,3 +31,44 @@ struct PlaybackToolGlyph: View {
             .contentShape(Rectangle())
     }
 }
+
+struct PlayerToolButton: View {
+    let help: String
+    let symbol: String
+    var isOn = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            PlaybackToolGlyph(symbol: symbol)
+                .foregroundStyle(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.foreground))
+        }
+        .buttonStyle(.playerControl)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+#if os(macOS)
+struct AirPlayRouteButton: View {
+    let controller: AirPlayController
+    var symbol = PlaybackTool.airPlay.symbol()
+    var size = PlayerControlsMetrics.toolButtonSize
+    var activeStyle = AnyShapeStyle(.tint)
+    var idleStyle = AnyShapeStyle(.foreground)
+
+    var body: some View {
+        RoutePickerButton(controller: controller)
+            .id(ObjectIdentifier(controller))
+            .frame(width: size, height: size)
+            .overlay {
+                PlaybackToolGlyph(symbol: symbol)
+                    .foregroundStyle(controller.isActive ? activeStyle : idleStyle)
+                    .opacity(controller.isRoutePickerPressed ? PlayerControlButtonStyle.pressedOpacity : 1)
+                    .allowsHitTesting(false)
+            }
+            .help("AirPlay")
+            .accessibilityLabel("AirPlay")
+    }
+}
+#endif

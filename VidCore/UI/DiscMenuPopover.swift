@@ -15,11 +15,7 @@ struct DiscMenuPopover: View {
 
         VStack(alignment: .leading, spacing: 0) {
             if navigating || viewModel.supportsDiscMenu {
-                VStack(alignment: .leading, spacing: 0) {
-                    MenuSectionHeader(title: "Disc Menu")
-                    Divider()
-                }
-                .background(.ultraThinMaterial)
+                DiscMenuSectionHeader(title: "Disc Menu")
 
                 VStack(alignment: .leading, spacing: 0) {
                     if navigating {
@@ -46,12 +42,8 @@ struct DiscMenuPopover: View {
                 if navigating || viewModel.supportsDiscMenu {
                     Divider()
                 }
-                VStack(alignment: .leading, spacing: 0) {
-                    // While the disc's menu is in charge, picking a title plays it on its own.
-                    MenuSectionHeader(title: navigating ? "Play Title Without Menu" : "Titles")
-                    Divider()
-                }
-                .background(.ultraThinMaterial)
+                // While the disc's menu is in charge, picking a title plays it on its own.
+                DiscMenuSectionHeader(title: navigating ? "Play Title Without Menu" : "Titles")
 
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -77,11 +69,7 @@ struct DiscMenuPopover: View {
 
             if angles.count > 1 {
                 Divider()
-                VStack(alignment: .leading, spacing: 0) {
-                    MenuSectionHeader(title: "Angle")
-                    Divider()
-                }
-                .background(.ultraThinMaterial)
+                DiscMenuSectionHeader(title: "Angle")
 
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(angles) { angle in
@@ -102,13 +90,24 @@ struct DiscMenuPopover: View {
     }
 }
 
+private struct DiscMenuSectionHeader: View {
+    let title: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            MenuSectionHeader(title: title)
+            Divider()
+        }
+        .background(.ultraThinMaterial)
+    }
+}
+
 struct DiscCommand: Identifiable {
     let action: HDMVMenuAction
     let title: String
     let systemImage: String
     var id: Int { action.rawValue }
 
-    /// The menu commands the disc accepts now, most useful first.
     @MainActor
     static func menuCommands(for state: DiscNavigationState?) -> [DiscCommand] {
         guard let state else { return [] }
@@ -138,7 +137,6 @@ extension PlayerViewModel {
         discTitles.filter { $0.angle == 1 }.max { $0.duration < $1.duration }?.id
     }
 
-    /// Switches angle: through the disc when its navigation runs, otherwise directly.
     func selectDiscAngle(_ id: String) async {
         guard let title = discTitles.first(where: { $0.id == id }) else { return }
         if discMenu.isRunning {
@@ -184,30 +182,13 @@ struct DiscSelectionRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .foregroundColor(isSelected ? .accentColor : .secondary)
-                    .font(.system(size: 16))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                        .foregroundColor(isSelected ? .primary : .secondary)
-                        .lineLimit(1)
-
-                    if let subtitle {
-                        Text(subtitle)
-                            .font(.system(size: 11))
-                            .foregroundColor(.secondary)
-                    }
+            PlayerMenuSelectionRow(title: title, isSelected: isSelected) {
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
                 }
-
-                Spacer()
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .contentShape(Rectangle())
-            .background(isSelected ? Color.accentColor.opacity(0.1) : Color.clear)
         }
         .buttonStyle(.plain)
     }

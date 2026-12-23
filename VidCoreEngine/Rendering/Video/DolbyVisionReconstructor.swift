@@ -38,8 +38,8 @@ final class VideoPictureRequest: Sendable {
     }
 }
 
-/// Shared by copies of a decoded frame. A completed result does not reference this
-/// storage, which is released with the last owner of the decoded frame.
+/// Shared by copies of a decoded frame; a completed result does not reference this storage, which is released
+/// with the last frame owner.
 final class DolbyVisionReconstruction: Sendable {
     typealias Work = Task<VideoFrame?, Never>
 
@@ -98,8 +98,7 @@ final class DolbyVisionReconstruction: Sendable {
         }
     }
 
-    /// Called only before encoding starts. Retires the shared task under the join lock
-    /// so a new consumer can retry.
+    /// Called only before encoding starts; retires the shared task under the join lock so a new consumer can retry.
     fileprivate func shouldReconstruct() -> Bool {
         state.withLock { state in
             if case .pending(_, let requests) = state, requests?.allSatisfy(\.isCancelled) == true {
@@ -115,8 +114,7 @@ final class DolbyVisionReconstruction: Sendable {
     }
 }
 
-/// Resolves the decoded signal before display-specific processing; asynchronous command
-/// buffers let decoding and later GPU submissions overlap.
+/// Resolves the decoded signal before display processing; async command buffers let decode and GPU submissions overlap.
 actor DolbyVisionReconstructor {
     private let offline: Bool
     private lazy var engine: RenderingEngine? = {
@@ -214,8 +212,8 @@ actor DolbyVisionReconstructor {
         return reconstructed
     }
 
-    // Shares the GPU submission budget with signal reconstruction; native sample and RPU
-    // preparation belong to DolbyVisionSample.
+    // Shares the GPU submission budget with signal reconstruction; DolbyVisionSample owns native sample and
+    // RPU preparation.
     func prepareNativePixels(
         _ frame: VideoFrame, orientation: VideoPixelOrientation, pictureValues: SIMD4<Float>,
         processing: VideoProcessingSettings = VideoProcessingSettings(),
@@ -252,8 +250,8 @@ actor DolbyVisionReconstructor {
         return picture.pixelBuffer
     }
 
-    /// A cancelled consumer signals this actor immediately; a waiter can leave without
-    /// taking a slot, while a committed command keeps its slot until completion.
+    /// A cancelled consumer signals this actor immediately: a waiter can leave without taking a slot, while a
+    /// committed command keeps its slot until completion.
     fileprivate func discardObsoleteWaiters() {
         submissionWaiters.removeAll { waiter in
             guard !waiter.isNeeded() else { return false }

@@ -1,8 +1,7 @@
 import Foundation
 
 enum SettingsMerge {
-    /// Takes options still equal to `oldBase` from `newBase`; changed options are kept.
-    /// Compares encoded form so all stored properties count; returns `current` on failure.
+    /// Takes options still equal to `oldBase` from `newBase`; compares encoded form; returns `current` on failure.
     static func merge<T: Codable & Equatable>(_ current: T, from oldBase: T, to newBase: T) -> T {
         guard oldBase != newBase, current != newBase else { return current }
         guard let currentFields = fields(of: current),

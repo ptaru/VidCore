@@ -2,15 +2,11 @@ import AudioToolbox
 import CoreMedia
 import Foundation
 
-/// An `ec-3` format description and what Core Audio reports it can decode it to.
 public struct EAC3AudioFormat: @unchecked Sendable {
     public let description: CMAudioFormatDescription
-    /// Core Audio lists an `ec+3` (Dolby Atmos) output for this cookie.
     public let isAtmos: Bool
 
-    /// Describes `ec-3` input with a complete `dec3` box as its magic cookie. The input stays
-    /// `ec-3` (Core Audio rejects `ec+3` input) but lists `ec+3` Atmos outputs from the JOC
-    /// cookie alone, even before its `ec+3` decoder is registered. Nil if undecodable.
+    /// Describes `ec-3` input with a `dec3` cookie; lists `ec+3` Atmos outputs from JOC alone (input must stay `ec-3`).
     public init?(sampleRate: Double, channels: UInt32, framesPerPacket: UInt32 = 1536, dec3Box cookie: Data) {
         var asbd = AudioStreamBasicDescription(
             mSampleRate: sampleRate, mFormatID: kAudioFormatEnhancedAC3, mFormatFlags: 0,

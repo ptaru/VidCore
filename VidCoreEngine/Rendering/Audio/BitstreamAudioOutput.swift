@@ -5,7 +5,6 @@ import CoreAudio
 import Foundation
 import os
 
-/// The audio stream a bitstream output is asked to carry.
 /// Sendable: `config` is not mutated after it is built.
 public struct BitstreamSource: @unchecked Sendable, Equatable {
     public let streamIndex: Int
@@ -23,14 +22,11 @@ public struct BitstreamSource: @unchecked Sendable, Equatable {
 }
 
 #if os(macOS)
-/// Sends IEC 61937 bitstreams to the default HDMI receiver over HDMI. Takes the device
-/// exclusively (hog mode, mixing off) and switches it to the codec's non-PCM format (`cac3`
-/// 48 kHz, `cec3`/`cc+3` 192 kHz, `mtc+`/`mtct` 768 kHz) for the IOProc to write FFmpeg spdif
-/// bursts. The device clock is master: re-anchor on drift, and close large gaps by dropping
-/// stale bursts or writing silence; non-1x rates and mute write silence.
-/// Sendable: `session`, `packer`, and `isTerminated` are guarded by `sessionLock`;
-/// `revalidate()` (any thread) and the IOProc (Core Audio's thread) touch `state`, under its lock.
-/// Lock order when both are held: `sessionLock` before `state`.
+/// Takes default HDMI output exclusively (hog mode, mixing off) and switches it to the codec's non-PCM format
+/// (`cac3` 48 kHz, `cec3`/`cc+3` 192 kHz, `mtc+`/`mtct` 768 kHz) for FFmpeg spdif bursts. The device clock is
+/// master: re-anchor on drift; drop stale bursts or write silence for large gaps, non-1x rates and mute.
+/// Sendable: `session`, `packer`, `isTerminated` guarded by `sessionLock`; `revalidate()` and the IOProc touch
+/// `state` under its lock. Lock order: `sessionLock` before `state`.
 public final class BitstreamAudioOutput: @unchecked Sendable {
     public static let preferenceKey = "BitstreamAudioToReceiver"
 
@@ -241,8 +237,7 @@ public final class BitstreamAudioOutput: @unchecked Sendable {
         state.withLock { $0.bursts.removeAll() }
     }
 
-    /// Invalidates the session on output change, device loss (HDMI unplug, receiver power-off) or
-    /// format change; the worker then releases the device and routes the source again.
+    /// Invalidates session on output/device/format change so the worker releases the device and reroutes.
     private func watchDevice(
         _ device: AudioObjectID, stream: AudioStreamID, format: AudioStreamBasicDescription
     ) -> [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] {
@@ -441,7 +436,6 @@ public final class BitstreamAudioOutput: @unchecked Sendable {
         return nil
     }
 
-    /// Non-PCM physical formats a device advertises, for diagnostics.
     private static func compressedFormatNames(on device: AudioObjectID) -> String {
         let streams: [AudioStreamID] = array(device, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput)
         var names: [String] = []
@@ -459,8 +453,7 @@ public final class BitstreamAudioOutput: @unchecked Sendable {
     /// The current default output device, to notice a switch to a device that may bitstream.
     static var currentOutputDevice: AudioObjectID? { defaultOutputDevice() }
 
-    /// Re-checks the session after an output-selection change. Called on the routing
-    /// notification's thread, so it reads the locked `route` rather than `session`.
+    /// Re-checks session after output change; reads locked `route` since called on notification thread.
     func revalidate() {
         guard let route = state.withLock({ $0.route }),
             deviceChanged(route.device, stream: route.stream, format: route.format)

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Raw byte sequence payloads for H.264/H.265 NAL units.
+/// Raw byte sequence payloads (RBSP) for H.264/H.265 NAL units.
 public enum RBSP {
     /// Removes emulation prevention bytes (`00 00 03` becomes `00 00`).
     public static func decode(_ data: Data) -> Data {

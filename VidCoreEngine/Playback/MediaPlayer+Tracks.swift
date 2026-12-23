@@ -162,12 +162,12 @@ extension MediaPlayer {
 
     // MARK: - Audio Track Selection
 
-    /// All available audio tracks: the container's, then any added from external files.
+    /// All available audio tracks: container's, then external files'.
     public var audioTracks: [AudioTrackInfo] {
         (videoInfo?.audioTracks ?? []) + externalAudioTracks.map(\.info)
     }
 
-    /// Switches audio at the current position with an accurate seek to resync.
+    /// Switches audio at current position with an accurate seek to resync.
     public func selectAudioTrack(at index: Int) async {
         guard canSwitchTracks, let decoder else { return }
         guard index >= 0 && index < audioTracks.count else { return }
@@ -191,6 +191,9 @@ extension MediaPlayer {
             videoInfo = decoder.videoInfo
         }
         scrubTarget = position
+        refreshStemSeparation(restartingAudio: true)
+        await stemMixUpdate?.value
+        guard scrubGeneration == generation, self.decoder === decoder else { return }
         await completeScrub()
     }
 

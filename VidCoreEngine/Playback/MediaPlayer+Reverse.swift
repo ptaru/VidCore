@@ -10,7 +10,6 @@ extension MediaPlayer {
         canStepFrame && duration.isFinite && duration > 0
     }
 
-    /// Changes the direction at the playhead while preserving the play/pause state.
     public func setPlaybackDirection(_ direction: PlaybackDirection) async {
         guard !Task.isCancelled, direction != playbackDirection, canReversePlayback else { return }
 
@@ -24,8 +23,7 @@ extension MediaPlayer {
         currentTime = position
 
         if direction == .forward {
-            // The reverse decoder leaves demuxing ahead of the displayed picture.
-            // An accurate seek restores the forward video, audio and subtitle queues.
+            // Reverse decode leaves demuxing ahead of display; an accurate seek restores forward queues.
             await performDiscreteSeek(to: position, forceDecode: true)
         } else if wasPlaying {
             startReversePlayback(restartAtBoundary: false)
@@ -98,7 +96,7 @@ extension MediaPlayer {
                             await renderFrame(frame)
                             lastTime = frame.presentationTime
                             let now = clock.now
-                            // Keep normal render overhead out of the cadence, but re-anchor after a stall.
+                            // Keep render overhead out of cadence, re-anchoring after a stall.
                             lastPresentation = now > deadline + interval ? now : deadline
                             presentedSinceWrap = true
                         }

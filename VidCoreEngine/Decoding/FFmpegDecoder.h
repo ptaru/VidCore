@@ -15,7 +15,6 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy) NSString *codecName;
 /// False for VideoToolbox's software MPEG-2 decoder on Apple silicon.
 @property(nonatomic, assign) BOOL isHardwareAccelerated;
-/// Decoder used (e.g. "videotoolbox", "h264").
 @property(nonatomic, copy) NSString *decoderName;
 @property(nonatomic, copy) NSString *decoderDescription;
 /// Color primaries (AVCOL_PRI_*: 1=BT.709, 9=BT.2020).
@@ -41,7 +40,6 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) BOOL isDolbyVision;
 /// Dolby Vision Profile ID (e.g. 5, 7, 8), 0 if absent.
 @property(nonatomic, assign) int doviProfile;
-/// Audio codec (e.g. "aac"), nil if no audio stream.
 @property(nonatomic, copy, nullable) NSString *audioCodecName;
 /// Audio sample rate in Hz, 0 if no audio.
 @property(nonatomic, assign) int audioSampleRate;
@@ -51,7 +49,6 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// How a Dolby Vision Profile 7 enhancement layer can start decoding at an access unit.
 typedef NS_ENUM(NSInteger, FFmpegEnhancementLayerEntry) {
-  /// The access unit carries no enhancement layer picture.
   FFmpegEnhancementLayerEntryNone,
   /// Its enhancement layer picture is an IRAP picture.
   FFmpegEnhancementLayerEntryRandomAccess,
@@ -101,8 +98,7 @@ typedef NS_ENUM(NSInteger, FFmpegEnhancementLayerEntry) {
 @property(nonatomic, strong, nullable) NSData *enhancementRPU;
 /// Identity of the access unit the picture was decoded from.
 @property(nonatomic, assign) int64_t pictureID;
-/// HEVC RPU payload without the NAL header. P7 carries a rewritten P8.1 payload keeping the
-/// source mapping, for presenting the base layer on its own.
+/// HEVC RPU payload without NAL header; P7 carries rewritten P8.1 keeping source mapping.
 @property(nonatomic, strong, nullable) NSData *dolbyVisionRPU;
 /// RPU as received, before any rewriting.
 @property(nonatomic, strong, nullable) NSData *originalDolbyVisionRPU;
@@ -111,7 +107,6 @@ typedef NS_ENUM(NSInteger, FFmpegEnhancementLayerEntry) {
 @property(nonatomic, assign) uint16_t activeAreaRight;
 @property(nonatomic, assign) uint16_t activeAreaTop;
 @property(nonatomic, assign) uint16_t activeAreaBottom;
-/// Per-frame Ambient Viewing Environment metadata.
 @property(nonatomic, strong, nullable) NSData *ambientLightMetadata;
 @end
 
@@ -133,7 +128,6 @@ typedef NS_ENUM(NSInteger, FFmpegEnhancementLayerEntry) {
 @property(nonatomic, assign) double startTime;
 /// End time of the subtitle (or -1 if unknown/duration-based).
 @property(nonatomic, assign) double endTime;
-/// Text content (if text-based).
 @property(nonatomic, copy, nullable) NSString *text;
 
 @property(nonatomic, copy, nullable) NSArray<FFmpegSubtitleBitmap *> *bitmaps;
@@ -141,8 +135,7 @@ typedef NS_ENUM(NSInteger, FFmpegEnhancementLayerEntry) {
 @property(nonatomic, assign) BOOL isASS;
 @end
 
-/// Why a software picture was converted instead of decoded into a direct IOSurface.
-/// Raw values are stable: they index `SoftwareDecodeCounters.fallbackFrames`.
+/// Why a software picture fell back from direct IOSurface; raw values index `SoftwareDecodeCounters.fallbackFrames`.
 typedef NS_ENUM(NSInteger, SoftwareFallbackReason) {
   /// Direct pictures were turned off (`directSoftwarePictures` = NO in the config).
   SoftwareFallbackReasonDisabled,
@@ -178,8 +171,7 @@ typedef struct {
   NSInteger poolPeakLive;
 } SoftwareDecodeCounters;
 
-/// Shared by a decoder, its picture pool and leased pictures. All members are lock-free
-/// atomics, so any thread may update/read them; a snapshot is not one instant across fields.
+/// Shared by decoder, pool and leases; lock-free atomics allow any-thread access, snapshot is not one instant.
 NS_SWIFT_SENDABLE
 @interface SoftwareDecodeStatistics : NSObject
 - (SoftwareDecodeCounters)snapshot;
@@ -187,8 +179,7 @@ NS_SWIFT_SENDABLE
 
 @interface FFmpegDecoder : NSObject
 
-/// Starts one-time GPU setup for software playback (AV1 grain kernel) in the background;
-/// playback never waits for it, `wait` is for tests.
+/// Starts one-time GPU setup (AV1 grain) in background; playback never waits, `wait` is for tests.
 + (void)prepareSoftwareDecodingWaiting:(BOOL)wait NS_SWIFT_NAME(prepareSoftwareDecoding(waiting:));
 
 - (nullable instancetype)initWithDemuxerConfig:
@@ -198,19 +189,19 @@ NS_SWIFT_SENDABLE
 - (NSString *)activeDecodePath;
 - (nullable FFmpegVideoInfo *)getVideoInfo;
 
-/// Software picture counters for this decoder's lifetime.
 @property(nonatomic, readonly) SoftwareDecodeStatistics *softwareStatistics;
 
 /// Stops once the stream proves to carry a minimal enhancement layer.
 @property(nonatomic, readonly) BOOL decodesEnhancementLayer;
 /// Low-latency software decoding for scrubbing; applied at the next codec flush.
 @property(nonatomic) BOOL prefersLowLatency;
+/// AC-3/E-AC-3 dynamic range compression; off (full range) by default. Set on audio decode thread.
+@property(nonatomic) BOOL reducesLoudSounds;
 
 - (FFmpegEnhancementLayerEntry)enhancementLayerEntryForPacket:(FFmpegDemuxerPacket *)packet;
 
-/// Whether a seek may skip this video packet: unreferenced and its parameter sets repeat ones
-/// in `knownParameterSets`. HEVC (hvcC, highest temporal layer), H.264 (avcC) and AV1 qualify.
-/// Call every decoded packet in order: kept ones add sets; AV1 sequence headers update state.
+/// Whether a seek may skip this packet: unreferenced with sets all in `knownParameterSets` (HEVC/H.264/AV1);
+/// feed every packet in order.
 - (BOOL)isUnreferencedVideoPacket:(FFmpegDemuxerPacket *)packet
                knownParameterSets:(NSMutableSet<NSData *> *)knownParameterSets;
 
@@ -221,8 +212,7 @@ NS_SWIFT_SENDABLE
 - (nullable NSArray<FFmpegVideoFrame *> *)decodeVideoPackets:
     (NSArray<FFmpegDemuxerPacket *> *)packets;
 
-/// Drains any hardware-decoded frames held in the VideoToolbox reorder window without resetting
-/// the codec state. Returns `nil` on software decoders.
+/// Drains hardware-decoded frames in VideoToolbox reorder window without resetting codec state; nil on software.
 - (nullable NSArray<FFmpegVideoFrame *> *)drainVideoReorderWindow;
 
 /// With codecs like TrueHD, a single packet may produce multiple frames.
@@ -247,11 +237,9 @@ NS_SWIFT_SENDABLE
 /// Drains remaining buffered audio frames; call repeatedly after flushing until nil.
 - (nullable FFmpegAudioFrame *)drainAudioFrame;
 
-/// Resets decoder state when seeking.
 - (void)flushCodecBuffers;
 
-/// Reinitialises the audio codec context and resampler for the new format; required when
-/// switching audio tracks with different codecs (e.g. AAC to EAC3).
+/// Reinitialises audio codec/resampler for a new format; required across audio codec changes.
 - (BOOL)switchAudioStream:(NSDictionary<NSString *, id> *)config;
 
 - (nullable NSString *)subtitleHeader;

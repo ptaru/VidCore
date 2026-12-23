@@ -44,7 +44,6 @@ struct TrackSelectorView<AirPlay: View, PictureInPicture: View>: View {
         }
     }
 
-    /// Buttons that move into More so the rest plus More fit the available width.
     private var folded: Set<Tool> {
         let items = items
         guard let availableWidth, CGFloat(items.count) * PlayerControlsMetrics.toolItemWidth > availableWidth else { return [] }
@@ -82,12 +81,9 @@ struct TrackSelectorView<AirPlay: View, PictureInPicture: View>: View {
     }
 
     private func moreButton(_ items: [Tool]) -> some View {
-        Button { isMorePresented.toggle() } label: {
-            PlaybackToolGlyph(symbol: "ellipsis")
+        PlayerToolButton(help: "More", symbol: "ellipsis") {
+            isMorePresented.toggle()
         }
-        .buttonStyle(.playerControl)
-        .help("More")
-        .accessibilityLabel("More")
         .popover(isPresented: $isMorePresented, arrowEdge: .top) {
             HStack(spacing: PlayerControlsMetrics.toolSpacing) {
                 ForEach(items, id: \.self) { item in
@@ -103,38 +99,32 @@ struct TrackSelectorView<AirPlay: View, PictureInPicture: View>: View {
         case .playlist:
             let isOpen = context.activeSidebar == .playlist
             let title = isOpen ? "Hide Playlist" : "Show Playlist"
-            Button {
+            PlayerToolButton(
+                help: title,
+                symbol: "list.bullet.rectangle",
+                isOn: isOpen
+            ) {
                 isMorePresented = false
                 context.toggleSidebar(.playlist)
-            } label: {
-                PlaybackToolGlyph(symbol: "list.bullet.rectangle")
-                    .foregroundStyle(isOpen ? AnyShapeStyle(.tint) : AnyShapeStyle(.foreground))
             }
-            .buttonStyle(.playerControl)
-            .help(title)
-            .accessibilityLabel(title)
         case .tracks:
             let isOpen = context.activeSidebar == .tracks
             let title = isOpen ? "Hide Tracks" : "Show Tracks"
-            Button {
+            PlayerToolButton(
+                help: title,
+                symbol: "slider.horizontal.3",
+                isOn: isOpen
+            ) {
                 isMorePresented = false
                 context.toggleSidebar(.tracks)
-            } label: {
-                PlaybackToolGlyph(symbol: "slider.horizontal.3")
-                    .foregroundStyle(isOpen ? AnyShapeStyle(.tint) : AnyShapeStyle(.foreground))
             }
-            .buttonStyle(.playerControl)
-            .help(title)
-            .accessibilityLabel(title)
         case .disc:
-            Button {
+            PlayerToolButton(
+                help: PlaybackTool.disc.accessibilityLabel,
+                symbol: PlaybackTool.disc.symbol()
+            ) {
                 isDiscPresented.toggle()
-            } label: {
-                PlaybackToolGlyph(symbol: PlaybackTool.disc.symbol())
             }
-            .buttonStyle(.playerControl)
-            .help(PlaybackTool.disc.accessibilityLabel)
-            .accessibilityLabel(PlaybackTool.disc.accessibilityLabel)
             .popover(isPresented: $isDiscPresented, arrowEdge: .top) {
                 DiscMenuPopover(viewModel: viewModel, isPresented: $isDiscPresented)
                     .frame(minWidth: 260, idealWidth: 300, maxWidth: 360)

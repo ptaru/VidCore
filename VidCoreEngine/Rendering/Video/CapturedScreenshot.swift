@@ -6,7 +6,6 @@ import UIKit
 import CoreGraphics
 import Foundation
 
-/// Immutable image data.
 public struct CapturedScreenshot: @unchecked Sendable {
     public let image: CGImage
     public let isHDR: Bool

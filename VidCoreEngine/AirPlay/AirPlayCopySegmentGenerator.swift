@@ -2,7 +2,6 @@
 
 import Foundation
 
-/// Builds one fragmented MP4 segment per window for one rendition.
 /// Not Sendable: created by one `AirPlayHLSRendition` and used only from that actor.
 protocol AirPlaySegmentGenerator: AnyObject {
     /// Init segment once known: built up front, or by the first segment.
@@ -45,7 +44,7 @@ final class AirPlayCopySegmentGenerator: AirPlaySegmentGenerator {
     private(set) var seekCount = 0
     let generatesOnDemand = true
 
-    /// Builds the init segment from `first`, the window playback starts at.
+    /// Builds the init segment from `first`, the start window.
     init(
         content: Content, sourceURL: URL, rangeOrigin: Double, tagsDolbyVisionAsHEVC: Bool,
         first: AirPlaySegmentWindow
@@ -102,7 +101,6 @@ final class AirPlayCopySegmentGenerator: AirPlaySegmentGenerator {
         }
     }
 
-    /// Builds the init segment, keeping the muxer for `first` when the header alone produced it.
     private func buildInitSegment(first: AirPlaySegmentWindow) throws -> Data {
         let muxer = try startMuxer(for: first)
         var initData = try muxer.drainInitSegment()

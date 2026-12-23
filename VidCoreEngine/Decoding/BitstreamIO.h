@@ -13,9 +13,8 @@ namespace bitstream {
 
 using Bytes = std::span<const uint8_t>;
 
-/// With `skipEmulationPrevention`, a 0x03 after two zero bytes is skipped so escaped
-/// H.264/H.265 NAL payloads can be read directly. Any read past the end, wider than 32 bits,
-/// or an Exp-Golomb code of 32+ leading zeros returns 0 and invalidates the reader.
+/// With `skipEmulationPrevention`, a 0x03 after two zero bytes is skipped so escaped H.264/H.265
+/// NALs read directly. Any overread, width > 32 or UE code of 32+ leading zeros returns 0 and invalidates.
 class BitReader {
 public:
   explicit BitReader(Bytes bytes, size_t bitOffset = 0, bool skipEmulationPrevention = false)
@@ -126,6 +125,6 @@ private:
   size_t position = 0;
 };
 
-} // namespace bitstream
+}
 
 #endif

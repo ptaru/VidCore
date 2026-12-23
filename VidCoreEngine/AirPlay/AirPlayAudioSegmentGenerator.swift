@@ -20,7 +20,7 @@ final class AirPlayAudioSegmentGenerator: AirPlaySegmentGenerator {
     private(set) var seekCount = 0
     let generatesOnDemand = false
 
-    /// Opens `sourceURL` for audio stream `audioStreamIndex`, encoded to `channels` channels (2 or 6).
+    /// Encodes audio stream `audioStreamIndex` to `channels` (2 or 6).
     init(sourceURL: URL, audioStreamIndex: Int, channels: Int, rangeOrigin: Double, hardware: HardwareCodecs) async throws {
         let decoder = try MediaDecoder(url: sourceURL, videoStreamIndex: -1, hardware: hardware)
         do {
@@ -102,7 +102,7 @@ final class AirPlayAudioSegmentGenerator: AirPlaySegmentGenerator {
         }
     }
 
-    /// Decodes until a buffer reaches `end`, keeping only buffers starting at/after `start` after a seek.
+    /// Decodes until a buffer reaches `end`; after a seek keeps only buffers starting at/after `start`.
     private func decode(from start: Double, through end: Double, after seek: Bool) async throws {
         var reachedEnd = carry.contains { $0.1 >= end - 1e-6 }
         while !reachedEnd, !ended {
@@ -126,9 +126,9 @@ final class AirPlayAudioSegmentGenerator: AirPlaySegmentGenerator {
         }
     }
 
-    /// Encodes carried buffers starting before `end` in media time, padding silence before late audio, after gaps,
-    /// and to `end` when a gap crosses it; encoder timestamps run on from the first buffer, so gaps must be filled
-    /// or segments start late (validator 535024). Nothing added after audio ends.
+    /// Encodes carried buffers before `end`, padding silence before late audio, after gaps and to `end` when a gap
+    /// crosses it (validator 535024: encoder timestamps run from first buffer, so gaps must be filled).
+    /// Nothing added after end.
     private func encodedSamples(before end: Double) throws -> [EncodedAudioSample] {
         var samples: [EncodedAudioSample] = []
         var remaining: [(AVAudioPCMBuffer, Double)] = []
@@ -151,7 +151,6 @@ final class AirPlayAudioSegmentGenerator: AirPlaySegmentGenerator {
         return samples
     }
 
-    /// Encoded silence from `expected` to `time`, in buffers of at most a second.
     private func silence(until time: Double, format: AVAudioFormat) throws -> [EncodedAudioSample] {
         guard var position = expected, time - position > 0.002 else { return [] }
         var samples: [EncodedAudioSample] = []

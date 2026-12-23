@@ -1,7 +1,5 @@
-// macOS 26 draws a light inner rim around each window as part of its shadow. It is drawn
-// by the window server, so it does not appear in screenshots, and looks harsh around the
-// system video layer's dark content. Clear only the inner rim, keeping the outer rim and
-// the drop shadow.
+// macOS 26 draws a window-server inner rim (invisible in screenshots) that looks harsh around dark video;
+// clear only the inner rim, keeping the outer rim and drop shadow.
 
 import AppKit
 import ObjectiveC

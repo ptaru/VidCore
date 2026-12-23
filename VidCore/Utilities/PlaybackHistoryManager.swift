@@ -19,7 +19,7 @@ final class PlaybackHistoryManager {
         defaults.removeObject(forKey: Self.watchedKey)
     }
 
-    /// Files played to the end (or marked so), for the playlist's watched ticks.
+    /// Files watched to end or marked so (for playlist ticks).
     func isWatched(_ url: URL) -> Bool {
         (defaults.stringArray(forKey: Self.watchedKey) ?? []).contains(url.standardizedFileURL.path)
     }
@@ -35,7 +35,7 @@ final class PlaybackHistoryManager {
         }
     }
 
-    /// Remembers the disc title last watched under the disc's own menu, for continue.
+    /// Last disc title watched under menu, for continue.
     func saveLastDiscTitle(_ title: String?, for url: URL) {
         var titles = defaults.dictionary(forKey: Self.lastDiscTitlesKey) as? [String: String] ?? [:]
         let key = url.standardizedFileURL.path
@@ -47,7 +47,7 @@ final class PlaybackHistoryManager {
     }
 
     func lastDiscTitle(for url: URL) -> String? {
-        guard Preferences.resumePlayback else { return nil }
+        guard ResumePlayback.current().includes(.video) else { return nil }
         let titles = defaults.dictionary(forKey: Self.lastDiscTitlesKey) as? [String: String]
         return titles?[url.standardizedFileURL.path]
     }
@@ -72,8 +72,9 @@ final class PlaybackHistoryManager {
         defaults.set(positions, forKey: Self.resumePositionsKey)
     }
 
-    func savedPosition(for url: URL, title: String? = nil) -> Double? {
-        guard Preferences.resumePlayback else { return nil }
+    /// Nil when Settings starts this kind afresh; pass `kind` once file loaded.
+    func savedPosition(for url: URL, title: String? = nil, as kind: PlayerKind? = nil) -> Double? {
+        guard ResumePlayback.applies(to: url, as: kind) else { return nil }
         let path = resumeKey(for: url, title: title)
         let positions = defaults.dictionary(forKey: Self.resumePositionsKey) as? [String: Double]
         return positions?[path]

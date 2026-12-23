@@ -43,8 +43,7 @@ public actor AudioEngineRenderer: AudioRendering {
         return true
     }
 
-    /// The latest requested volume; the actor hop applies this, not its argument, so
-    /// out-of-order tasks still end at the latest value.
+    /// Latest requested volume; out-of-order actor hops still apply the latest value.
     private nonisolated let requestedVolume = OSAllocatedUnfairLock(initialState: Float(1))
 
     public nonisolated func setVolume(_ volume: Float) {
@@ -119,8 +118,7 @@ public actor AudioEngineRenderer: AudioRendering {
         firstEnqueuedPTS = nil
     }
 
-    /// The latest requested playback state; the actor hop applies this, not its arguments, so
-    /// out-of-order tasks still end at the latest state.
+    /// Latest requested playback state; out-of-order actor hops still apply the latest.
     private nonisolated let requestedPlaybackState = OSAllocatedUnfairLock(
         initialState: (isPlaying: false, rate: 1.0)
     )

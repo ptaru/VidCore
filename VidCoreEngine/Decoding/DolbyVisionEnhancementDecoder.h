@@ -13,16 +13,13 @@ typedef NS_ENUM(NSInteger, DolbyVisionEnhancementPictureStatus) {
   DolbyVisionEnhancementPictureUnavailable,
 };
 
-/// Decodes Profile 7 HEVC enhancement layers with VideoToolbox, pairing pictures at the same
-/// display position (POC from last reset; same AU when GOPs match). Enhancement is submitted
-/// before base for parallel decode; taking a partner waits. Not thread-safe: single owner; VT output handlers lock.
+/// Decodes Profile 7 HEVC enhancement layers with VideoToolbox, pairing by display position (POC;
+/// same AU when GOPs match). Submitted before base; partner waits. Not thread-safe: single owner; VT handlers lock.
 @interface DolbyVisionEnhancementDecoder : NSObject
-/// `baseExtraData` is the hvcC record; `enhancementExtraData` the enhancement layer's when
-/// present. Parameter sets may also arrive in band.
+/// `baseExtraData` is hvcC; `enhancementExtraData` the EL's when present; parameter sets may arrive in band.
 - (nullable instancetype)initWithBaseExtraData:(nullable NSData *)baseExtraData
                           enhancementExtraData:(nullable NSData *)enhancementExtraData;
-/// Splits and decodes one access unit's enhancement layer in decode order; `pictureID` 0
-/// decodes for reference without keeping the picture.
+/// Decodes one access unit's enhancement layer in decode order; `pictureID` 0 is reference-only.
 - (void)decodeAccessUnit:(const uint8_t *_Nullable)data size:(size_t)size pictureID:(int64_t)pictureID;
 /// The enhancement picture for the base picture from access unit `pictureID`; ready is retained.
 - (DolbyVisionEnhancementPictureStatus)takePictureForBasePicture:(int64_t)pictureID
@@ -36,14 +33,12 @@ FOUNDATION_EXPORT FFmpegEnhancementLayerEntry FFmpegEnhancementLayerEntryForAcce
 /// The temporal layer count an hvcC record declares, or 0 when unknown.
 FOUNDATION_EXPORT int FFmpegHEVCTemporalLayerCount(const uint8_t *_Nullable extradata, size_t size);
 
-/// Whether no other picture can reference this HEVC access unit (base and Profile 7 enhancement)
-/// so a seek may skip it. True only for sub-layer non-reference pictures in `highestTemporalID`,
-/// never for an AU ending a sequence; parameter sets not judged here: see FFmpegHEVCForEachParameterSet.
+/// Whether no other picture can reference this HEVC AU (base and P7 EL) so a seek may skip it: only
+/// sub-layer non-reference pictures in `highestTemporalID`, never at sequence end; parameter sets not judged.
 FOUNDATION_EXPORT BOOL FFmpegHEVCAccessUnitIsUnreferenced(
     const uint8_t *_Nullable data, size_t size, int nalLengthSize, int highestTemporalID);
 
-/// Visits VPS, SPS and PPS NAL units of an access unit (base and Profile 7 enhancement
-/// layer with its wrapper), header included.
+/// Visits VPS/SPS/PPS NAL units (base and wrapped P7 EL), header included.
 FOUNDATION_EXPORT void FFmpegHEVCForEachParameterSet(
     const uint8_t *_Nullable data, size_t size, int nalLengthSize,
     void (^NS_NOESCAPE visit)(const uint8_t *nal, size_t size));

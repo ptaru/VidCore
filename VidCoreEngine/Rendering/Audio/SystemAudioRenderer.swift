@@ -34,14 +34,24 @@ public actor SystemAudioRenderer: AudioRendering {
     #if os(iOS)
     private var sampleRouteObservation: SpatialRouteObservation?
     #endif
-    private var sampleHistory: [(sample: CMSampleBuffer, endTime: Double, bytes: Int)] = []
+    typealias AudioSample = (sample: CMSampleBuffer, voice: CMSampleBuffer?, endTime: Double, bytes: Int)
+    var sampleHistory: [AudioSample] = []
+    #if os(macOS)
+    /// While queued audio is being replaced, a replay waits here so neither undoes the other.
+    var isSplittingQueue = false
+    var recoversAfterSplit = false
+    #endif
+    let vocals = KaraokeOutput()
+    #if os(iOS)
+    nonisolated let karaokeTransport = OSAllocatedUnfairLock(initialState: (playing: false, rate: 1.0))
+    #endif
     private var sampleHistoryBytes = 0
-    private var replayTask: Task<Void, Never>?
+    private(set) var replayTask: Task<Void, Never>?
     private var replayID = 0
     /// Samples handed to the next replay task; read and cleared by it on the actor.
-    private var replaySamples: [CMSampleBuffer] = []
+    private var replaySamples: [AudioSample] = []
     private var spatialTimeline = 0
-    private let renderer: AVSampleBufferAudioRenderer?
+    let renderer: AVSampleBufferAudioRenderer?
     public nonisolated let isEnabled: Bool
     private nonisolated(unsafe) let observers: [NSObjectProtocol]
     private nonisolated let automaticFlushCount = OSAllocatedUnfairLock(initialState: 0)
@@ -59,11 +69,11 @@ public actor SystemAudioRenderer: AudioRendering {
     private var pendingFormatKey: FormatKey?
     private var lastEnqueuedEndTime: CMTime?
     private var needsFadeIn = false
-    private var flushGeneration: Int = 0
+    private(set) var flushGeneration: Int = 0
     private let readinessQueue = DispatchQueue(label: "com.player.SystemAudioRenderer.readiness")
     private var readinessWaiters: [(UUID, Int, CheckedContinuation<Bool, Never>)] = []
     /// Set by `setWaitsInterrupted(_:)` while a seek has the worker paused.
-    private var waitsInterrupted = false
+    private(set) var waitsInterrupted = false
     private var isRequestingReadiness = false
     private var readinessRequestID: Int = 0
 
@@ -131,6 +141,14 @@ public actor SystemAudioRenderer: AudioRendering {
 
     public var isReadyForMoreMediaData: Bool {
         renderer?.isReadyForMoreMediaData ?? false
+    }
+
+    /// The device route and time-pitch processing determine the renderer's preroll.
+    var hasKaraokePreroll: Bool {
+        #if os(iOS)
+        if let engine = vocals.engine { return engine.hasPreroll }
+        #endif
+        return renderer?.hasSufficientMediaDataForReliablePlaybackStart == true
     }
 
     /// Returns `false` if interrupted or flushed while waiting.
@@ -213,6 +231,7 @@ public actor SystemAudioRenderer: AudioRendering {
         sampleHistory.removeAll()
         sampleHistoryBytes = 0
         renderer?.flush()
+        vocals.detach(from: synchronizer)
         bitstream.flush()
         pendingBuffer = nil
         pendingPTS = nil
@@ -228,8 +247,7 @@ public actor SystemAudioRenderer: AudioRendering {
         flushPendingIfNeeded()
     }
 
-    /// The latest requested volume; the actor hop applies this, not its argument, so
-    /// out-of-order tasks still end at the latest value.
+    /// Latest requested volume; out-of-order actor hops still apply the latest value.
     private nonisolated let requestedVolume = OSAllocatedUnfairLock(initialState: Float(1))
 
     public nonisolated func setVolume(_ volume: Float) {
@@ -265,6 +283,7 @@ public actor SystemAudioRenderer: AudioRendering {
         guard let renderer else { return }
         let clamped = max(0.0, min(volume, 1.0))
         renderer.volume = clamped
+        vocals.setMaster(clamped)
         bitstream.setVolume(clamped)
     }
 
@@ -306,9 +325,37 @@ public actor SystemAudioRenderer: AudioRendering {
         enqueueDirect(buffer, pts: pts)
     }
 
-    private func enqueueDirect(_ buffer: AVAudioPCMBuffer, pts: Double) {
+    func enqueueKaraoke(_ frames: sending [(AVAudioPCMBuffer, AVAudioPCMBuffer?, Double)]) async {
+        if let pending = replayTask {
+            let generation = flushGeneration
+            await pending.value
+            guard generation == flushGeneration, !Task.isCancelled else { return }
+        }
+        #if os(iOS)
+        if scheduleMusic(frames, canStart: lastEnqueuedEndTime == nil && pendingBuffer == nil) { return }
+        for (backing, voice, pts) in frames {
+            if let voice { vocals.combine(voice, into: backing) }
+            _enqueue(backing, pts: pts, volume: vocals.master)
+        }
+        #else
+        flushPendingIfNeeded()
+        for (backing, voice, pts) in frames {
+            // Adding/removing a renderer stalls the clock tens of ms, so vocals join with first buffer, silent.
+            let voices = (voice ?? Self.silence(like: backing)).map(Self.slices)
+            var frame = 0
+            for (index, slice) in Self.slices(backing).enumerated() {
+                enqueueDirect(slice, pts: pts + Double(frame) / backing.format.sampleRate, voice: voices?[index])
+                frame += Int(slice.frameLength)
+            }
+        }
+        #endif
+    }
+
+    private func enqueueDirect(_ buffer: AVAudioPCMBuffer, pts: Double, voice: AVAudioPCMBuffer? = nil) {
         let renderBuffer = makeSystemRenderBuffer(buffer)
+        let vocalBuffer = voice.map(makeSystemRenderBuffer)
         if needsFadeIn {
+            if let vocalBuffer { applyFadeInIfNeeded(to: vocalBuffer) }
             applyFadeInIfNeeded(to: renderBuffer)
             needsFadeIn = false
         }
@@ -335,43 +382,26 @@ public actor SystemAudioRenderer: AudioRendering {
             timescale: timeScale
         )
 
-        var sampleBuffer: CMSampleBuffer?
-        let status = CMAudioSampleBufferCreateWithPacketDescriptions(
-            allocator: kCFAllocatorDefault,
-            dataBuffer: nil,
-            dataReady: false,
-            makeDataReadyCallback: nil,
-            refcon: nil,
-            formatDescription: formatDescription,
-            sampleCount: CMItemCount(renderBuffer.frameLength),
-            presentationTimeStamp: presentationTime,
-            packetDescriptions: nil,
-            sampleBufferOut: &sampleBuffer
-        )
-
-        guard status == noErr, let sbuf = sampleBuffer else { return }
-
-        // Copy into an owned CMBlockBuffer so the CMSampleBuffer is self-contained.
-        let copyStatus = CMSampleBufferSetDataBufferFromAudioBufferList(
-            sbuf,
-            blockBufferAllocator: kCFAllocatorDefault,
-            blockBufferMemoryAllocator: kCFAllocatorDefault,
-            flags: 0,
-            bufferList: renderBuffer.audioBufferList
-        )
-        guard copyStatus == noErr else { return }
-
-        let readyStatus = CMSampleBufferSetDataReady(sbuf)
-        guard readyStatus == noErr else { return }
-
+        guard var sbuf = Self.pcmSample(renderBuffer, formatDescription, presentationTime) else { return }
+        var vocalSample: CMSampleBuffer?
         if renderer?.status == .failed {
             renderer?.flush()
         }
         ensureSampleRecoveryObservers()
+        if let vocalBuffer {
+            vocalSample = enqueueVoice(vocalBuffer, formatDescription, presentationTime)
+            if vocalSample == nil {
+                // Keep the requested mix audible if the second output is unavailable.
+                vocals.combine(vocalBuffer, into: renderBuffer)
+                sbuf = Self.pcmSample(renderBuffer, formatDescription, presentationTime) ?? sbuf
+            }
+        } else if vocals.renderer != nil, vocals.hasDrained(at: synchronizer.currentTime()) {
+            vocals.detach(from: synchronizer)
+        }
         renderer?.enqueue(sbuf)
         let endSeconds = (presentationTime + CMTime(value: CMTimeValue(renderBuffer.frameLength), timescale: timeScale)).seconds
         if endSeconds.isFinite {
-            recordSample(sbuf, endTime: endSeconds, bytes: CMSampleBufferGetTotalSampleSize(sbuf))
+            recordSample(sbuf, voice: vocalSample, endTime: endSeconds, bytes: CMSampleBufferGetTotalSampleSize(sbuf))
         }
     }
 
@@ -391,12 +421,11 @@ public actor SystemAudioRenderer: AudioRendering {
         #endif
     }
 
-    private func recordSample(_ sample: CMSampleBuffer, endTime: Double, bytes: Int) {
-        let size = max(bytes, 4096)
-        sampleHistory.append((sample, endTime, size))
+    private func recordSample(_ sample: CMSampleBuffer, voice: CMSampleBuffer? = nil, endTime: Double, bytes: Int) {
+        let size = max(bytes + (voice?.totalSampleSize ?? 0), 4096)
+        sampleHistory.append((sample, voice, endTime, size))
         sampleHistoryBytes += size
-        // Retain from just behind the playhead through the enqueued lead so an automatic
-        // flush or route change can replay from `now` immediately.
+        // Retain from just behind the playhead through the lead so an automatic flush/route change can replay from now.
         let played = synchronizer.currentTime().seconds
         while sampleHistory.count > 1,
               sampleHistoryBytes > 24 * 1024 * 1024
@@ -412,21 +441,27 @@ public actor SystemAudioRenderer: AudioRendering {
     }
     #endif
 
-    private func recoverSamples(at flushTime: Double?) {
+    func recoverSamples(at flushTime: Double?) {
+        #if os(macOS)
+        guard !isSplittingQueue else {
+            recoversAfterSplit = true
+            return
+        }
+        #endif
         guard spatialLayout == nil, !bitstream.isActive, let renderer, !waitsInterrupted, !sampleHistory.isEmpty else {
             return
         }
         let now = synchronizer.currentTime().seconds
         let floor = now.isFinite ? now : (flushTime.flatMap { $0.isFinite ? $0 : nil } ?? 0)
-        let samples = sampleHistory.filter { $0.endTime >= floor - 0.05 }.map(\.sample)
+        let samples = sampleHistory.filter { $0.endTime >= floor - 0.05 }
         guard !samples.isEmpty else { return }
         replayTask?.cancel()
         replayID += 1
         let id = replayID
         let generation = flushGeneration
         renderer.flush()
-        // Keep samples in actor state rather than capturing them: `CMSampleBuffer` is not
-        // Sendable and the task body is not actor-isolated until it hops back in.
+        vocals.renderer?.flush()
+        // Kept in actor state: `CMSampleBuffer` isn't Sendable and the task isn't actor-isolated until it hops back.
         replaySamples = samples
         replayTask = Task { [weak self] in
             await self?.replayPendingSamples(id: id, generation: generation)
@@ -443,7 +478,8 @@ public actor SystemAudioRenderer: AudioRendering {
                   await waitUntilReady(),
                   id == replayID, generation == flushGeneration, !Task.isCancelled, let renderer
             else { return }
-            renderer.enqueue(sample)
+            if let voice = sample.voice { vocals.renderer?.enqueue(voice) }
+            renderer.enqueue(sample.sample)
             if renderer.status == .failed { return }
         }
     }
@@ -487,7 +523,7 @@ public actor SystemAudioRenderer: AudioRendering {
         return true
     }
 
-    private func makeSystemRenderBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
+    func makeSystemRenderBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
         let format = buffer.format
         guard !format.isInterleaved, let channels = buffer.floatChannelData else { return buffer }
 
@@ -553,37 +589,6 @@ public actor SystemAudioRenderer: AudioRendering {
         return interleavedBuffer
     }
 
-    /// Applies a ~5 ms linear fade-in on the first PCM buffer after a flush so starting
-    /// mid-waveform after a seek does not produce a step-discontinuity pop.
-    private func applyFadeInIfNeeded(to buffer: AVAudioPCMBuffer) {
-        let format = buffer.format
-        guard format.commonFormat == .pcmFormatFloat32 else { return }
-        let frameCount = Int(buffer.frameLength)
-        let channelCount = Int(format.channelCount)
-        guard frameCount > 0, channelCount > 0 else { return }
-
-        let fadeFrames = min(frameCount, max(1, Int((format.sampleRate * 0.005).rounded())))
-        let denom = Float(fadeFrames)
-        if format.isInterleaved {
-            guard let rawData = buffer.mutableAudioBufferList.pointee.mBuffers.mData else { return }
-            let samples = rawData.bindMemory(to: Float.self, capacity: frameCount * channelCount)
-            for i in 0..<fadeFrames {
-                let gain = Float(i) / denom
-                let base = i * channelCount
-                for ch in 0..<channelCount {
-                    samples[base + ch] *= gain
-                }
-            }
-        } else if let channels = buffer.floatChannelData {
-            for ch in 0..<channelCount {
-                let ptr = channels[ch]
-                for i in 0..<fadeFrames {
-                    ptr[i] *= Float(i) / denom
-                }
-            }
-        }
-    }
-
     private struct FormatKey: Equatable {
         let sampleRate: Double
         let channelCount: AVAudioChannelCount
@@ -617,7 +622,7 @@ public actor SystemAudioRenderer: AudioRendering {
             && lhs.isInterleaved == rhs.isInterleaved
     }
 
-    private func makeFormatDescription(for format: AVAudioFormat) -> CMAudioFormatDescription? {
+    func makeFormatDescription(for format: AVAudioFormat) -> CMAudioFormatDescription? {
         guard isEnabled else { return nil }
         let key = formatKey(for: format)
         if key == cachedFormatKey, let cached = cachedFormatDescription {
@@ -728,8 +733,7 @@ public actor SystemAudioRenderer: AudioRendering {
         atmosRoute.stop()
         atmosRoute.start(device: route.uid)
         #endif
-        // Route changes can trigger the system's own flush notification; after sleep, replay
-        // buffered packets if the clock still falls in history.
+        // Route changes can trigger system flush; after sleep replay buffered packets if clock remains in history.
         if wake {
             recoverSpatial(at: nil, timeline: spatialTimeline, format: format, requireHistory: true)
         }
@@ -740,8 +744,7 @@ public actor SystemAudioRenderer: AudioRendering {
         guard timeline == spatialTimeline, let renderer, !waitsInterrupted else { return }
         let now = synchronizer.currentTime().seconds
         let floor = time.flatMap { $0.isFinite ? $0 : nil } ?? now
-        // The system can have retained a prefix. Clear it before replaying
-        // from the current clock, otherwise a partial flush duplicates audio.
+        // System may retain a prefix; clear before replaying from clock or partial flush duplicates audio.
         let packets = spatialReplay.packets(from: now.isFinite ? now : floor)
         if requireHistory && packets.isEmpty { return }
         replayTask?.cancel()
@@ -797,11 +800,13 @@ public actor SystemAudioRenderer: AudioRendering {
     }
 
     public nonisolated func setPlaybackState(isPlaying: Bool, rate: Double) {
+        #if os(iOS)
+        karaokeTransport.withLock { $0 = (isPlaying, rate) }
+        Task { await musicTransportChanged() }
+        #endif
         atmosRoute.setPlaying(isPlaying)
         bitstream.setPlaybackState(isPlaying: isPlaying, rate: rate)
     }
-
-    // MARK: - HDMI Bitstream
 
     public func prepareBitstream(_ source: BitstreamSource) async -> Bool {
         guard isEnabled, BitstreamAudioOutput.isEnabledByUser else {
@@ -843,9 +848,12 @@ public actor SystemAudioRenderer: AudioRendering {
         return true
     }
 
-    /// Always `nil` for the system renderer.
     public func currentPlaybackPTS() async -> Double? {
+        #if os(iOS)
+        return vocals.engine?.position
+        #else
         return nil
+        #endif
     }
 
     /// Snapshot of audio renderer health counters for the debug overlay.

@@ -20,14 +20,13 @@ extension PictureProcessor {
         let metalFX: Bool
     }
 
-    /// How to bring `sourceSize` to the drawn size, or `nil` when the draw's own bilinear
-    /// sampling is what the settings ask for.
+    /// Plan to reach the drawn size, or nil when the draw's own bilinear sampling is wanted.
     func scalingPlan(
         from sourceSize: SIMD2<Int>, input: Input, settings: VideoProcessingSettings,
         hooks: [UserShaderCache.Shader]
     ) -> ScalingPlan? {
         let size = input.drawnSize
-        // Zoomed far past the window, scale only what the draw can show: leave it to the draw.
+        // Zoomed far past the window: leave scaling to the draw.
         guard size.x > 0, size.y > 0, size.x <= 16384, size.y <= 16384,
               size.x * size.y <= 4 * max(1, input.targetSize.x * input.targetSize.y),
               size != sourceSize

@@ -4,7 +4,7 @@ import Foundation
 struct ProcessResources {
     let footprint: UInt64
     let peakFootprint: UInt64
-    /// malloc bytes (sender buffers); footprint also counts AVPlayer's media buffers.
+    /// malloc bytes (sender buffers); footprint includes AVPlayer media buffers.
     let heap: Int
     let cpuSeconds: Double
     let wall: ContinuousClock.Instant
@@ -34,7 +34,7 @@ struct ProcessResources {
             wall: .now)
     }
 
-    /// CPU time over wall time since `earlier`, as a percentage of one core.
+    /// CPU/wall time since `earlier`, % of one core.
     func cpuPercent(since earlier: ProcessResources) -> Double {
         let wallSeconds = (wall - earlier.wall) / .seconds(1)
         return wallSeconds > 0 ? (cpuSeconds - earlier.cpuSeconds) / wallSeconds * 100 : 0

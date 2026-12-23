@@ -60,9 +60,8 @@ final class PhonePictureInPicture: NSObject {
 
     var expectsAutomaticStart: Bool {
         guard let controller, controller.canStartPictureInPictureAutomaticallyFromInline else { return false }
-        // Not gated on isPictureInPicturePossible: it lags the standby layer by a moment after
-        // playback starts or a file loads, and a swipe then would pause instead of waiting.
-        // If PiP does not start, the background pause follows after its short grace period.
+        // Not gated on isPictureInPicturePossible: it lags after playback starts; the background pause
+        // follows if PiP fails.
         return player?.isPlaying ?? false
     }
 
@@ -84,9 +83,7 @@ final class PhonePictureInPicture: NSObject {
         stopAfterStart = false
         systemWillStart = false
         controller.startPictureInPicture()
-        // The controller may never call back (e.g. app leaves foreground mid-start); don't leave
-        // `isStarting` set forever. A system-accepted start (willStart) is left to finish so a
-        // slow start isn't flushed and restarted.
+        // The controller may never call back (e.g. backgrounding mid-start), so time out unless willStart was reported.
         startTimeoutTask?.cancel()
         startTimeoutTask = Task { [weak self] in
             do {

@@ -12,8 +12,8 @@ struct PlayerTrimView: View {
         var precision: Int? = nil
     }
 
-    /// Zoomed span shown while a drag is held. Tiles sit on a fixed grid of `span / thumbnailCount`
-    /// seconds, so scrolling slides them rather than reloading.
+    /// Zoomed span shown while a drag is held; tiles sit on a fixed `span / thumbnailCount` grid so scrolling
+    /// slides rather than reloads.
     private struct PrecisionWindow: Equatable {
         var range: ClosedRange<Double>
         let id: Int
@@ -51,8 +51,8 @@ struct PlayerTrimView: View {
     @State private var precisionSessions = 0
     @State private var edgeScrollTask: Task<Void, Never>?
     @State private var edgeScrollTaskID: UUID?
-    /// Edge scrolling waits until the pointer is clear of both edges since opening, so opening
-    /// near an edge doesn't scroll away from the hold.
+    /// Edge scrolling waits until the pointer clears both edges since opening, so opening near an edge
+    /// doesn't scroll away from the hold.
     @State private var edgeScrollArmed = false
     @State private var dragPointer: CGFloat = 0
     @State private var timelineWidth: CGFloat = 1
@@ -68,7 +68,6 @@ struct PlayerTrimView: View {
     private nonisolated static let handleWidth: CGFloat = 16
     private static let playheadWidth: CGFloat = 2
     private static let precisionSpan = 8.0
-    /// How long a drag must stay still before the strip zooms in.
     private static let precisionHoldDelay = Duration.seconds(3)
     private static let edgeZone: CGFloat = 28
     private static let selectionColor = Color(red: 1, green: 0.80, blue: 0.16)
@@ -348,8 +347,8 @@ struct PlayerTrimView: View {
         )
     }
 
-    /// Yellow outline and handles. In precision mode they sit at their times even outside the
-    /// window, so a trim end slides in through the faded edge as it scrolls into view.
+    /// Yellow outline and handles; in precision mode handles sit at their times even outside the window,
+    /// sliding in through the faded edge.
     private func selection(
         range: ClosedRange<Double>, width: CGFloat, edgeFade: CGFloat,
         fadesLeading: Bool, fadesTrailing: Bool
@@ -425,8 +424,8 @@ struct PlayerTrimView: View {
 
     // MARK: - Edge Scrolling
 
-    /// How far the pointer is into an end of the precision strip: negative at start, positive at
-    /// end, zero elsewhere; past the end it keeps growing, up to 2.
+    /// Distance into an end of the precision strip: negative at start, positive at end, zero elsewhere,
+    /// growing past the end up to 2.
     private func edgeDepth(_ pointer: CGFloat, width: CGFloat) -> Double {
         if pointer < Self.edgeZone {
             return -min(Double((Self.edgeZone - pointer) / Self.edgeZone), 2)
@@ -437,8 +436,8 @@ struct PlayerTrimView: View {
         return 0
     }
 
-    /// Scrolls the precision window while the pointer is held at an end; the drag gesture only
-    /// reports movement, so a held pointer needs its own clock.
+    /// Scrolls precision window while pointer is held at an end; the drag gesture only reports movement, so a
+    /// held pointer needs its own clock.
     private func updateEdgeScroll() {
         guard edgeScrollTask == nil, edgeScrollArmed, let window = precisionWindow, let target = dragTarget,
               canEdgeScroll(window, dragging: target)
@@ -521,8 +520,7 @@ struct PlayerTrimView: View {
         .clipped()
     }
 
-    /// Next tile to load: visible ones nearest the playhead first, then those past the edges
-    /// (ahead of a scroll first) so scrolled-in tiles are already there.
+    /// Next tile: visible ones nearest playhead first, then past edges (ahead of scroll first).
     private func nextPrecisionTile(_ window: PrecisionWindow) -> Int? {
         let tileDuration = window.span / Double(thumbnailCount)
         let visible = visiblePrecisionTiles(window)
@@ -702,8 +700,7 @@ struct PlayerTrimView: View {
         if !Task.isCancelled, thumbnails.count == count { staleThumbnails = [:] }
     }
 
-    /// Loads precision tiles one at a time while the window is open, asking `nextPrecisionTile`
-    /// each time to follow scrolling.
+    /// Loads precision tiles one at a time while open, asking `nextPrecisionTile` each time to follow scrolling.
     private func loadPrecisionThumbnails(count: Int) async {
         guard let session = precisionWindow?.id else { return }
         precisionThumbnails = [:]

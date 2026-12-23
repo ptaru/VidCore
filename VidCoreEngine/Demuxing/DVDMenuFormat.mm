@@ -49,8 +49,7 @@ bool sectorHasPackHeader(const uint8_t *s, size_t len) {
 }
 
 int authoredButtonNumber(const HighlightInfo &hli, int raw) {
-  // Adjacency/force fields are button numbers; tolerate discs storing 1-based VOBU-relative
-  // indexes when the starting button is not 1.
+  // Adjacency/force fields are button numbers; tolerate 1-based VOBU-relative indexes.
   if (raw >= hli.startingButton && raw < hli.startingButton + hli.buttonCount)
     return raw;
   if (raw >= 1 && raw <= hli.buttonCount)
@@ -60,7 +59,7 @@ int authoredButtonNumber(const HighlightInfo &hli, int raw) {
   return 0;
 }
 
-} // namespace
+}
 
 bool isNavPackSector(const uint8_t *sector, size_t length) {
   if (!sector || !sectorHasPackHeader(sector, length))
@@ -311,8 +310,7 @@ std::optional<Pgc> parsePgcSpan(const uint8_t *ifo, size_t length, size_t offset
   return out;
 }
 
-// Parses a menu PGCI UT (VMGM/VTSM) into PGCs numbered cumulatively across language units,
-// in table order.
+// Menu PGCI UT (VMGM/VTSM) to PGCs numbered cumulatively across language units, in table order.
 std::vector<Pgc> parseMenuUt(const std::vector<uint8_t> &ifo, size_t pointerOffset) {
   std::vector<Pgc> result;
   if (ifo.size() < pointerOffset + 4)
@@ -392,7 +390,7 @@ int titlePgcCount(const std::vector<uint8_t> &ifo) {
   return read16BE(ifo.data() + table);
 }
 
-} // namespace
+}
 
 std::optional<Pgc> parsePgc(const uint8_t *ifo, size_t ifoLength, size_t pgcOffset) {
   return parsePgcSpan(ifo, ifoLength, pgcOffset);
@@ -533,4 +531,4 @@ bool menuCellAddress(const std::vector<uint8_t> &ifo, bool isVmg, uint16_t vobId
   }
   return false;
 }
-} // namespace vidcore::dvdmenu
+}

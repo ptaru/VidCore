@@ -78,8 +78,7 @@ public struct MetalVideoRenderer: NSViewRepresentable {
     }
 }
 
-/// Layer-hosting view for ``MetalVideoPresenter``. Keeps the drawable sized to the
-/// view in pixels and runs the presenter's display link while in a window.
+/// Layer-hosting view that sizes the drawable and runs the display link while in a window.
 public final class MetalVideoView: NSView {
     let presenter = MetalVideoPresenter()
     private(set) lazy var output = VideoPresentationTarget(metal: presenter)

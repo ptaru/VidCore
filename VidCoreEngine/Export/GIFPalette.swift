@@ -86,8 +86,7 @@ enum GIFPalette {
     }
 }
 
-/// Picks which decoded frames a fixed-rate export shows and for how long: each frame covers
-/// output ticks from its time until the next frame's, or none when no tick falls in its span.
+/// Picks fixed-rate GIF frames: each covers output ticks from its time to the next frame's, if any.
 struct ExportFrameSampler {
     let frameRate: Double
     private var ticks = 0

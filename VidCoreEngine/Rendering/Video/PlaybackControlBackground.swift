@@ -1,8 +1,8 @@
 import SwiftUI
 
 extension View {
-    /// Draws the playback chrome's Liquid Glass behind this view. Apply it to the content itself,
-    /// not a `background` layer, so interactive glass receives pointer events; `hidden` keeps the content without the glass.
+    /// Applies the playback chrome's Liquid Glass to the content itself (not a `background` layer) so
+    /// interactive glass receives pointer events; `hidden` keeps the content without the glass.
     @ViewBuilder
     public func playbackControlBackground<S: Shape>(
         in shape: S,

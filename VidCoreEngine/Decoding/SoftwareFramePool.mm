@@ -53,9 +53,7 @@ static int64_t pictureBytes(CVPixelBufferRef pixels) {
   return (int64_t)CVPixelBufferGetDataSize(pixels);
 }
 
-// Each AVBuffer owns a locked pool buffer until final release; a decoder can
-// discard a picture without ever handing it to the presenter, or keep it as a
-// reference picture across multiple outputs.
+// Each AVBuffer owns a locked pool buffer until final release; decoders may discard or retain pictures as references.
 @interface SoftwareSurface : NSObject
 @property(nonatomic) CVPixelBufferRef pixels;
 @property(nonatomic) BOOL locked;
@@ -87,8 +85,7 @@ static int64_t pictureBytes(CVPixelBufferRef pixels) {
 }
 @end
 
-// Pin the FFmpeg reference too: retaining only the IOSurface would let the decoder see a
-// writable reference picture while Metal samples it.
+// Pin the FFmpeg reference too: an IOSurface alone would let the decoder see a writable picture while Metal samples it.
 @interface SoftwarePictureLease : NSObject
 @property(nonatomic) AVBufferRef *reference;
 @property(nonatomic) CVPixelBufferRef standard;
@@ -102,7 +99,6 @@ static int64_t pictureBytes(CVPixelBufferRef pixels) {
 @end
 
 namespace {
-// One Core Video pool and the geometry it was created for.
 struct PoolSlot {
   CVPixelBufferPoolRef pool = NULL;
   OSType format = 0;
@@ -117,15 +113,13 @@ struct PoolSlot {
     [surfaceIDs removeAllObjects];
   }
 };
-} // namespace
+}
 
 @implementation SoftwareFramePool {
-  // FFmpeg serialises get_buffer2 calls even across frame workers and dav1d allocates on
-  // the calling thread, so slots need no lock. Keep previous geometry so resizing or
-  // adaptive variant switches reuse surfaces.
+  // Slots need no lock (FFmpeg serialises get_buffer2; dav1d allocates on caller); keep previous geometry to
+  // reuse surfaces.
   PoolSlot _current, _previous;
-  // Output and final release can race allocation; only interpret our own buffers, never
-  // a foreign decoder's AVBuffer opaque value as an object.
+  // Output and final release race allocation; interpret only our own AVBuffer opaque values, never foreign ones.
   NSMutableDictionary<NSValue *, SoftwareSurface *> *_live;
 }
 
@@ -179,8 +173,7 @@ static void releasePicture(void *opaque, uint8_t *data) {
 
 - (BOOL)allocate:(AVFrame *)frame context:(AVCodecContext *)context {
   if (frame->format != context->pix_fmt || frame->buf[0]) return NO;
-  // H.264 may request a full macroblock grid for a cropped picture; keep CV dimensions
-  // visible and put extra rows outside that rect.
+  // H.264 may request a full macroblock grid for a cropped picture; keep CV dimensions visible, extra rows outside.
   int width = context->width, height = context->height;
   int w = frame->width, h = frame->height;
   if (width <= 0 || height <= 0 || width > w || height > h ||
@@ -307,10 +300,8 @@ static void releasePicture(void *opaque, uint8_t *data) {
   for (int i = 0; i < 3; ++i) {
     if (![surface matchesPlane:i data:frame->data[i] linesize:frame->linesize[i]]) return NULL;
   }
-  // Keep `surface` locked while `frame->buf[0]` is alive so reference-frame readers and
-  // repeated `copyPicture:` calls remain valid; `SoftwareSurface -dealloc` unlocks on release.
-  // A separate view avoids a retain cycle through the pool buffer and keeps per-output
-  // colour attachments independent for repeated reference frames.
+  // Keep `surface` locked while frame->buf[0] lives so reference readers/copyPicture: stay valid (dealloc unlocks);
+  // a separate view avoids a retain cycle through the pool buffer and keeps per-output colour attachments independent.
   CVPixelBufferRef view = NULL;
   if (CVPixelBufferCreateWithIOSurface(NULL, CVPixelBufferGetIOSurface(pixels), NULL, &view))
     return NULL;
@@ -326,8 +317,7 @@ static void releasePicture(void *opaque, uint8_t *data) {
   return view;
 }
 
-// A frame can be redrawn many times while paused; cache the compatibility picture on its
-// lease, serialising only requests for that frame.
+// Cache compatibility picture on its lease (redrawn often while paused), serialising per frame.
 + (CVPixelBufferRef)copyStandard:(CVPixelBufferRef)pixels {
   OSType type = CVPixelBufferGetPixelFormatType(pixels);
   const auto *layout = SoftwarePlanarFormat::forPrivateType(type);

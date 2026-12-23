@@ -1,8 +1,8 @@
 import Foundation
 import OSLog
+import MediaReaderCore
 
-/// Owns range selection, continuation budget/overlap policy and anchor selection. Holds only
-/// immutable inputs; mutable navigation state stays in `SeekSession`, which passes per-request values.
+/// Owns range/continuation-budget/anchor policy over immutable inputs; mutable navigation state stays in `SeekSession`.
 struct SeekProbePlanner {
     struct AnchorSelection {
         let sourceTrackIndex: Int?
@@ -167,17 +167,16 @@ struct SeekProbePlanner {
         var span = base
         var ranges: [Range<Int64>] = initialCueRange.map { [$0] } ?? []
         var consumed: Int64 = Self.totalBytes(ranges)
-        // Reserve the original fallback budget in full. A bad cue must not
-        // truncate an otherwise successful broad plan; total work stays bounded.
+        // Reserve the original fallback budget in full so a bad cue does not truncate a broad plan; total
+        // work stays bounded.
         var budget = fallbackBudget + consumed
         let maxStages = initialCueRange == nil ? 6 : 7
         var lastRange: Range<Int64>? = initialCueRange
 
         while consumed < budget && ranges.count < maxStages {
             if Task.isCancelled { return [] }
-            // Spend a final partial stage on a centered neighborhood. Clipping
-            // a larger stage's upper bound spends the remainder entirely before
-            // the target and can never close a long successor timing unit.
+            // Spend a final partial stage on a centered neighborhood; clipping a larger stage's upper bound
+            // could never close a long successor unit.
             let remaining = budget - consumed
             if remaining < span * 3 { span = remaining }
             let half = span / 2
@@ -219,9 +218,8 @@ struct SeekProbePlanner {
         return ranges
     }
 
-    /// Cues narrow only the first I/O attempt, never timing/coverage proof. The indexer supplies
-    /// neighbouring units; an insufficient result escalates to the broader plan. Use structural cues,
-    /// not enriched sample offsets.
+    /// Cues narrow only the first I/O attempt (never proof); insufficient results escalate; use structural
+    /// cues, not enriched sample offsets.
     private func cueBoundedInitialRange(for request: SeekRequest, maximumSpan: Int64) -> Range<Int64>? {
         guard request.timeline == .presentation, request.continuationDirection == nil,
               !request.forceReload,

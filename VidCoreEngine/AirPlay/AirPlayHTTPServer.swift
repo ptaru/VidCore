@@ -24,7 +24,6 @@ actor AirPlayHTTPServer {
     private let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     private var baseURL: URL?
     private var listener: NWListener?
-    /// Connections from other hosts are refused as well as unreachable.
     private var loopbackOnly = false
     private let queue = DispatchQueue(label: "com.player.AirPlayHTTPServer", qos: .userInitiated)
     /// Connections being served, cancelled when the server stops.
@@ -166,8 +165,8 @@ actor AirPlayHTTPServer {
             }
             let resource = String(request.path.dropFirst(prefix.count))
             do {
-                // Clients cancel by closing the connection (as AVPlayer does on seek); watch during body production
-                // so an abandoned segment stops holding up the current one.
+                // Clients cancel by closing connection (as AVPlayer on seek); watch during body production so
+                // abandoned segment doesn't hold current.
                 let produce = Task {
                     try await source.body(for: resource, userAgent: request.userAgent, baseURL: baseURL)
                 }

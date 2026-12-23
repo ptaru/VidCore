@@ -11,8 +11,8 @@ final class PlanarFormatTests: XCTestCase {
         FFmpegDecoder.prepareSoftwareDecoding(waiting: true)
     }
 
-    // Lossless FFV1 tracks in layout, depth, then range order; each plane has a distinct
-    // pattern with all low bits set, including the 12-bit tracks.
+    // Lossless FFV1 tracks in layout, depth, range order; each plane's distinct pattern sets all low bits,
+    // even at 12-bit.
     func testNativeYUVLayouts() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "planar-yuv", withExtension: "mkv"))
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())

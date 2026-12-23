@@ -2,9 +2,8 @@ import CoreVideo
 import Foundation
 @preconcurrency import Metal
 
-/// Hands a decoded picture straight to the encoder when settings and each picture match
-/// it exactly (no processing, crop, rotation/scaling, tone mapping or Dolby Vision; same
-/// format/depth/siting). The first picture that fails turns the path off for the whole export.
+/// Hands a decoded picture to the encoder when settings and picture match exactly (no processing,
+/// crop, rotation/scaling, tone mapping or DoVi; same format/depth/siting); first failure disables it.
 extension ExportFrameRenderer {
     enum DirectPath {
         /// Settings allow it; pictures so far have qualified.

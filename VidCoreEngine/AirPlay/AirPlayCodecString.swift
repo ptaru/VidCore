@@ -16,7 +16,7 @@ enum AirPlayCodecString {
         }
     }
 
-    /// Parses the first sample entry of `initSegment`; nil when it has none this knows.
+    /// Parses the first sample entry of `initSegment`; nil for unknown layouts.
     static func parse(initSegment data: Data) -> Parsed? {
         let bytes = [UInt8](data)
         guard let stsd = find(["moov", "trak", "mdia", "minf", "stbl", "stsd"], in: bytes, range: 0..<bytes.count),
@@ -62,7 +62,7 @@ enum AirPlayCodecString {
         }
     }
 
-    /// `CODECS` entry for an `hvcC` (HEVC/`hvc1`) or `avcC` (H.264/`avc1`) record; nil if too short.
+    /// `CODECS` entry for an `hvcC` (HEVC) or `avcC` (H.264) record; nil if too short.
     static func videoCodec(extradata: Data, isHEVC: Bool) -> String? {
         let bytes = [UInt8](extradata)
         if isHEVC { return hevcCodec("hvc1", bytes, 0..<bytes.count) }

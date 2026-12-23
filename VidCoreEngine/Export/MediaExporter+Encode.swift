@@ -12,10 +12,8 @@ extension MediaExporter {
         var headerWritten = false
         /// RPUs for pictures submitted but not yet written, by presentation timestamp.
         var rpus: [Int64: Data] = [:]
-        /// VideoToolbox's decode times are PTS in decode order, so a reordered picture's can
-        /// pass its PTS; they are moved this far earlier, past the deepest reordering used.
+        /// VideoToolbox decode times follow decode order and can pass PTS; shift earlier past the reorder depth.
         let decodeShift: CMTime
-        /// Generated or recognised subtitles, written alongside the video.
         var text: ExportTextSubtitleWriter?
         /// Source time of output zero.
         var origin = 0.0
@@ -177,9 +175,8 @@ extension MediaExporter {
                         }))
                     recordPicture(stages: Self.nativeDolbyVisionStages(for: picture))
                 } else {
-                    // Profile 5/FEL pictures resolve to PQ first, as in playback. Without a neural
-                    // model, reconstruction shares the renderer's command buffer so it chains
-                    // into the draw without a CPU-GPU sync stall.
+                    // Profile 5/FEL resolve to PQ first; without a neural model, reconstruction shares the
+                    // renderer's command buffer so it chains into the draw without a CPU-GPU sync stall.
                     let picture: VideoFrame
                     let preCommandBuffer: MTLCommandBuffer?
                     if let reconstructor {
@@ -266,9 +263,7 @@ extension MediaExporter {
         return stages
     }
 
-    /// Maps a picture shown from `start` until `next` (or source end) into `range`, clipped
-    /// and in whole ticks so rounding never accumulates, keeping variable frame rates.
-    /// Nominal frame duration fills missing or invalid intervals.
+    /// Maps `start`..`next` into `range` in clipped whole ticks (keeps VFR, no drift); nominal duration fills gaps.
     static func interval(
         of start: Double, next: Double?, range: ClosedRange<Double>, frameRate: Double
     ) -> (presentation: CMTime, duration: CMTime, end: Double) {
@@ -302,8 +297,7 @@ extension MediaExporter {
         report(.encoding, fraction: min(next.end / span, 1), progress: progress)
     }
 
-    /// Muxes encoded samples (with RPUs for Dolby Vision) and copied packets up to the same
-    /// time; the header goes out with the first sample, which brings the parameter sets.
+    /// Muxes samples (with DoVi RPUs) and copied packets to the same time; header with first sample (parameter sets).
     private func write(_ samples: [EncodedVideoSample], extradata: Data?, state: inout MuxState) throws {
         guard !samples.isEmpty else { return }
         if !state.headerWritten {

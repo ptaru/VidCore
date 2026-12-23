@@ -32,8 +32,7 @@ typedef NS_ENUM(NSInteger, HDMVUserOperation) {
   HDMVUserOperationAngleChange,
 };
 
-/// Surface exposed by both disc navigators. BOOL methods return NO when the action is
-/// unavailable or prohibited at this point, changing nothing.
+/// Shared navigator surface; BOOL methods return NO and change nothing when unavailable/prohibited.
 @protocol DiscNavigating <NSObject>
 @property(nonatomic, readonly, nullable) NSString *titleID;
 @property(nonatomic, readonly) NSInteger titleRevision;

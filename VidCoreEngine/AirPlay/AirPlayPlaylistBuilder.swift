@@ -3,7 +3,6 @@
 import Foundation
 
 enum AirPlayPlaylistBuilder {
-    /// One I-frame variant: the video variant it shows, with its own playlist and rates.
     struct IFrameVariant {
         let id: String
         let video: AirPlayHLSVideoVariant

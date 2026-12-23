@@ -102,7 +102,6 @@ public struct ExportGIFOptions: Equatable, Codable, Sendable {
     public init() {}
 }
 
-/// A text subtitle track made for an export: from speech, or by recognising a bitmap track's text.
 public struct ExportTextSubtitle: Equatable, Hashable, Sendable {
     public enum Source: Equatable, Hashable, Sendable {
         /// Transcribed from this audio stream's speech (macOS 26 / iOS 26 and later).
@@ -127,8 +126,7 @@ public struct ExportSettings: Equatable, Sendable {
     public var range: ClosedRange<Double>?
     public var audio = ExportTrackSelection.all
     public var subtitles = ExportTrackSelection.none
-    /// Text subtitle tracks made for the export and stored as text (tx3g, or SubRip in Matroska).
-    /// Earlier work is reused from the playback caches; only the exported range is transcribed.
+    /// Text subtitles to make (tx3g or Matroska SubRip); prior work is cached and only the range transcribed.
     public var textSubtitles: [ExportTextSubtitle] = []
     /// How speech is transcribed for `.speech` tracks; schedule and range are the export's own.
     public var speech = SpeechSubtitleOptions(schedule: .wholeFile, jobs: SpeechSubtitleOptions.automaticJobs)
@@ -168,8 +166,7 @@ public struct ExportSource: Equatable, Sendable {
     public var doviProfile: Int?
     /// The Dolby Vision base layer's compatibility ID, when `doviProfile` is set.
     public var doviCompatibilityID: Int?
-    /// Whether pictures carry HDR10+ metadata: nil when unknown (only decoded pictures say);
-    /// exports check every picture as they go.
+    /// Whether pictures carry HDR10+ metadata; nil when unknown, checked per picture during export.
     public var hasHDR10Plus: Bool?
     /// The stream declares interlaced coding; see `VideoInfo.isInterlaced`.
     public var isInterlaced = false
@@ -241,9 +238,8 @@ public struct ExportSource: Equatable, Sendable {
         }
     }
 
-    /// Whether every picture can get a Profile 8.1 RPU, from source Dolby Vision or HDR10+
-    /// synthesis (plain HDR10/HLG have none). Unknown HDR10+ is allowed; export fails at the
-    /// first picture lacking it.
+    /// Whether each picture can get a Profile 8.1 RPU; HDR10/HLG lack one, unknown HDR10+ allowed (checked
+    /// per picture).
     public var canExportDolbyVision: Bool {
         if isDolbyVision { return hasConvertibleDolbyVision }
         return colorTransfer == 16 && hasHDR10Plus != false
@@ -314,9 +310,8 @@ extension ExportSettings {
         }
     }
 
-    /// Whether a Dolby Vision export at the source's oriented size can hand reconstructed
-    /// Y'CbCr straight to the encoder, skipping the R'G'B' draw's clipping of saturated
-    /// highlights. Only orientation, picture controls and `nativeCompatible` PQ filters qualify.
+    /// Whether Dolby Vision at the source's oriented size hands Y'CbCr straight to the encoder,
+    /// skipping the draw's highlight clipping; only orientation, picture controls and PQ filters qualify.
     func rendersDolbyVisionNatively(plan: ExportVideoPlan, orientedSize: SIMD2<Int>) -> Bool {
         guard plan.color == .dolbyVision, SIMD2(plan.width, plan.height) == orientedSize else { return false }
         return Self.nativeDolbyVisionHonours(picture)

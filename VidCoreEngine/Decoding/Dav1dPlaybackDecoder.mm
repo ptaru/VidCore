@@ -21,8 +21,7 @@ AVPixelFormat pixelFormat(Dav1dPictureParameters p) {
   return formats[p.layout][(p.bpc - 8) / 2];
 }
 
-// dav1d allocates on the calling thread; each reference picture owns one AVFrame whose
-// AVBuffer presentation may also retain independently.
+// dav1d allocates on the calling thread; each reference picture owns an AVFrame that presentation may also retain.
 int allocatePicture(Dav1dPicture *picture, void *cookie) {
   @autoreleasepool {
     const auto p = picture->p;
@@ -34,14 +33,13 @@ int allocatePicture(Dav1dPicture *picture, void *cookie) {
     storage->format = format;
     storage->width = p.w;
     storage->height = p.h;
-    // The pool picks the registered full/video-range format from this; take it from the
-    // sequence header so it matches metadata attached at output.
+    // Take range from the sequence header so the pool's format matches metadata attached at output.
     if (picture->seq_hdr)
       storage->color_range = picture->seq_hdr->color_range ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
     SoftwareFramePool *pool = (__bridge SoftwareFramePool *)cookie;
     if (![pool allocateDav1dPicture:storage]) {
-      // Keep monochrome, unaligned sizes and pool failures decodable; reserve an extra padded
-      // row per plane for vector overreads.
+      // Fall back for monochrome, unaligned sizes and pool failures; one extra padded row per plane for
+      // vector overreads.
       storage->width = FFALIGN(p.w, 128);
       storage->height = FFALIGN(p.h, 128) + 4;
       int result = av_frame_get_buffer(storage, DAV1D_PICTURE_ALIGNMENT);
@@ -94,7 +92,7 @@ void attachMetadata(AVFrame *frame, const Dav1dPicture &picture) {
     break;
   }
 }
-} // namespace
+}
 
 @implementation Dav1dPlaybackDecoder {
   SoftwareFramePool *_pool;
@@ -131,8 +129,7 @@ void attachMetadata(AVFrame *frame, const Dav1dPicture &picture) {
                         size:(int)size {
   if ((self = [super init])) {
     _pool = pool;
-    // av1C (ISOBMFF/Matroska) has a 4-byte header before configOBUs; without the marker bit
-    // treat extradata as raw OBUs.
+    // av1C has a 4-byte header before configOBUs; without the marker bit, treat extradata as raw OBUs.
     if (extradata && size > 0) {
       size_t skip = (extradata[0] & 0x80) ? 4 : 0;
       if ((size_t)size > skip)
@@ -168,14 +165,13 @@ void attachMetadata(AVFrame *frame, const Dav1dPicture &picture) {
     if ([self openLowLatency:_lowLatency]) {
       dav1d_close(&previous);
     } else {
-      _decoder = previous;  // Keep decoding with the old settings.
+      _decoder = previous;
       dav1d_flush(_decoder);
     }
   } else {
     dav1d_flush(_decoder);
   }
-  // dav1d_flush drops the sequence header; restore the container copy for streams whose
-  // packets do not repeat it.
+  // dav1d_flush drops the sequence header; restore the container copy for streams not repeating it.
   _needsConfig = _configOBUs.length > 0;
   _draining = NO;
   _overBudget = _cooldown = 0;
@@ -266,8 +262,7 @@ void attachMetadata(AVFrame *frame, const Dav1dPicture &picture) {
 - (int)receiveFrame:(AVFrame *)frame {
   if (_metalPicture) CVPixelBufferRelease([self takeMetalPicture]);
   av_frame_unref(frame);
-  // Calling get_picture repeatedly without input drains frame workers; do that only at EOS.
-  // Keep unconsumed input across backpressure.
+  // Calling get_picture without input drains frame workers (EOS only); keep unconsumed input across backpressure.
   while (_pending.sz || _draining) {
     if (_pending.sz) {
       int sent = dav1d_send_data(_decoder, &_pending);

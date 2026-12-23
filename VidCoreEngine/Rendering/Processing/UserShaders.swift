@@ -1,6 +1,5 @@
-// User shader hooks: runtime-compiled MSL files from the Shaders folder. LUMA/CHROMA run on
-// decoded planes before conversion; MAIN/SCALED on R'G'B' before and after scaling.
-// Installed README contract: Resources/VidCoreShaderGuide.txt.
+// User shader hooks: runtime-compiled MSL from Shaders. LUMA/CHROMA run on decoded planes
+// before conversion; MAIN/SCALED on R'G'B' before/after scaling. Contract: VidCoreShaderGuide.txt.
 
 import CryptoKit
 import Foundation
@@ -18,8 +17,7 @@ public enum UserShaderHook: String, Sendable {
     case scaled = "SCALED"
 }
 
-/// Stack-based RPN expression evaluator for `//!WIDTH`, `//!HEIGHT`, and `//!WHEN` directives
-/// (compatible with mpv/libplacebo shader expressions, plus friendly shorthands).
+/// Stack RPN evaluator for `//!WIDTH`/`HEIGHT`/`WHEN`, compatible with mpv/libplacebo plus shorthands.
 struct UserShaderExpression: Hashable, Sendable {
     let raw: String
 
@@ -188,7 +186,6 @@ struct UserShaderPassInfo: Hashable, Sendable {
     }
 }
 
-/// A shader file's directives.
 public struct UserShaderInfo: Identifiable, Hashable, Sendable {
     public let name: String
     public let hook: UserShaderHook
@@ -221,21 +218,18 @@ public struct UserShaderInfo: Identifiable, Hashable, Sendable {
 public enum UserShaderLibrary {
     private static let logger = Logger(subsystem: "VidCore", category: "UserShaders")
 
-    /// The folder user shaders are read from, created with an example on first use.
     public static var directory: URL {
         SupportDirectory.root.appendingPathComponent("Shaders", isDirectory: true)
     }
 
-    /// Starter shaders installed (and kept up to date when unedited) in the shaders folder.
+    /// Starter shaders installed and kept updated while unedited.
     private static let starterShaderNames = [
         "KrigBilateral.metal", "FineSharp.metal", "ArtCNN_C4F16.metal", "ArtCNN_C4F32.metal",
     ]
 
-    /// Every shader VidCore ships: the starter shaders plus the sample installed once into
-    /// a new shaders folder.
+    /// Every shipped shader: starters plus the sample installed once into a new folder.
     public static let bundledShaderNames: Set<String> = Set(starterShaderNames + ["Sharpen.metal"])
 
-    /// Installs the bundled guide and fills in missing starter shaders.
     public static func prepareDirectory(in directory: URL = directory) {
         let fileManager = FileManager.default
         do {
@@ -255,8 +249,6 @@ public enum UserShaderLibrary {
         installStarterShaders(in: directory)
     }
 
-    /// Writes bundled starter shaders (KrigBilateral chroma, FineSharp, ArtCNN neural luma
-    /// doublers) into the folder without overwriting existing files unless requested.
     public static func installStarterShaders(overwrite: Bool = false, in directory: URL = directory) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for name in starterShaderNames {
@@ -264,8 +256,7 @@ public enum UserShaderLibrary {
         }
     }
 
-    /// Digests of starter shaders shipped before VidCore recorded what it installed, so
-    /// unedited copies of them are updated too.
+    /// Digests of old starter shaders, so unedited copies still update.
     private static let legacyStarterDigests: [String: Set<String>] = [
         "ArtCNN_C4F16.metal": [
             "1bd7f521190be49e1f7398845b6b84557d3cfd5b31677b7c5c1115ed29278e4e",
@@ -277,7 +268,6 @@ public enum UserShaderLibrary {
         ],
     ]
 
-    /// Where the digest of each starter shader as installed is kept, beside the shaders.
     private static func installedDigestsURL(in directory: URL) -> URL {
         directory.appendingPathComponent(".starter-shaders.json")
     }
@@ -286,8 +276,8 @@ public enum UserShaderLibrary {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Writes a bundled shader into the folder; an existing copy is replaced when `overwrite`
-    /// is set or it is unedited (matches an installed or shipped version). Edited copies stay.
+    /// Replaces an existing bundled shader when `overwrite` is set or copies match an installed
+    /// or shipped version; edited copies stay.
     private static func installBundledShader(named name: String, overwrite: Bool, in directory: URL) {
         let fileManager = FileManager.default
         let destination = directory.appendingPathComponent(name)
@@ -464,7 +454,7 @@ public enum UserShaderLibrary {
             condition: fileCondition, passes: resolvedPasses)
     }
 
-    /// The complete kernel source for a user shader (single-pass or multi-pass).
+    /// Wraps a shader's source in generated per-pass kernels.
     static func kernelSource(for source: String, info: UserShaderInfo) -> String {
         let name = info.name.replacingOccurrences(of: "\"", with: "")
         var kernels = ""
@@ -520,7 +510,6 @@ public enum UserShaderLibrary {
         """
     }
 
-    /// Compiles a shader file, returning its pipelines or the compiler's message.
     static func compile(
         url: URL, device: MTLDevice
     ) async -> Result<(UserShaderInfo, [MTLComputePipelineState]), Error> {
@@ -568,9 +557,8 @@ public enum UserShaderLibrary {
     }
 }
 
-/// Compiled user shaders for one rendering engine; compiles in the background and serves only
-/// ready shaders so the chain never waits on the compiler. Sendable: shaders and compiles in
-/// progress live in `state`.
+/// Compiled user shaders; compiles in background and serves only ready ones so the chain
+/// never waits. Sendable: shaders and compiles in progress live in `state`.
 final class UserShaderCache: @unchecked Sendable {
     struct Shader {
         let info: UserShaderInfo
@@ -604,7 +592,7 @@ final class UserShaderCache: @unchecked Sendable {
         self.directory = directory
     }
 
-    /// Called off the render thread after a pipeline or compiler error is available.
+    /// Called off the render thread once a compile result or error is available.
     func setCompilationHandler(_ handler: @escaping @Sendable (String) -> Void) {
         state.withLock { $0.compilationHandler = handler }
     }
@@ -614,7 +602,7 @@ final class UserShaderCache: @unchecked Sendable {
         resolve(names.map { ($0, directory.appendingPathComponent($0)) })
     }
 
-    /// Ready shader at an arbitrary `url` (e.g. a neural model's sidecar `.metal` file).
+    /// Ready shader at `url` (e.g. a neural model's companion shader).
     func shader(at url: URL) -> Shader? {
         resolve([(url.standardizedFileURL.path, url)]).first
     }
@@ -661,15 +649,13 @@ final class UserShaderCache: @unchecked Sendable {
         return ready
     }
 
-    /// Compiles any of `names` not ready and waits, for offline rendering which can't skip a
-    /// shader while it compiles. Returns failures by shader name.
+    /// Compiles any of `names` not ready and waits (for offline); returns failures by name.
     @discardableResult
     func prepare(named names: [String]) async -> [String: String] {
         await prepare(names.map { ($0, directory.appendingPathComponent($0)) })
     }
 
-    /// Compiles the shader at `url` (e.g. a neural model's companion) if needed and waits;
-    /// returns why it can't be used, or nil when ready.
+    /// Compiles `url` if needed and waits; returns why it can't be used, or nil when ready.
     @discardableResult
     func prepare(at url: URL) async -> String? {
         await prepare([(url.standardizedFileURL.path, url)]).values.first

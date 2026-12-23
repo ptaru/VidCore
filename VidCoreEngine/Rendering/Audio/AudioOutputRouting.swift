@@ -10,9 +10,8 @@ public struct AudioOutputDevice: Identifiable, Hashable, Sendable {
     let objectID: AudioObjectID
 }
 
-/// The chosen device is remembered by UID and survives reconnection and relaunch. While it is
-/// missing, playback follows the system default and returns to it when it reappears. Renderers
-/// observe `didChangeNotification` on selection, device-list or default-device changes.
+/// Remembers the chosen device by UID across relaunch; if missing, follows the default and returns on reappearance.
+/// Renderers observe `didChangeNotification` for selection, device-list and default-device changes.
 public enum AudioOutputRouting {
     public static let didChangeNotification = Notification.Name("AudioOutputRoutingDidChange")
     public static let didWakeNotification = Notification.Name("AudioOutputRoutingDidWake")
@@ -59,8 +58,7 @@ public enum AudioOutputRouting {
         return devices.first { $0.objectID == id }
     }
 
-    /// UID to give AVSampleBufferAudioRenderer. Its setter rejects nil, so the system default is
-    /// named explicitly; the default-device listener re-points renderers when it changes.
+    /// UID for AVSampleBufferAudioRenderer (setter rejects nil, so default is named; listener re-points on change).
     static func rendererDeviceUID() -> String? {
         effectiveOutputDevice()?.id
     }

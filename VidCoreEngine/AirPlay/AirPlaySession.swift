@@ -32,8 +32,8 @@ public actor AirPlaySession {
         await source?.diagnostics()
     }
 
-    /// Prepares the stream and starts serving it, returning AVPlayer's URL; restarting reuses the stream.
-    /// `fallsBackToLoopback` serves on 127.0.0.1 when there is no LAN address.
+    /// Prepares stream and starts serving, returning AVPlayer's URL; restarting reuses stream;
+    /// `fallsBackToLoopback` falls back to 127.0.0.1.
     public func start(
         initialTime: Double = 0, loopbackOnly: Bool = false, fallsBackToLoopback: Bool = false
     ) async throws -> URL {

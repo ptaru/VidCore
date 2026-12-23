@@ -4,8 +4,7 @@ import os
 import XCTest
 @testable import VidCoreEngine
 
-/// The AirPlay HTTP server and HLS stream copy, against in-memory bodies and generated MKVs
-/// (see docs/engineering-guide.md#test-fixtures).
+/// The AirPlay HTTP server and HLS stream copy against in-memory bodies and generated MKVs.
 final class AirPlayHTTPServerTests: XCTestCase {
     private func fixture(_ name: String) throws -> URL {
         try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "mkv"), "missing fixture \(name).mkv")
@@ -27,7 +26,6 @@ final class AirPlayHTTPServerTests: XCTestCase {
     }
 
 
-    /// Range edge cases: suffix, past the end, open ends, unsatisfiable/malformed specs, and HEAD.
     func testRangeEdgeCasesAndHead() async throws {
         let data = Data((0..<10_000).map { UInt8(truncatingIfNeeded: $0 &* 7) })
         let n = data.count
@@ -85,7 +83,7 @@ final class AirPlayHTTPServerTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(post.statusCode, 400, "only GET and HEAD are served")
     }
 
-    /// AVPlayer fetches segment after segment: responses keep the connection open for the next.
+    /// AVPlayer fetches segments sequentially, so responses must keep the connection open.
     func testServerKeepsConnectionsAlive() async throws {
         let data = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0) })
         let stream = StaticSource(data: data)
@@ -116,8 +114,8 @@ final class AirPlayHTTPServerTests: XCTestCase {
         XCTAssertEqual(reused.dropFirst().filter { $0 }.count, 2, "later requests should reuse the first connection")
     }
 
-    /// A client cancels an HTTP/1.1 request by closing its connection (as AVPlayer does on
-    /// seek); the server must stop waiting for the body or the held segment blocks the next generation.
+    /// Closing the connection cancels an HTTP/1.1 request (as AVPlayer does on seek); the server must stop
+    /// waiting for the body or block the next generation.
     func testServerCancelsBodyWhenClientGoesAway() async throws {
         actor Stalled: AirPlayStreamSource {
             nonisolated let info = StaticSource(data: Data()).info
@@ -161,8 +159,6 @@ final class AirPlayHTTPServerTests: XCTestCase {
         XCTAssertEqual(cancelled, 1, "the body should be cancelled once the client goes")
     }
 
-    /// Request heads split at their blank line regardless of read boundaries; partial and
-    /// oversized heads are not requests.
     func testRequestHeadsKeepTheirBoundaries() async {
         typealias Received = AirPlayHTTPServer.Received
         func heads(_ reads: [String], close: Bool = true) async -> (heads: [String], unread: String) {
@@ -190,7 +186,6 @@ final class AirPlayHTTPServerTests: XCTestCase {
         XCTAssertEqual(oversized.heads, [a])
     }
 
-    /// Pipelined requests get two responses, in order, each with its own range, on one connection.
     func testPipelinedRequestsAnswerInOrder() async throws {
         let data = Data((0..<10_000).map { UInt8(truncatingIfNeeded: $0 &* 3) })
         let server = AirPlayHTTPServer(source: StaticSource(data: data))
@@ -213,7 +208,6 @@ final class AirPlayHTTPServerTests: XCTestCase {
         XCTAssertEqual(third.body, data.subdata(in: 20..<30))
     }
 
-    /// A loopback-only listener is unreachable from the network address but serves its loopback URL.
     func testLoopbackOnlyListenerRefusesOtherInterfaces() async throws {
         let server = AirPlayHTTPServer(source: StaticSource(data: Data(repeating: 1, count: 16)))
         let url = try await server.start(loopbackOnly: true)
@@ -232,8 +226,6 @@ final class AirPlayHTTPServerTests: XCTestCase {
         XCTAssertNoThrow(try RawSocket(host: try XCTUnwrap(lanURL.host), port: try XCTUnwrap(lanURL.port)).close())
     }
 
-    /// The random access probe reads the sampled keyframes themselves: H.264 IDRs pass and
-    /// recovery-point I-frames fail, HEVC CRAs pass (open GOP included), unreadable input is inconclusive.
     func testRandomAccessEvidence() throws {
         func evidence(_ url: URL, stream: Int32 = 0) -> FFmpegRandomAccessEvidence {
             FFmpegMuxer.randomAccessEvidence(for: url, streamIndex: stream, samples: 8)
@@ -250,9 +242,8 @@ final class AirPlayHTTPServerTests: XCTestCase {
         XCTAssertNotEqual(evidence(truncated), .verified)
     }
 
-    /// A copied I-frame playlist's keyframe stands for its whole window, so each fragment starts
-    /// at its window's start (Apple's mediastreamvalidator, 535024); the keyframe's reordering
-    /// delay or a one-frame sample duration used to put later fragments early.
+    /// Each copied I-frame fragment starts at its window's start (Apple's mediastreamvalidator, 535024), not
+    /// shifted by delay.
     func testCopiedKeyframeFragmentsStartAtTheirWindows() async throws {
         let mkv = try fixture("hevc-eac3")
         let windows = (0..<3).map { AirPlaySegmentWindow(index: $0, start: Double($0), end: Double($0 + 1)) }
@@ -274,8 +265,8 @@ final class AirPlayHTTPServerTests: XCTestCase {
         XCTAssertEqual(starts[2], 2 * starts[1], "\(starts)")
     }
 
-    /// An open GOP's leading pictures precede their keyframe, so EXTINF must run between those
-    /// earliest pictures (Apple's validator, 535024); hevc-eac3's keyframes are CRAs with RASL.
+    /// Open GOP RASL pictures precede their keyframe (hevc-eac3 CRAs), so EXTINF runs between earliest
+    /// pictures (Apple's validator, 535024).
     func testCopiedVideoDurationsRunBetweenEarliestPictures() throws {
         let mkv = try fixture("hevc-eac3")
         let earliest = FFmpegMuxer.earliestPresentationTimes(for: mkv, streamIndex: 0, keyframeTimes: [1, 2]).map(\.doubleValue)
@@ -289,9 +280,8 @@ final class AirPlayHTTPServerTests: XCTestCase {
         XCTAssertEqual(durations.reduce(0, +), 3, accuracy: 1e-6)
     }
 
-    /// After a seek, Matroska gives the keyframe (and an open GOP's first leading picture) no
-    /// decode time; copied mid-file output must still have increasing decode times. With E-AC-3
-    /// the moov is delayed to the first flush, which must still return that segment's media.
+    /// Matroska omits decode time for seek keyframes/leading pictures; copied output needs increasing decode
+    /// times, and E-AC-3's delayed moov must return media.
     func testStreamCopyFromMidFileProducesItsOwnFragment() throws {
         let mkv = try fixture("hevc-eac3")
         for streams in [[0], [0, 1]] {
@@ -318,8 +308,7 @@ final class AirPlayHTTPServerTests: XCTestCase {
         }
     }
 
-    /// Files keeping HEVC parameter sets only in the stream must get them in the copied MP4's
-    /// hvcC record, or Apple's decoders can't read it.
+    /// In-band HEVC parameter sets must move into the copied MP4's hvcC record or Apple's decoders can't read it.
     func testStreamCopyMovesInBandParameterSetsIntoHeader() async throws {
         let mkv = try fixture("hevc-inband-parameters")
         let muxer = try FFmpegMuxer.fragmentedMP4()
@@ -392,7 +381,6 @@ private final class RawSocket {
         buffered.append(contentsOf: chunk[0..<count])
     }
 
-    /// The next response's head and its Content-Length body (none for HEAD).
     func readResponse(isHead: Bool = false) throws -> (head: String, body: Data) {
         let terminator = Data("\r\n\r\n".utf8)
         while buffered.range(of: terminator) == nil { try fill() }

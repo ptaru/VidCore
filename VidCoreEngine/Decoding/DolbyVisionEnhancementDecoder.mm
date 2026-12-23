@@ -22,14 +22,12 @@ constexpr int kEndOfSequence = 36;
 constexpr int kEnhancementLayer = 63;
 /// A display slot further than this from its access unit is further than any DPB allows.
 constexpr int64_t kMaximumSlotDistance = 16;
-/// Keys of pictures paired with the base picture of their own access unit, kept apart
-/// from display slots.
+/// Keys paired with their own access unit's base picture, apart from display slots.
 constexpr int64_t kAccessUnitKey = int64_t{1} << 48;
 constexpr size_t kTrackedPictures = 96;
 constexpr NSUInteger kStoredPictures = 24;
 
-/// Enhancement pictures emitted by VideoToolbox and not yet collected; output handlers
-/// append on its threads and the owning decoder takes them.
+/// VT-emitted enhancement pictures not yet collected; handler threads append, owner takes.
 struct EnhancementOutputs {
   struct Picture {
     int64_t key;
@@ -96,8 +94,7 @@ struct Placement {
   int64_t shift = 0;
 };
 
-/// Follows one HEVC layer's POC (ITU-T H.265 clause 8.3.1) and places its pictures in
-/// display slots counted in access units since the last reset.
+/// Tracks one HEVC layer's POC (H.265 8.3.1) in display slots counted in access units since reset.
 class PictureOrder {
 public:
   /// After a seek, decoding restarts at the layer's next IRAP picture.
@@ -184,9 +181,8 @@ public:
     return Picture{order, randomAccess, opensSequence, leading, output};
   }
 
-  /// Pictures decoded before a sequence opens are shown before it, so its earliest picture takes
-  /// the opening IRAP's access unit and others follow by POC. Until leading pictures are read
-  /// the slot is provisional: an earlier one moves the run up.
+  /// Pictures before a sequence opener show before it: earliest takes the IRAP's AU, others follow POC;
+  /// leading pictures can shift the run.
   Placement place(const Picture &picture, int64_t unit) {
     if (picture.opensSequence) {
       offset = unit - picture.order;
@@ -283,8 +279,7 @@ private:
   int32_t runEarliestOrder = 0;
 };
 
-/// Reads an access unit's picture and applies its parameter sets and end-of-sequence marker
-/// in bitstream order.
+/// Reads AU's picture and applies parameter sets/end-of-sequence in bitstream order.
 template <typename Accepts>
 std::optional<Picture> scanPicture(PictureOrder &order, const uint8_t *data, size_t size,
                                    int lengthSize, Accepts &&accepts) {
@@ -302,7 +297,7 @@ std::optional<Picture> scanPicture(PictureOrder &order, const uint8_t *data, siz
   return picture;
 }
 
-} // namespace
+}
 
 int FFmpegHEVCNALLengthSize(const uint8_t *extradata, size_t size) {
   return extradata && size >= 23 && extradata[0] == 1 ? (extradata[21] & 3) + 1 : 0;
@@ -314,8 +309,7 @@ int FFmpegHEVCTemporalLayerCount(const uint8_t *extradata, size_t size) {
 
 BOOL FFmpegHEVCAccessUnitIsUnreferenced(const uint8_t *data, size_t size, int nalLengthSize,
                                         int highestTemporalID) {
-  // Sub-layer non-reference types: TRAIL_N, TSA_N, STSA_N, RADL_N, RASL_N and reserved
-  // RSV_VCL_N10/12/14. Only higher temporal layers can reference them, so none does in the highest.
+  // Sub-layer non-reference types (TRAIL_N..RASL_N, RSV_VCL_N10/12/14) are referenced only from higher temporal layers.
   auto unreferenced = [highestTemporalID](const uint8_t *nal) {
     const int type = nalType(nal);
     const int temporalID = (nal[1] & 7) - 1;
@@ -380,8 +374,7 @@ namespace {
 
 constexpr int kVideoParameterSet = 32;
 
-/// Unwraps enhancement layer NAL units (each behind a two-byte header) and frames them with
-/// four-byte lengths.
+/// Unwraps EL NALs (two-byte header) and frames them with four-byte lengths.
 std::vector<uint8_t> enhancementAccessUnit(const uint8_t *data, size_t size, int lengthSize) {
   std::vector<uint8_t> unit;
   forEachNAL(data, size, lengthSize, [&](const uint8_t *nal, size_t nalSize) {
@@ -393,7 +386,7 @@ std::vector<uint8_t> enhancementAccessUnit(const uint8_t *data, size_t size, int
   return unit;
 }
 
-/// The ID of a VPS, SPS or PPS, or nothing when it cannot be read.
+/// VPS/SPS/PPS ID, or nullopt when unreadable.
 std::optional<uint32_t> parameterSetID(const uint8_t *nal, size_t size) {
   bitstream::BitReader reader({nal + 2, size - 2}, 0, true);
   uint32_t id = 0;
@@ -429,7 +422,7 @@ std::optional<uint32_t> parameterSetID(const uint8_t *nal, size_t size) {
   return id;
 }
 
-} // namespace
+}
 
 @implementation DolbyVisionEnhancementDecoder {
   int _baseNALLengthSize;
@@ -449,14 +442,12 @@ std::optional<uint32_t> parameterSetID(const uint8_t *nal, size_t size) {
   /// Pictures placed in each layer's current opening run, whose slots move with it.
   std::vector<int64_t> _baseRun;
   std::vector<std::pair<int64_t, int64_t>> _enhancementRun;
-  /// Cleared once layers' pictures in one access unit belong to different display slots; until
-  /// then, an access unit with no enhancement picture means its base picture has none.
+  /// Cleared once layers' pictures differ in slot; until then, no EL picture means base has none.
   bool _layersShareAccessUnits;
   /// Pairing key of each access unit's base picture, by picture ID.
   std::map<int64_t, int64_t> _baseKeys;
   std::set<int64_t> _withoutEnhancement;
-  /// Keys whose enhancement picture will not be decoded. Slots and picture IDs only grow,
-  /// so the smallest keys are the oldest.
+  /// Keys whose EL picture won't decode; keys only grow, so smallest are oldest.
   std::set<int64_t> _unavailableKeys;
   NSMutableDictionary<NSNumber *, id> *_pictures;
   NSMutableArray<NSNumber *> *_order;
@@ -526,8 +517,7 @@ std::optional<uint32_t> parameterSetID(const uint8_t *nal, size_t size) {
   _parameterSetsChanged = true;
 }
 
-/// Makes a session for the parameter sets seen so far, keeping the current one if it can
-/// decode them.
+/// Session for seen parameter sets, keeping current if it accepts them.
 - (BOOL)prepareSession {
   if (_session && !_parameterSetsChanged) return YES;
   // Pictures in flight belong to the current session, which may be replaced.
@@ -617,8 +607,7 @@ std::optional<uint32_t> parameterSetID(const uint8_t *nal, size_t size) {
   if (slot && baseSlot && *slot != *baseSlot) _layersShareAccessUnits = false;
   const int64_t key = slot && baseSlot ? *slot : baseKey;
   if (!_started && !picture->randomAccess) {
-    // Container keyframes belong to the base layer; without its references this picture would
-    // decode to garbage, so wait for the enhancement layer's own IRAP.
+    // Container keyframes are base-only; wait for the EL's own IRAP or it decodes without references.
     [self markUnavailable:key];
     return YES;
   }
@@ -636,8 +625,7 @@ std::optional<uint32_t> parameterSetID(const uint8_t *nal, size_t size) {
   return YES;
 }
 
-/// Submits one picture for asynchronous decoding alongside the base layer; output is collected
-/// by `collectOutputs`. NO when it could not be submitted.
+/// Submits one picture asynchronously alongside base; NO if submission fails.
 - (BOOL)submitPicture:(const std::vector<uint8_t> &)unit key:(int64_t)key keep:(bool)keep {
   if (![self prepareSession]) return NO;
   CMBlockBufferRef block = NULL;
@@ -674,7 +662,7 @@ std::optional<uint32_t> parameterSetID(const uint8_t *nal, size_t size) {
   return YES;
 }
 
-/// Moves the pictures VideoToolbox has emitted into the pairing tables.
+/// Moves VT-emitted pictures into pairing tables.
 - (void)collectOutputs {
   std::vector<EnhancementOutputs::Picture> pictures;
   {
@@ -695,7 +683,7 @@ std::optional<uint32_t> parameterSetID(const uint8_t *nal, size_t size) {
   }
 }
 
-/// Waits for every submitted picture and collects it; any still unaccounted for will not arrive.
+/// Waits for submitted pictures; still unaccounted for are unavailable.
 - (void)finishDecoding {
   if (_session) VTDecompressionSessionWaitForAsynchronousFrames(_session);
   [self collectOutputs];
@@ -714,8 +702,7 @@ std::optional<uint32_t> parameterSetID(const uint8_t *nal, size_t size) {
   }
 }
 
-/// Moves pictures of the enhancement layer's opening run to later slots, whether decoded or
-/// known to be unavailable.
+/// Moves EL opening-run pictures (decoded or unavailable) to later slots.
 - (void)shiftEnhancementRunBy:(int64_t)shift {
   // Pictures in flight are stored under the key they were submitted with: settle them first.
   if (!_inFlightKeys.empty()) [self finishDecoding];
@@ -761,11 +748,9 @@ std::optional<uint32_t> parameterSetID(const uint8_t *nal, size_t size) {
     _baseKeys.erase(entry);
     return DolbyVisionEnhancementPictureReady;
   }
-  // A base picture out before the enhancement layer starts, or shown before its first IRAP
-  // and leading pictures, has no partner.
+  // Base picture before EL starts, or before its first IRAP and leading pictures, has no partner.
   const bool beforeEnhancement = key < kAccessUnitKey && (!_started || key < _startSlot);
-  // While layers share access units, one without an enhancement picture leaves its base
-  // picture without one.
+  // While layers share AUs, a missing EL picture leaves its base without one.
   const bool missing = _layersShareAccessUnits && _withoutEnhancement.count(pictureID);
   if (_unavailableKeys.count(key) || beforeEnhancement || missing) {
     _baseKeys.erase(entry);

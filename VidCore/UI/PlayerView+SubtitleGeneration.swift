@@ -2,7 +2,6 @@ import SwiftUI
 import VidCoreEngine
 
 extension PlayerView {
-    /// Progress of subtitles being generated from speech, or why generation stopped.
     @ViewBuilder
     var subtitleGenerationNotices: some View {
         if let error = viewModel.player.speechSubtitleError {

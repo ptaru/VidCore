@@ -16,7 +16,7 @@ bool validRegisterCode(uint8_t code) {
   return code <= 0x0F || (code >= 0x80 && code <= 0x97);
 }
 
-} // namespace
+}
 
 Vm::Vm() {
   // SPRM defaults from the published SPRM table.
@@ -116,8 +116,7 @@ void Vm::applySetOperation(int dest, int op, uint16_t srcValue, uint8_t srcRegis
     throw Failure{"Invalid destination register in DVD command."};
   if (srcIsRegister && !validRegisterCode(srcRegisterCode))
     throw Failure{"Invalid source register in DVD command."};
-  // Authoring guidelines only use SPRM sources with mov/and/or/xor, but the value is well
-  // defined for every operation; accept it rather than failing the list on a non-conforming disc.
+  // Guidelines use SPRM only with mov/and/or/xor, but other ops are well-defined; accept non-conforming discs.
 
   uint16_t cur = gprmValue(dest);
   uint16_t result = cur;
@@ -132,8 +131,7 @@ void Vm::applySetOperation(int dest, int op, uint16_t srcValue, uint8_t srcRegis
       result = other;
       break;
     }
-    // Arithmetic saturates rather than wraps; division/modulo by zero yield 0xFFFF
-    // instead of aborting the list.
+    // Arithmetic saturates; division/modulo by zero yield 0xFFFF instead of aborting the list.
     case 3: result = static_cast<uint16_t>(std::min<uint32_t>(uint32_t(cur) + srcValue, 0xFFFF)); break;
     case 4: result = cur > srcValue ? static_cast<uint16_t>(cur - srcValue) : 0; break;
     case 5: result = static_cast<uint16_t>(std::min<uint32_t>(uint32_t(cur) * srcValue, 0xFFFF)); break;
@@ -196,8 +194,7 @@ Transfer Vm::linkTransfer(int linkKind, int byte6, int byte7, const VmContext &c
                return t;
       case 12:
         if (ctx.pgc && ctx.pgc->goUpPgc == 0xFFFF) {
-          // Engine convention (not in the format): resume when a resume point exists;
-          // fail visibly otherwise.
+          // Engine convention (not format): 0xFFFF resumes if a resume point exists, else fails.
           t.kind = TransferKind::Resume;
           t.fromGoUp = true;
           return t;
@@ -271,7 +268,7 @@ VmOutcome Vm::executeList(const std::vector<NavCommand> &commands, const VmConte
         return evaluateCompare(cmpOp, readRegOrThrow(b[6]), readRegOrThrow(b[7]));
       };
 
-      ++pc; // Default advance; Goto/Break/transfer override below.
+      ++pc;
 
       if (type == 0) {
         int code = b1 & 0x0F;
@@ -604,4 +601,4 @@ VmOutcome Vm::executeOne(const NavCommand &command, const VmContext &ctx) {
   return executeList({command}, ctx);
 }
 
-} // namespace vidcore::dvdmenu
+}

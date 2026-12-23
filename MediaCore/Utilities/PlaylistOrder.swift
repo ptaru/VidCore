@@ -1,8 +1,8 @@
 import Foundation
 
-/// Ordering rules for playlists, shared by the Mac and iOS apps.
+/// Playlist ordering rules shared by Mac and iOS.
 public enum PlaylistOrder {
-    /// Sorts URLs the way Finder does ("Episode 2" before "Episode 10"), folder by folder.
+    /// Finder-like sort ("Episode 2" before "Episode 10"), folder by folder.
     public static func natural(_ urls: [URL]) -> [URL] {
         urls.sorted { naturalPrecedes($0, $1) }
     }
@@ -19,10 +19,8 @@ public enum PlaylistOrder {
         return left.count < right.count
     }
 
-    /// A play order over `count` items that begins with `first` and visits each item once.
-    ///
-    /// `avoidingFirst`, when given and not `first`, is not placed second, so a reshuffle at the
-    /// end of a pass does not repeat the item just played across the seam.
+    /// Play order of `count` items starting with `first`, each once; `avoidingFirst` (if not `first`) is never
+    /// second, so a reshuffle at a pass end does not repeat the item just played across the seam.
     public static func shuffled<G: RandomNumberGenerator>(
         count: Int, startingWith first: Int?, avoidingFirst previous: Int? = nil, using generator: inout G
     ) -> [Int] {
@@ -45,8 +43,8 @@ public enum PlaylistOrder {
         return shuffled(count: count, startingWith: first, avoidingFirst: previous, using: &generator)
     }
 
-    /// A readable title from a file name: `The.Expanse.S01E04.mkv` → `The Expanse S01E04`.
-    /// Names that already contain spaces are left as they are, apart from the extension.
+    /// Readable title from file name (`The.Expanse.S01E04.mkv` → `The Expanse S01E04`); spaced names just
+    /// lose extension.
     public static func displayTitle(forFileName name: String) -> String {
         let stem = (name as NSString).deletingPathExtension
         guard !stem.contains(" ") else { return stem }
@@ -56,8 +54,7 @@ public enum PlaylistOrder {
             .trimmingCharacters(in: .whitespaces)
     }
 
-    /// Whether a file in a folder of episodes should be left out of "play next in folder":
-    /// sample clips, which release folders often carry beside the main file.
+    /// Sample clips release folders carry beside the main file; skipped in "play next in folder".
     public static func isLikelySample(fileName: String, size: Int64?) -> Bool {
         let lower = (fileName as NSString).deletingPathExtension.lowercased()
         let tokens = lower.split { !$0.isLetter && !$0.isNumber }

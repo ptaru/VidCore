@@ -4,8 +4,7 @@ import Foundation
 extension WatermarkMatteEstimator {
     // MARK: - Flat-patch blend fit
 
-    /// Signal-space (background `b`, interior `i`) means from locally flat tiles, pooled across
-    /// channels. Gamma-independent, so the gamma search collects them only once.
+    /// Signal-space (b, i) means from flat tiles, pooled across channels; gamma-independent, collected once.
     static func collectFlatPatchPairs(
         channels: [[[Float]]],
         shapeM: [Float],
@@ -13,8 +12,7 @@ extension WatermarkMatteEstimator {
         height: Int
     ) -> [(b: Float, i: Float)] {
         let pixelCount = width * height
-        // Interior: M > 0.8 across a 5x5 neighbourhood. Ring: M == 0 within `ringRadius` px of
-        // M > 0.8. Box counts over integral images keep this linear in the pixel count.
+        // Interior: M > 0.8 over 5x5; ring: M == 0 within `ringRadius` px of M > 0.8.
         let ringRadius = 6
         let iw = width + 1
         var lowCount = [Int32](repeating: 0, count: iw * (height + 1))
@@ -87,8 +85,8 @@ extension WatermarkMatteEstimator {
         return pairs.count >= 12 * channels.count ? pairs : []
     }
 
-    /// Fits `I = (1 - a) * B + a * C` in `gamma` space to `signalPairs`. Returns nil with too few
-    /// pairs or a near-opaque fit; `error` is mean absolute error in signal space so gammas compare.
+    /// Fits `I = (1 - a) * B + a * C` in `gamma` space; nil if too few pairs or near-opaque.
+    /// `error` is mean absolute error in signal space so gammas compare.
     static func fitBlend(
         signalPairs: [(b: Float, i: Float)],
         gamma: Float
@@ -124,8 +122,7 @@ extension WatermarkMatteEstimator {
             active = kept
         }
 
-        // `C > 1` allows additive (screen/linear-dodge) overlays: small alpha with super-white
-        // colour; clamping to 1 would discard the slope and under-correct bright backgrounds.
+        // `C > 1` allows additive overlays (small alpha, super-white colour); clamping to 1 loses slope.
         guard intercept > 0 else { return nil }
         // Hidden-background (opaque scene) regions fit beyond the opacity ceiling and can't be inverted.
         guard 1 - slope < 0.85 else { return nil }
@@ -141,8 +138,8 @@ extension WatermarkMatteEstimator {
         return (alpha, color, err / Float(active.count))
     }
 
-    /// Re-estimates stroke edges from each pixel's low-percentile luma (Poisson thresholds
-    /// crush anti-aliased edges): once (gamma, alpha, C) are known, `L = Lbg + alpha * M * (C - Lbg)`.
+    /// Re-estimates edges from low-percentile luma (Poisson thresholds crush AA edges):
+    /// once (gamma, alpha, C) are known, `L = Lbg + alpha * M * (C - Lbg)`.
     static func refineShapeEdges(
         _ shapeM: inout [Float],
         lumas: [[Float]],
@@ -164,8 +161,7 @@ extension WatermarkMatteEstimator {
             low[i] = linear ? powf(max(samples[rank], 0), gamma) : samples[rank]
         }
 
-        // Band: pixels within 2 px of any shape transition; background reference: shape-free
-        // pixels just outside that band.
+        // Band: within 2 px of shape transition; background reference: shape-free px just outside.
         var band = [Bool](repeating: false, count: pixelCount)
         var background: [Float] = []
         var interiorRatio: [Float] = []
@@ -199,15 +195,13 @@ extension WatermarkMatteEstimator {
 
         for i in 0..<pixelCount where band[i] {
             let m = min(max((low[i] - bg) / (denom * interiorM), 0), 1)
-            // Keep the Poisson estimate where the dark-frame estimate is implausibly far off
-            // (e.g. pixels that never see a dark background).
+            // Keep Poisson estimate when the dark-frame one is implausibly far off (never sees dark bg).
             if abs(m - shapeM[i]) < 0.6 { shapeM[i] = m }
         }
     }
 
-    /// Per-pixel coverage from frames with a locally flat background `B`:
-    /// `M = (I - B) / (alpha * (C - B))`, weighted median over frames. Denoises the faint rims
-    /// left on flat colour backgrounds; only pixels near the watermark change.
+    /// Per-pixel coverage from locally flat backgrounds: `M = (I - B) / (alpha * (C - B))`,
+    /// weighted median over frames; denoises faint rims, only changing pixels near the watermark.
     static func refineShapeFromFlatFrames(
         _ shapeM: inout [Float],
         lumas: [[Float]],
@@ -300,8 +294,7 @@ extension WatermarkMatteEstimator {
         }
     }
 
-    /// Zeroes partial-coverage values not within 3 px of a solid stroke core; isolated low-M
-    /// smears (Poisson drift, near-static scene content) would otherwise darken the picture.
+    /// Zeroes partial coverage not within 3 px of a solid core; isolated smears would darken.
     static func suppressStrayShape(_ shapeM: inout [Float], width: Int, height: Int) {
         let pixelCount = width * height
         let radius = 3

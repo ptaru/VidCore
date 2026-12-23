@@ -1,0 +1,1 @@
+../../Reader/FormatReader/MKVFormatReader+IndexingCoordinator.swift

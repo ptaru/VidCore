@@ -4,15 +4,15 @@ import Foundation
 import VidCoreEngine
 
 public struct DisplayCalibration: Equatable, Codable, Sendable, Identifiable {
-    /// Stable UUID string from `CGDisplayCreateUUIDFromDisplayID`, or numeric fallback.
+    /// Stable UUID from `CGDisplayCreateUUIDFromDisplayID`, else numeric fallback.
     public let displayID: String
     public var displayName: String
-    /// Per-display 3D LUT overrides (nil = inherit default/profile).
+    /// 3D LUT overrides (nil = inherit default/profile).
     public var sdrLUT: String?
     public var hdrLUT: String?
-    /// Per-display HDR tone-mapping override (nil = inherit default/profile).
+    /// HDR tone-mapping override (nil = inherit default/profile).
     public var toneMapping: VideoHDRToneMapping?
-    /// Per-display target peak brightness in nits (nil = inherit, 0 = automatic headroom).
+    /// Target peak brightness in nits (nil = inherit, 0 = automatic headroom).
     public var hdrTargetPeakNits: Double?
 
     public var id: String { displayID }

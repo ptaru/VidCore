@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import MediaCore
 import Observation
 
 @Observable
@@ -9,20 +10,19 @@ public final class MediaPlayer: Sendable {
 
     public internal(set) var state: PlaybackState = .idle {
         didSet {
-            if state != .paused { surfaceHistory = nil }
         }
     }
 
-    /// Current playback time in seconds
+    /// Current playback time in seconds.
     public internal(set) var currentTime: Double = 0
 
-    /// Total duration in seconds
+    /// Total duration in seconds.
     public internal(set) var duration: Double = 0
 
     public internal(set) var videoInfo: VideoInfo?
     public var chapters: [MediaChapter] = []
-    /// The trimmed span playback is confined to; nil plays the whole file. Seeks clamp to it,
-    /// forward playback finishes at its end and reverse playback stops at its start.
+    /// Trimmed span playback is confined to (nil = whole file); seeks clamp to it, forward ends at upper,
+    /// reverse stops at lower.
     public private(set) var editRange: ClosedRange<Double>?
     /// Wraps playback at the ends of `playbackRange`, trimmed or not.
     public var isLooping = false
@@ -37,8 +37,7 @@ public final class MediaPlayer: Sendable {
         }
     }
 
-    // Commands only need frame availability. Observing the frame itself would rebuild
-    // the menu during frame-by-frame presentation.
+    // Commands only need frame availability; observing the frame itself would rebuild the menu every frame.
     public private(set) var hasCurrentFrame = false
 
     public internal(set) var currentSubtitle: SubtitleFrame?
@@ -52,13 +51,22 @@ public final class MediaPlayer: Sendable {
     }
 
     var externalSubtitleTracks: [ExternalSubtitleTrack] = []
-    /// Progress of subtitles being generated from speech; nil when none are.
     public internal(set) var speechSubtitleProgress: SpeechSubtitleProgress?
-    /// Why the last subtitle generation stopped early.
     public internal(set) var speechSubtitleError: String?
     @ObservationIgnored var speechSubtitleTask: Task<Void, Never>?
     /// Select the generated track when it next appears (generation was just started).
     @ObservationIgnored var selectsGeneratedSubtitles = false
+    public internal(set) var stemModel: StemModelInfo?
+    public internal(set) var stemLevels = StemLevels()
+    public internal(set) var stemProgress: StemSeparationProgress?
+    public internal(set) var stemError: String?
+    @ObservationIgnored var stemTask: Task<Void, Never>?
+    @ObservationIgnored var stemSeparator: StemSeparator?
+    /// What the running separator was started for; a change starts a new one.
+    @ObservationIgnored var stemSourceKey: String?
+    var stemPresentation: StemPresentation?
+    @ObservationIgnored var stemReturn: (id: UUID, end: Double)?
+    @ObservationIgnored var stemMixUpdate: Task<Void, Never>?
     var externalAudioTracks: [ExternalAudioTrack] = []
     @ObservationIgnored var externalAudioResyncTask: Task<Void, Never>?
     public var isLoadingExternalSubtitles = false
@@ -67,7 +75,6 @@ public final class MediaPlayer: Sendable {
     public internal(set) var hasAudio: Bool = false
 
     public internal(set) var debugStats = PlayerDebugStats()
-    /// Stage timings of the last discrete seek that completed.
     public internal(set) var lastSeekTiming: SeekTiming?
     /// Set while picture processing drops frames at normal speed, so the UI can say so.
     public internal(set) var processingLag: ProcessingLag?
@@ -85,14 +92,14 @@ public final class MediaPlayer: Sendable {
     public var watermarkEstimationProgress: Double?
     public var watermarkError: String?
     @ObservationIgnored var watermarkTask: Task<Void, Never>?
-    /// Identifies the current estimation: only the task holding it may publish progress
-    /// or results, or clear `watermarkTask`.
+    /// Identifies the current estimation: only the task holding it may publish progress/results or clear
+    /// `watermarkTask`.
     @ObservationIgnored var watermarkEstimationID: UUID?
     @ObservationIgnored public var isDebugOverlayVisible: Bool = false
 
     // MARK: - Volume Control
 
-    /// Playback volume (0.0 to 1.0)
+    /// 0.0 to 1.0.
     public var volume: Double = 1.0 {
         didSet {
             let clamped = max(0.0, min(volume, 1.0))
@@ -100,8 +107,8 @@ public final class MediaPlayer: Sendable {
                 volume = clamped
                 return
             }
-            // Chained so a fast slider drag reaches the worker in order and ends at the
-            // latest value, rather than racing unordered tasks.
+            // Chained so fast slider drags reach the worker in order, ending at the latest value instead of
+            // racing tasks.
             let previous = volumeUpdate
             volumeUpdate = Task {
                 await previous?.value
@@ -111,7 +118,7 @@ public final class MediaPlayer: Sendable {
     }
     @ObservationIgnored private var volumeUpdate: Task<Void, Never>?
 
-    /// Playback rate (0.25 to 3.0 recommended)
+    /// Playback rate (0.25 to 3.0 recommended).
     public var playbackRate: Double = 1.0 {
         didSet {
             let clamped = max(0.1, min(playbackRate, 32.0))
@@ -201,8 +208,7 @@ public final class MediaPlayer: Sendable {
         return base * activeCropAspectMultiplier
     }
 
-    /// Scale and position of the picture in its view (iOS pinch zoom). Unlike `geometryOverrides.zoom`,
-    /// which magnifies inside the fitted picture, this grows the picture into the bars first.
+    /// Pinch-zoom framing; unlike `geometryOverrides.zoom`, which magnifies inside fit, this grows into bars first.
     public var viewFraming = VideoViewFraming.fit {
         didSet { if viewFraming != oldValue { renderer?.setViewFraming(viewFraming) } }
     }
@@ -212,7 +218,6 @@ public final class MediaPlayer: Sendable {
         renderer?.setViewFraming(viewFraming)
     }
 
-    /// Captures the presented frame, optionally burning in subtitles.
     public func captureScreenshot(
         includeSubtitles: Bool,
         includeTextSubtitles: Bool = true
@@ -255,8 +260,34 @@ public final class MediaPlayer: Sendable {
 
     // MARK: - Internal Components
 
+    #if DEBUG && os(iOS)
+    let karaokeProbe = KaraokeProbe()
+    #endif
     var audioOutput: AudioRendering
-    public var decoder: MediaDecoder?
+    public var decoder: MediaDecoder? {
+        didSet { decoder?.reducesLoudSounds = reducesLoudSounds }
+    }
+
+    public static let reducesLoudSoundsPreferenceKey = "ReduceLoudSounds"
+    /// Applies the dynamic range compression Dolby tracks carry. Off by default.
+    public var reducesLoudSounds = UserDefaults.standard.bool(forKey: MediaPlayer.reducesLoudSoundsPreferenceKey) {
+        didSet {
+            guard reducesLoudSounds != oldValue else { return }
+            UserDefaults.standard.set(reducesLoudSounds, forKey: Self.reducesLoudSoundsPreferenceKey)
+            decoder?.reducesLoudSounds = reducesLoudSounds
+            if stemSeparator != nil { refreshStemSeparation(restartingAudio: true) }
+            // Decode the queued audio again so the change is heard at once.
+            if offersLoudSoundReduction { resumeDecodedAudioPath() }
+        }
+    }
+    /// Whether playback is decoding the audio itself, rather than passing it to the system or a receiver.
+    var decodesAudio = false
+
+    /// Whether `reducesLoudSounds` changes what is heard: a Dolby track that playback decodes.
+    public var offersLoudSoundReduction: Bool {
+        guard decodesAudio, audioTracks.indices.contains(selectedAudioTrackIndex) else { return false }
+        return ["ac3", "eac3"].contains(audioTracks[selectedAudioTrackIndex].codecName)
+    }
     public var isSwitchingVideoTrack = false
     public var selectedVideoTrackID: Int?
     public internal(set) var selectedVideoTrackIndex: Int {
@@ -290,8 +321,8 @@ public final class MediaPlayer: Sendable {
     @ObservationIgnored var reversePlaybackTask: Task<Void, Never>?
 
     var currentSeekTask: Task<Void, Never>?
-    /// The clock pause of the latest discrete seek. Each waits for the one before, so a
-    /// seek that awaits its own has every earlier pause behind it before it plays.
+    /// Clock pause of latest discrete seek; each waits for previous so a seek awaiting its own has earlier
+    /// pauses behind it.
     var seekClockPause: Task<Void, Never>?
     @ObservationIgnored private var playbackTransitionTask: Task<Void, Never>?
     @ObservationIgnored private var playbackTransitionGeneration: UInt64 = 0
@@ -313,16 +344,12 @@ public final class MediaPlayer: Sendable {
     @ObservationIgnored @_spi(Benchmark) public internal(set) var scrubReleaseStages: [String: Double] = [:]
     @ObservationIgnored var sliderRequests = ScrubTraversal()
     var scrubTarget: Double?
-    @ObservationIgnored var isSliderScrub = true
-    @ObservationIgnored var bufferedScrubLastPositionUpdate: ContinuousClock.Instant?
     var scrubUpdates: AsyncStream<Double>.Continuation?
     var frameStepUpdates: AsyncStream<FrameStepDirection>.Continuation?
     var pendingFrameStepDirection: FrameStepDirection?
     @ObservationIgnored var activeScrubSession: MediaDecoder.DecodedScrubSession?
-    @ObservationIgnored var surfaceHistory: SurfaceHistory?
-    @ObservationIgnored var surfaceScrub: SurfaceScrub?
-    /// Decoded pictures around the stepped picture, kept between frame steps. While it
-    /// exists the demuxer and decoders are positioned for it, not for forward playback.
+    /// Decoded pictures around stepped picture; while present demuxer/decoders are positioned for it, not
+    /// forward playback.
     @ObservationIgnored var frameStepBuffer: MediaDecoder.FrameStepBuffer?
     var scrubGeneration: UInt64 = 0
     var seekRequestGeneration: UInt64 = 0
@@ -338,8 +365,7 @@ public final class MediaPlayer: Sendable {
 
     // MARK: - Initialisation
 
-    /// Configures the player before `load(url:)`; `buffers` defaults to `.auto`, sizing
-    /// queues when the decoder is initialised.
+    /// Configures the player before `load(url:)`; `buffers` defaults to `.auto`, sizing queues at decoder init.
     public init(buffers: Buffers = .auto) {
         self.buffers = buffers
 
@@ -395,8 +421,8 @@ public final class MediaPlayer: Sendable {
         await worker.updateRenderer(target)
     }
 
-    /// Syncs time updates to the source display's refresh; pass the rendering view so
-    /// multi-monitor setups follow the display showing the video.
+    /// Syncs time updates to source display refresh; pass rendering view so multi-monitor setups follow the display
+    /// showing it.
     public func setDisplayLinkSource(_ source: DisplayLinkSource?) {
         displayLink.setSource(source)
     }
@@ -404,6 +430,8 @@ public final class MediaPlayer: Sendable {
     /// Shared with the FFmpeg interrupt callback during synchronous remote probing.
     @ObservationIgnored private var networkOpen: Progress?
     @ObservationIgnored private(set) var loadGeneration: UInt64 = 0
+    /// Shared by overlapping loads, so only one retires the media the player holds.
+    @ObservationIgnored private var retirement: Task<Void, Never>?
 
     private func invalidateLoad() {
         loadGeneration &+= 1
@@ -415,17 +443,22 @@ public final class MediaPlayer: Sendable {
 
     public var canSeek: Bool { decoder?.supportsSeeking == true }
 
-    @concurrent private static func openRemote(_ url: URL, progress: Progress) async throws -> MediaDecoder {
+    /// Opening reads the file and creates decoder sessions, so stays off the main thread; `progress` cancels
+    /// a network open.
+    @concurrent private static func open(_ url: URL, titleID: String?, progress: Progress?) async throws -> MediaDecoder {
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            return try progress.performAsCurrent(withPendingUnitCount: 1) {
-                try MediaDecoder(url: url, videoStreamIndex: -1, nativePlanarPlayback: true)
+            func decoder() throws -> MediaDecoder {
+                try MediaDecoder(url: url, videoStreamIndex: -1, titleID: titleID, nativePlanarPlayback: true)
             }
+            guard let progress else { return try decoder() }
+            return try progress.performAsCurrent(withPendingUnitCount: 1) { try decoder() }
         } onCancel: {
-            progress.cancel()
+            progress?.cancel()
         }
     }
 
+    /// Loading into a player that already holds media closes it first.
     /// - Throws: `MediaPlayerError` if the file cannot be loaded.
     public func load(url: URL) async throws {
         try await load(url: url, titleID: nil)
@@ -446,12 +479,24 @@ public final class MediaPlayer: Sendable {
         defer { if networkOpen === opening { networkOpen = nil } }
         // An estimation of another file must not apply its matte to this one.
         if url != sourceURL { cancelWatermarkEstimation() }
+        // Worker loops keep the decoder they started with; left running, they play the old file.
+        if decoder != nil || retirement != nil {
+            let task = retirement ?? Task {
+                await tearDown(preservingLastFrame: preservingLastFrame)
+                retirement = nil
+            }
+            retirement = task
+            await task.value
+            try checkLoad()
+        }
         dolbyVisionEnhancementLayers.removeAll()
         hdr10PlusStreams.removeAll()
         hasBlackBarMetadata = false
         hasAudio = false
+        decodesAudio = false
         clearSubtitleFrames()
         cancelSubtitleGeneration()
+        stopStemSeparation()
         externalSubtitleTracks.removeAll()
         externalAudioTracks.removeAll()
         selectedSubtitleTrackIndex = -1
@@ -469,12 +514,7 @@ public final class MediaPlayer: Sendable {
         }
 
         do {
-            let decoder: MediaDecoder
-            if let opening {
-                decoder = try await Self.openRemote(url, progress: opening)
-            } else {
-                decoder = try MediaDecoder(url: url, videoStreamIndex: -1, titleID: titleID, nativePlanarPlayback: true)
-            }
+            let decoder = try await Self.open(url, titleID: titleID, progress: opening)
             // Queue setup can suspend before the player owns this decoder.
             defer { if self.decoder !== decoder { decoder.close() } }
             try checkLoad()
@@ -557,6 +597,11 @@ public final class MediaPlayer: Sendable {
             }
             try checkLoad()
             state = .ready
+            refreshStemSeparation()
+            if preparesKaraoke {
+                await stemMixUpdate?.value
+                try checkLoad()
+            }
         } catch {
             try checkLoad()
 
@@ -569,17 +614,19 @@ public final class MediaPlayer: Sendable {
         state == .playing
     }
 
-    /// Playing, or in a discrete seek that resumes playing when it lands. Controls show
-    /// this, so a skip during playback neither flashes the paused state nor reruns what
-    /// pausing triggers; `pause()` during such a seek makes it land paused.
+    /// Playing or resuming in a discrete seek; controls show this so skip doesn't flash paused; `pause()` lands paused.
     public var isPlayingOrResuming: Bool {
         state == .playing || (state == .seeking && wasPlayingBeforeScrub)
     }
 
     public func play() {
+        if state == .seeking || state == .scrubbing {
+            wasPlayingBeforeScrub = true
+            return
+        }
         if !isSwitchingVideoTrack, case .error(let failure) = state, failure.isRecoverableBySeeking, decoder != nil {
-            // A failed seek or decode leaves the decoder usable (iOS, for example, tears down
-            // hardware sessions in the background). Seek again to the shown time, then play.
+            // Failed seek/decode leaves decoder usable (iOS can tear down hardware sessions); seek to shown
+            // time then play.
             Task {
                 await performDiscreteSeek(to: currentTime, forceDecode: true)
                 if state == .paused { play() }
@@ -640,8 +687,8 @@ public final class MediaPlayer: Sendable {
         }
 
         if state == .paused, frameStepBuffer != nil {
-            // Frame steps left the demuxer where their session needed it.
-            // An accurate seek at the stepped picture rebuilds the playback queues.
+            // Frame steps left demuxer where their session needed it; accurate seek at stepped picture
+            // rebuilds playback queues.
             frameStepBuffer = nil
             state = .playing
             Task { await performDiscreteSeek(to: currentTime, forceDecode: true) }
@@ -657,11 +704,11 @@ public final class MediaPlayer: Sendable {
             enqueuePlaybackTransition { [weak self] generation in
                 guard let self, self.playbackTransitionGeneration == generation,
                     state == .playing, playbackDirection == .forward, !isScrubbing else { return }
-                // After a seek while paused (including resuming to a saved position),
-                // the worker was stopped and audioOutput was flushed; prime before starting
-                // the clock so audio buffers are not already late when playback begins.
+                // After a paused seek, worker stopped and audioOutput flushed; prime before clock starts so
+                // audio buffers aren't late.
                 let needsPrime = !(await worker.hasActiveTasks)
                 await worker.resume()
+                if needsPrime { await holdForStems { self.state == .playing } }
                 guard self.playbackTransitionGeneration == generation,
                     state == .playing, playbackDirection == .forward, !isScrubbing else { return }
                 await worker.start(
@@ -691,6 +738,9 @@ public final class MediaPlayer: Sendable {
         enqueuePlaybackTransition { [weak self] generation in
             guard let self, self.playbackTransitionGeneration == generation,
                 state == .playing, playbackDirection == .forward, !isScrubbing else { return }
+            await holdForStems { self.state == .playing }
+            guard self.playbackTransitionGeneration == generation,
+                state == .playing, playbackDirection == .forward, !isScrubbing else { return }
             await worker.start(primeVideo: primeVideo, primeAudio: primeAudio)
             await worker.waitForPrime(timeout: .milliseconds(150))
             guard self.playbackTransitionGeneration == generation,
@@ -701,7 +751,7 @@ public final class MediaPlayer: Sendable {
     }
 
     public func pause() {
-        if state == .seeking, wasPlayingBeforeScrub {
+        if state == .seeking || state == .scrubbing {
             // The seek task reads this once its picture is up, and stops there.
             wasPlayingBeforeScrub = false
             return
@@ -720,9 +770,6 @@ public final class MediaPlayer: Sendable {
             await playbackClock.pause()
             guard self.playbackTransitionGeneration == generation, state == .paused else { return }
             await worker.suspend()
-            if self.playbackTransitionGeneration == generation, state == .paused {
-                prepareSurfaceHistory()
-            }
         }
         stopTimeUpdates()
     }
@@ -748,7 +795,7 @@ public final class MediaPlayer: Sendable {
     }
 
     public func togglePlayPause() {
-        if isPlaying {
+        if isPlayingOrResuming {
             pause()
         } else {
             play()
@@ -759,8 +806,7 @@ public final class MediaPlayer: Sendable {
         await performDiscreteSeek(to: seconds)
     }
 
-    /// Confines playback to `range`, or the whole file for nil. A range covering the whole
-    /// file is stored as nil. The playhead moves inside the new range if it is outside.
+    /// Confines playback to `range` (nil = whole file; whole-file range stored nil); playhead moves inside if outside.
     public func setEditRange(_ range: ClosedRange<Double>?) {
         var range = range
         if let r = range, duration > 0 {
@@ -791,6 +837,10 @@ public final class MediaPlayer: Sendable {
     public func close(preservingLastFrame: Bool = false) async {
         invalidateLoad()
         cancelWatermarkEstimation()
+        await tearDown(preservingLastFrame: preservingLastFrame)
+    }
+
+    private func tearDown(preservingLastFrame: Bool) async {
         invalidateSeekRequests()
         reversePlaybackTask?.cancel()
         decoder?.requestDemuxAbort()
@@ -830,6 +880,7 @@ public final class MediaPlayer: Sendable {
         }
         clearSubtitleFrames()
         cancelSubtitleGeneration()
+        stopStemSeparation()
         externalSubtitleTracks.removeAll()
         externalAudioTracks.removeAll()
         selectedSecondarySubtitleTrackIndex = -1
@@ -911,6 +962,12 @@ public final class MediaPlayer: Sendable {
     }
 
     func stopTimeUpdates() {
+        if state != .paused { stemPresentation = nil }
+        if stemReturn != nil {
+            // A seek already flushes queued audio. Pausing needs its own flush.
+            stopStemSeparation()
+            if state == .paused && !preparesKaraoke { resumeDecodedAudioPath() }
+        }
         isUpdatingTime = false
         displayLink.stop()
         timeUpdateTask?.cancel()
@@ -925,19 +982,28 @@ public final class MediaPlayer: Sendable {
         var time = clockTime
 
         // Steer clock if audio renderer provides a more accurate PTS (e.g. AudioEngineRenderer fallback)
-        if !(audioOutput is SystemAudioRenderer),
+        #if os(iOS)
+        let followsNode = preparesKaraoke || !(audioOutput is SystemAudioRenderer)
+        #else
+        let followsNode = !(audioOutput is SystemAudioRenderer)
+        #endif
+        if followsNode,
             let audioPTS = await audioOutput.currentPlaybackPTS(),
             isUpdatingTime, scrubGeneration == generation
         {
             let drift = abs(audioPTS - clockTime)
-            if drift > 0.020 {  // 20ms threshold
-                await playbackClock.setTime(audioPTS)
+            if drift > 0.020 {
+                // A start can wait for display refresh (up to 500 ms for music) while audio plays; setting
+                // time cancels it, stopping clock.
+                if playbackClock.rate != 0 { await playbackClock.setTime(audioPTS) }
                 time = audioPTS
             }
         }
 
         guard isUpdatingTime, scrubGeneration == generation else { return }
         self.currentTime = time
+        if stemPresentation?.timeline.sample(at: time)?.finished == true { stemPresentation = nil }
+        if let stemReturn, time >= stemReturn.end { refreshStemSeparation() }
         self.updateSubtitles(for: time)
 
         if state == .playing, let range = loopRange {
@@ -989,16 +1055,13 @@ public final class MediaPlayer: Sendable {
     }
 
     private func invalidateSeekRequests() {
-        surfaceHistory = nil
         (renderer as? VideoPresentationTarget)?.endScrubPresentation()
-        bufferedScrubLastPositionUpdate = nil
         seekRequestGeneration &+= 1
         scrubGeneration &+= 1
         isScrubbing = false
         scrubTarget = nil
         activeScrubSession = nil
         frameStepBuffer = nil
-        surfaceScrub = nil
         scrubUpdates?.finish()
         scrubUpdates = nil
         frameStepUpdates?.finish()
@@ -1036,6 +1099,7 @@ public final class MediaPlayer: Sendable {
         currentFrame = nil
         clearSubtitleFrames()
         cancelSubtitleGeneration()
+        stopStemSeparation()
         externalSubtitleTracks.removeAll()
         externalAudioTracks.removeAll()
         selectedSecondarySubtitleTrackIndex = -1
@@ -1074,15 +1138,16 @@ public final class MediaPlayer: Sendable {
 
     // MARK: - Audio Track Selection
 
-    /// -1 if no audio track is selected.
+    /// -1 when no audio track is selected.
     public internal(set) var selectedAudioTrackIndex: Int = -1
 
     // MARK: - Subtitle Track Selection
 
-    /// -1 if no subtitle track is selected (subtitles disabled).
+    /// -1 when subtitles are disabled.
     public internal(set) var selectedSubtitleTrackIndex: Int = -1
 
     isolated deinit {
+        stemTask?.cancel()
         stopTimeUpdates()
         watermarkTask?.cancel()
         externalAudioResyncTask?.cancel()

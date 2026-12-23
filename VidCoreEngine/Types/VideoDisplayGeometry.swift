@@ -102,13 +102,11 @@ public struct VideoGeometryOverrides: Equatable, Sendable {
     }
 }
 
-/// How the picture sits in its view: a scale of the fitted picture, which first grows into the
-/// letterbox or pillarbox bars, then past the view's edges, where it is clipped.
+/// Picture framing in its view: scales the fitted picture into the bars, then past the view edges where clipped.
 public struct VideoViewFraming: Equatable, Sendable {
-    /// Multiple of the aspect-fit size; 1 is fit.
+    /// Multiple of aspect-fit size; 1 is fit.
     public var scale: Double
-    /// Which part of the overflow is in view on each axis, -1...1; +1 shows the right/bottom edge.
-    /// Ignored on an axis the picture does not overflow, where it stays centred.
+    /// Visible overflow per axis, -1...1; +1 shows the right/bottom edge. Centred when no overflow.
     public var panX: Double
     public var panY: Double
 
@@ -122,7 +120,6 @@ public struct VideoViewFraming: Equatable, Sendable {
 
     public var isFit: Bool { !(scale > 1) }
 
-    /// Scale at which the fitted picture just covers the view, so neither axis has bars.
     public static func fillScale(aspect: Double, in size: CGSize) -> Double {
         guard aspect.isFinite, aspect > 0, size.width > 0, size.height > 0 else { return 1 }
         let viewAspect = Double(size.width / size.height)
@@ -175,7 +172,7 @@ public struct VideoDisplayGeometry: Equatable, Sendable {
         canPanVertically = visibleHeight < 1 - 1e-6
 
         aspectRatio = overrides.aspectRatio.value ?? croppedAspect
-        // Display matrix in clip space filling the viewport with the selected portion of the rotated/flipped picture.
+        // Clip-space display matrix for the selected portion of the rotated/flipped picture.
         vertexTransform = SIMD4(
             Float(a / width / visibleWidth), Float(-c / width / visibleWidth),
             Float(-b / height / visibleHeight), Float(d / height / visibleHeight)
@@ -184,16 +181,15 @@ public struct VideoDisplayGeometry: Equatable, Sendable {
             Float(-panX * (1 - visibleWidth) / visibleWidth),
             Float(panY * (1 - visibleHeight) / visibleHeight)
         )
-        // Preserve the crop's native height in screenshots; zoom magnifies within that canvas as during playback.
+        // Keeps the crop's native height in screenshots; zoom magnifies within that canvas.
         sourceHeightWeights = SIMD2(abs(Double(combined.b)), abs(Double(combined.d))) * cropHeight
     }
 
-    /// Scale of each oriented axis relative to the visible viewport.
     private var framingScale: SIMD2<Float> {
         SIMD2(abs(vertexTransform.x) + abs(vertexTransform.y), abs(vertexTransform.z) + abs(vertexTransform.w))
     }
 
-    /// Inverse orientation in image coordinates (x right, y down), ignoring viewport scale.
+    /// Inverse orientation in image coordinates (x right, y down), ignoring scale.
     var pixelOrientation: VideoPixelOrientation? {
         let scale = framingScale
         guard scale.x.isFinite, scale.y.isFinite, scale.x > 0, scale.y > 0 else { return nil }
@@ -205,8 +201,8 @@ public struct VideoDisplayGeometry: Equatable, Sendable {
         return VideoPixelOrientation(inverse: SIMD4(Int32(m.x), -Int32(m.z), -Int32(m.y), Int32(m.w)))
     }
 
-    /// Largest whole-point rect of `aspect` fitting `size`, as AVKit/QuickTime do; origin is floored in
-    /// AppKit's lower-left coordinates, so an odd margin leaves the extra point above the picture.
+    /// Largest whole-point rect of `aspect` fitting `size` as AVKit/QuickTime do; origin floored in
+    /// lower-left coordinates.
     public static func fittedRect(aspect: Double, in size: CGSize) -> CGRect {
         guard aspect.isFinite, aspect > 0, size.width > 0, size.height > 0 else {
             return CGRect(origin: .zero, size: size)
@@ -224,15 +220,15 @@ public struct VideoDisplayGeometry: Equatable, Sendable {
         )
     }
 
-    /// The fitted rect scaled by `framing` about the centre of `size`, on whole points, then moved
-    /// within its overflow by the framing's pan. `flipped` is true for a top-left origin (UIKit layers).
+    /// Fitted rect scaled by `framing` about the centre of `size`, panned within overflow; `flipped` for
+    /// top-left origin.
     public static func framedRect(
         aspect: Double, in size: CGSize, framing: VideoViewFraming, flipped: Bool = false
     ) -> CGRect {
         let fitted = fittedRect(aspect: aspect, in: size)
         let scale = framing.scale.isFinite ? max(1, framing.scale) : 1
         guard scale > 1 else { return fitted }
-        // From the exact fit, rounded up, so the fill scale covers the view with no hairline bar.
+        // Rounded up from the exact fit so the fill scale covers the view with no hairline bar.
         let exactWidth = size.width / size.height > aspect ? size.height * aspect : size.width
         let width = (exactWidth * scale - 0.01).rounded(.up)
         let height = (exactWidth / aspect * scale - 0.01).rounded(.up)
@@ -243,12 +239,12 @@ public struct VideoDisplayGeometry: Equatable, Sendable {
             return (-overflow * (1 + pan) / 2).rounded()
         }
         let x = origin(length: width, extent: size.width, pan: framing.panX)
-        // Positive pan shows the bottom: a lower origin with top-left coordinates, a higher one otherwise.
+        // Positive pan shows the bottom: lower origin with top-left coordinates, higher otherwise.
         let y = origin(length: height, extent: size.height, pan: flipped ? framing.panY : -framing.panY)
         return CGRect(x: x, y: y, width: width, height: height)
     }
 
-    /// Smallest rect of `aspect` filling `size` (aspect-fill); used while animating an uncrop window resize.
+    /// Smallest rect of `aspect` filling `size`; used while animating an uncrop window resize.
     public static func filledRect(aspect: Double, in size: CGSize) -> CGRect {
         guard aspect.isFinite, aspect > 0, size.width > 0, size.height > 0 else {
             return CGRect(origin: .zero, size: size)

@@ -28,9 +28,7 @@ extension MediaDecoder {
             var audioFloor: Double?
             /// True only when the demuxer and video decoder are cleanly positioned right after `frames.last`.
             var isCommitClean = false
-            /// Decoded for one target, skipping unreferenced pictures: `frames` has gaps, so only
-            /// a picture known to cover a time is looked up and it is never stepped or committed.
-            /// Continues toward the same or a later target until it stops.
+            /// Sparse jump segment: gaps allowed, only a known-covering picture looked up, never stepped/committed.
             var isSparse = false
             /// A sparse segment stopped at its target's picture and dropped the packets after it.
             var isStopped = false
@@ -81,9 +79,8 @@ extension MediaDecoder {
             }.min { segments[$0].frames[0].presentationTime < segments[$1].frames[0].presentationTime }
         }
 
-        /// Cached pictures leading back from the one showing `sourceTime`, oldest first, from its
-        /// segment, ending with its successor when asked. Bounded by count and (unless nil) bytes,
-        /// keeping at least two.
+        /// Cached pictures back from the picture showing `sourceTime` (oldest first), optionally with
+        /// successor; count/byte bounded, min 2.
         func backwardRunway(
             from sourceTime: Double, maxFrames: Int, includingSuccessor: Bool,
             byteLimit: Int? = backwardRunwayByteLimit
@@ -106,8 +103,8 @@ extension MediaDecoder {
             return frames.reversed()
         }
 
-        /// Cached pictures after `sourceTime`, oldest first, from the segment reaching furthest
-        /// past it, and whether that segment ends the stream.
+        /// Cached pictures after `sourceTime` (oldest first) from the furthest-reaching segment, and whether
+        /// it ends the stream.
         func forwardRunway(from sourceTime: Double) -> (frames: [FFmpegVideoFrame], atEnd: Bool) {
             let tolerance = MediaDecoder.seekTimestampTolerance
             guard let index = segments.indices.filter({ index in
@@ -121,8 +118,8 @@ extension MediaDecoder {
             return (segment.frames.filter { $0.presentationTime > sourceTime + tolerance }, segment.atEnd)
         }
 
-        /// Start of the segment holding `sourceTime` once backward motion is close enough to decode
-        /// the GOP before; nil at stream start, when already cached, or after that decode failed.
+        /// Start of segment holding `sourceTime` when close enough to prefetch the previous GOP; nil at
+        /// start/cached/failed.
         func earlierGOPStart(
             near sourceTime: Double,
             lead: Int = DecodedScrubSession.backwardPrefetchLead,
@@ -150,8 +147,7 @@ extension MediaDecoder {
             self.retainsAudioForCommit = retainsAudioForCommit
         }
 
-        /// The picture in a sparse segment whose own duration covers `target`, since it cannot
-        /// rely on a successor to say where a picture ends.
+        /// Sparse-segment picture whose own duration covers `target` (no successor to bound it).
         func sparsePicture(_ target: Double, in segment: Segment) -> FFmpegVideoFrame? {
             guard frameDuration > 0 else { return nil }
             let tolerance = MediaDecoder.seekTimestampTolerance
@@ -160,9 +156,7 @@ extension MediaDecoder {
                 .max { $0.presentationTime < $1.presentationTime }
         }
 
-        /// The picture showing `target` in a fully decoded segment once safe to say so. Pictures
-        /// arrive in decode order, so a later picture alone does not prove the one before covers
-        /// `target`; trust a short-duration picture only a few pictures past its successor.
+        /// Picture showing `target` once safe: decode order needs a successor, so trust a short picture only past it.
         func settledPicture(_ target: Double, in segment: Segment) -> FFmpegVideoFrame? {
             guard let frame = MediaDecoder.pictureShowing(target, in: segment.frames) else { return nil }
             guard frameDuration > 0, !segment.atEnd,
@@ -248,11 +242,9 @@ extension MediaDecoder {
             return nil
         }
 
-        /// Smoothed time to demux and decode one video packet in the preview worker.
         var decodeCostMilliseconds: Double?
 
-        /// Below this cost a short GOP can decode on demand without disturbing the active
-        /// segment or splitting efficient small batches.
+        /// Below 3.5 ms per packet a short GOP decodes on demand without splitting efficient batches.
         var benefitsFromShortSlices: Bool { (decodeCostMilliseconds ?? 0) >= 3.5 }
 
         func noteDecodeDuration(_ duration: Duration, videoPackets: Int) {
@@ -263,8 +255,7 @@ extension MediaDecoder {
             decodeCostMilliseconds = decodeCostMilliseconds.map { $0 + 0.25 * (sample - $0) } ?? sample
         }
 
-        /// The decoded picture nearest `target` not past it, for progress previews while the
-        /// exact covering picture decodes.
+        /// Nearest decoded picture at or before `target`, for progress previews while the exact one decodes.
         func progressPicture(
             toward target: Double, requiringEnhancement: Bool
         ) -> FFmpegVideoFrame? {
@@ -362,8 +353,7 @@ extension MediaDecoder {
                 segments[activeIdx].bytes -= removedSize
                 totalCachedBytes -= removedSize
                 totalCachedFrames -= 1
-                // Trimming the front leaves audio/frame alignment incomplete if a later seek lands
-                // before frames.first, which `pictureShowing` already guards.
+                // Trimming front leaves earlier audio/frames incomplete; pictureShowing guards later seeks.
             }
         }
 
@@ -400,8 +390,7 @@ extension MediaDecoder {
         return session
     }
 
-    /// Use spare time after a cache hit for one bounded slice; keep current pictures alive if
-    /// decoding the previous GOP evicts their segment.
+    /// One bounded prefetch slice after cache hit; keeps current pictures alive if previous GOP evicts their segment.
     func prefetchSliderReverse(near time: Double, session: DecodedScrubSession) async throws {
         guard !session.readsSubtitles else { return }
         if let first = session.reverseWindow.frames.first, let last = session.reverseWindow.frames.last,
@@ -422,9 +411,8 @@ extension MediaDecoder {
         }
     }
 
-    /// Playback workers are stopped while the scrub session owns demuxing. `skipsUnreferenced`:
-    /// for a jump, decode only target-needed pictures and stop (sparse segment). `reportsProgress`:
-    /// report nearest decoded picture in `needsMore`; `moving` shortens slices so pointer changes win.
+    /// Playback workers stop while session owns demuxing; skipsUnreferenced decodes sparse target-only;
+    /// reportsProgress/moving shorten slices.
     public func scrubPreview(
         to target: Double, session: DecodedScrubSession, reversePreroll: Bool = false,
         skipsUnreferenced: Bool = false, reportsProgress: Bool = false, moving: Bool = false
@@ -551,8 +539,8 @@ extension MediaDecoder {
                 return .needsMore(progress.map(makeVideoFrame))
             }
 
-            // Slow decodes take small batches so pointer changes pre-empt them and progress
-            // pictures arrive between batches even when held still; fast decodes keep full batches.
+            // Slow decodes use small batches so pointer changes pre-empt and progress arrives; fast decodes
+            // use full batches.
             let adaptiveBatch = session.decodeCostMilliseconds.map { cost -> Int in
                 let budget = shortSlices && session.benefitsFromShortSlices ? 10.0 : 20.0
                 return max(1, min(24, Int(budget / max(cost, 0.001))))
@@ -564,8 +552,7 @@ extension MediaDecoder {
             let audioFloor = session.retainsAudioForCommit
                 ? (session.activeSegment?.audioFloor ?? (target - audioPreroll))
                 : .nan
-            // Cancellation during a read can lose a partial batch; only a completely consumed
-            // batch can be handed to the release task.
+            // A cancelled read loses a partial batch; only fully consumed batches are commit-clean.
             session.withActiveSegment { $0.isCommitClean = false }
             let batchStarted = ContinuousClock.now
             let (packets, reachedEOF) = try await demuxScrubPacketBatch(
@@ -575,8 +562,7 @@ extension MediaDecoder {
             let batchVideoPackets = packets.lazy.filter(\.isVideo).count
             videoPacketsRead += batchVideoPackets
             if session.activeSegment?.isSparse == true {
-                // Decode order reaches the target's picture after pictures it needs: drop the rest
-                // and unreferenced pictures shown before it.
+                // Decode order reaches target after its references; drop later and earlier unreferenced pictures.
                 let tolerance = Self.seekTimestampTolerance
                 var video = packets.filter(\.isVideo)
                 let coverIndex = video.firstIndex {
@@ -598,9 +584,7 @@ extension MediaDecoder {
                         session.activeSegment?.frames.first { abs($0.presentationTime - cover) <= tolerance }
                     }
                     if covering() == nil {
-                        // A frame-threaded decoder can hold the last pictures until more input
-                        // arrives; nothing more comes for a stopped segment, so drain. The next
-                        // request seeks, which flushes the decoder.
+                        // Frame-threaded decoder can hold last pictures; drain for stopped segment (next seek flushes).
                         await session.decoder.flushMediaDecoder()
                         while let frame = await session.decoder.drainVideoFrame() {
                             try Task.checkCancellation()
@@ -650,9 +634,8 @@ extension MediaDecoder {
         return makeVideoFrame(frame)
     }
 
-    /// Commits a decoded scrub session without re-seeking or re-decoding the video GOP. Nil when
-    /// a full seek is required (incomplete audio preroll or embedded subtitles); a muted scrub
-    /// worker only takes over with decoded successors to present.
+    /// Commits session without re-seeking/decoding GOP; nil if full seek needed (audio preroll/subtitles) or
+    /// muted lacks successors.
     func commitScrubSession(
         _ session: DecodedScrubSession, at target: Double, videoOnly: Bool = false
     ) async throws -> VideoFrame? {
@@ -798,8 +781,7 @@ extension MediaDecoder {
     private func primeScrubSubtitles(
         at target: Double, session: DecodedScrubSession
     ) async {
-        // Look behind the video anchor for cues already in progress; keep this pass short so a
-        // new pointer position can take over promptly.
+        // Look behind anchor for in-progress cues; keep pass short so a new pointer position pre-empts.
         session.prerollPackets.removeAll()
         demuxerActor.setSeekTimeout(0.02)
         let packets = await demuxerActor.subtitlePreroll(at: target, lookback: 4)

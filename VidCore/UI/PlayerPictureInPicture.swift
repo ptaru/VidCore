@@ -75,8 +75,8 @@ final class PlayerPictureInPicture: NSObject, MetalPiPWindowDelegate, MetalVideo
         let content = NSView(frame: pictureRect(in: inlineView.bounds))
         content.autoresizingMask = [.width, .height]
         guard let window = MetalPiPWindow(contentView: content) else { return }
-        // PIPViewController derives the entry animation from the content's current window/frame;
-        // attach it inline before handing it to the presenter.
+        // PIPViewController derives the entry animation from the content's window/frame; attach inline before
+        // presenting.
         inlineView.addSubview(content)
         let subtitles = NSHostingView(rootView: PlaybackSubtitleOverlay(player: player))
         subtitles.frame = content.bounds

@@ -1,10 +1,10 @@
 import Foundation
 import VidCoreEngine
 
-/// Everything Undo covers: trim, picture and geometry edits, video track and sync delays.
-/// Viewing aids (A/B), display calibration and playback-only stages are excluded.
+/// Undoable edits: trim, picture/geometry, video track, sync delays; excludes A/B, calibration and
+/// playback-only stages.
 struct PlayerEdits: Equatable, Sendable {
-    /// Sync offsets are undoable but not saved/exported, so they never make the file edited.
+    /// Sync offsets are undoable but not saved/exported, so never mark file edited.
     struct Delays: Equatable, Sendable {
         var audio = 0.0
         var subtitle = 0.0
@@ -14,7 +14,7 @@ struct PlayerEdits: Equatable, Sendable {
     var editRange: ClosedRange<Double>?
     var geometry = VideoGeometryOverrides()
     var picture = VideoPictureAdjustments()
-    /// The video stream shown, which saves and exports write.
+    /// Shown video stream, written by saves/exports.
     var videoTrackID: Int?
     var delays = Delays()
 
@@ -23,7 +23,7 @@ struct PlayerEdits: Equatable, Sendable {
             && videoTrackID == other.videoTrackID
     }
 
-    /// Whether an export run with `exported` actually wrote these edits (relative to `baseline`).
+    /// Whether export with `exported` (vs `baseline`) actually wrote these edits.
     func matches(exported: ExportSettings, baseline: PlayerEdits, duration: Double) -> Bool {
         guard exported.container != .gif else { return false }
         guard exported.range == ExportSettings.effectiveTrimSelection(editRange, duration: duration) else { return false }
@@ -44,7 +44,7 @@ struct PlayerEdits: Equatable, Sendable {
         picture.processing.hdrLUT = neutral.hdrLUT
         picture.processing.toneMapping = neutral.toneMapping
         picture.processing.hdrTargetPeakNits = neutral.hdrTargetPeakNits
-        // Playback-only stages: exports never run them.
+        // Playback-only stages exports never run.
         picture.processing.superResolution = neutral.superResolution
         picture.processing.smoothMotion = neutral.smoothMotion
         picture.processing.frameInterpolation = neutral.frameInterpolation
@@ -53,7 +53,7 @@ struct PlayerEdits: Equatable, Sendable {
         return picture
     }
 
-    /// These edits' picture, keeping `current`'s comparison and display calibration.
+    /// These edits' picture, keeping current comparison/calibration.
     func applying(to current: VideoPictureAdjustments) -> VideoPictureAdjustments {
         var adjusted = picture
         adjusted.comparison = current.comparison

@@ -1,10 +1,6 @@
 import AppKit
 
-/// Links the embedded `vidcore-cli` into a folder on the user's PATH as `vidcore`.
-///
-/// The app is sandboxed, so the link is made through a save panel: the user's choice grants write
-/// access to that location. Where the folder is not writable (for example a root-owned
-/// `/usr/local/bin`), the equivalent `sudo ln` command is offered for Terminal instead.
+/// Links embedded `vidcore-cli` onto PATH as `vidcore`; sandbox uses save panel for access, else offers `sudo ln`.
 @MainActor
 enum CommandLineToolInstaller {
     static let linkName = "vidcore"

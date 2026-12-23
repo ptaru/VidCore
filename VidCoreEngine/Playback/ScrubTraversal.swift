@@ -60,8 +60,13 @@ extension MediaPlayer {
         guard let displayedPTS else { return true }
         let pts = frame.presentationTime
         // Before the first submission the displayed timestamp belongs to playback.
-        if sliderRequests.hasScrubPicture, sliderRequests.isMoving(),
-            sliderRequests.reversing, pts > displayedPTS { return false }
+        if sliderRequests.hasScrubPicture, sliderRequests.isMoving(), sliderRequests.reversing {
+            if pts > displayedPTS { return false }
+            // Decoding forward from a keyframe falls short of pointer; showing it would step the covering
+            // picture forwards again.
+            let rate = videoInfo?.frameRate ?? 0
+            if pts < latest - 1.5 / (rate > 0 ? rate : 24) { return false }
+        }
         return abs(pts - latest) < abs(displayedPTS - latest)
     }
 }

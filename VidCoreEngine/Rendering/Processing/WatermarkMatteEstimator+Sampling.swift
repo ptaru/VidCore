@@ -20,8 +20,8 @@ extension WatermarkMatteEstimator {
         }
     }
 
-    /// Interleaved `[r, g, b, ...]` R'G'B' crop in `[0, 1]` from 8/10-bit bi- or tri-planar
-    /// Y'CbCr (nearest chroma sample), luma-only, or packed BGRA.
+    /// Interleaved `[r, g, b, ...]` R'G'B' in `[0, 1]` from 8/10-bit bi/tri-planar Y'CbCr
+    /// (nearest chroma), luma-only, or packed BGRA.
     static func extractRGBCrop(
         from pixelBuffer: CVPixelBuffer,
         roiX: Int, roiY: Int, roiW: Int, roiH: Int,

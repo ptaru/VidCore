@@ -5,9 +5,8 @@ public protocol AudioRendering: AnyObject, Sendable {
     var isEnabled: Bool { get }
     var isReadyForMoreMediaData: Bool { get async }
     func waitUntilReady() async -> Bool
-    /// While `true`, `waitUntilReady()` returns `false` at once and ends any wait in
-    /// progress without discarding audio. Set for a seek, when the paused clock would
-    /// starve a waiting renderer.
+    /// While `true`, `waitUntilReady()` returns `false` at once and ends waits without discarding audio; set
+    /// for a seek.
     func setWaitsInterrupted(_ interrupted: Bool) async
 
     func setVolume(_ volume: Float)

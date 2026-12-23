@@ -3,10 +3,8 @@ import Observation
 import SwiftUI
 import VidCoreEngine
 
-/// A player window's list of files: order, current item, shuffle and repeat.
-///
-/// Main-actor isolated. It decides what plays next; the window loads the item it selects
-/// through `onSelect`. List edits register undo steps on the window's undo manager.
+/// Player window's file list (order/current/shuffle/repeat); main-actor, selects via `onSelect`, undoable via
+/// window undo manager.
 @MainActor
 @Observable
 final class Playlist {
@@ -16,11 +14,9 @@ final class Playlist {
         var title: String
         /// Added by "play next file in folder" rather than by the user.
         var isFromFolder = false
-        /// Duration once known (from a playlist file or from playing it).
         var duration: Double?
-        /// Set when the file could not be opened.
         var isMissing = false
-        /// Short format labels (4K, Dolby Vision, HDR10, HLG, Atmos), read with the thumbnail.
+        /// Format labels (4K, Dolby Vision, HDR10, HLG, Atmos) from thumbnail.
         var badges: [String] = []
         let added = Date()
 
@@ -58,21 +54,30 @@ final class Playlist {
         }
     }
 
-    /// Why the window is moving to another item.
     enum Advance {
-        /// The current item ended by itself.
+        /// Current item ended by itself.
         case finished
-        /// Next / Previous commands, media keys or the Up Next card.
+        /// Next/Previous commands, media keys or Up Next card.
         case user
     }
 
     var name: String?
     private(set) var items: [Item] = []
-    private(set) var currentID: Item.ID? { didSet { neighbours = nil } }
+    private(set) var currentID: Item.ID? {
+        didSet {
+            neighbours = nil
+            // "Don't play next" lasts for one playing of an item.
+            if currentID != oldValue { holdsAtEnd = nil }
+        }
+    }
     var repeatMode: RepeatMode = .off {
         didSet { neighbours = nil; onRepeatChange?(repeatMode) }
     }
-    private(set) var isShuffled = false { didSet { neighbours = nil } }
+    private(set) var isShuffled = false {
+        didSet { neighbours = nil; onShuffleChange?(isShuffled) }
+    }
+    /// The folder the list was made from, so iOS can rebuild it for Continue Watching.
+    @ObservationIgnored var sourceFolder: URL?
     /// Where the list was last saved, for Save without a panel.
     var fileURL: URL?
     var isSidebarVisible = false {
@@ -82,15 +87,13 @@ final class Playlist {
             }
         }
     }
-    /// Folder whose siblings could be added once the user grants access to it.
+    /// Folder whose siblings join once user grants access.
     var folderNeedingAccess: URL?
-    /// Whether the current item is playing, for the sidebar's indicator.
     var isCurrentPlaying = false
     /// An item whose end should not move on (its Up Next card was dismissed).
     var holdsAtEnd: Item.ID?
     /// Bumped when watched marks or resume positions change.
     private(set) var historyRevision = 0
-    /// A short message for the window's glass notice stack.
     private(set) var notice: Notice?
 
     struct Notice: Equatable {
@@ -101,19 +104,23 @@ final class Playlist {
     }
 
     @ObservationIgnored weak var undoManager: UndoManager?
-    /// Called to load an item in the window.
     @ObservationIgnored var onSelect: ((Item) -> Void)?
-    /// Asked before leaving the current item, such as to keep unsaved edits.
+    /// Asked before leaving current item (e.g. keep unsaved edits).
     @ObservationIgnored var mayLeaveCurrent: ((Advance) -> Bool)?
-    /// Audio and subtitle choices made by hand, applied to the items that follow.
+    /// Hand-picked audio/subtitle choices applied to following items.
     @ObservationIgnored var carriedTracks = CarriedTracks()
     @ObservationIgnored var onRepeatChange: ((RepeatMode) -> Void)?
+    @ObservationIgnored var onShuffleChange: ((Bool) -> Void)?
     @ObservationIgnored var onSidebarVisibleChange: ((Bool) -> Void)?
-    /// Security-scoped folders and playlist files held while their items may play.
+    /// Security-scoped folders/playlist files held while items may play.
     @ObservationIgnored private var accessedScopes: [URL] = []
     @ObservationIgnored private var shuffleOrder: [Item.ID] = []
-    @ObservationIgnored private var lastShuffledEnd: Item.ID?
-    /// Folders already looked at for siblings.
+    /// Item last reported by `noteOpened`, playing until another opens (iOS).
+    @ObservationIgnored private var openedID: Item.ID?
+    /// Item chosen early to start shuffled Repeat All's next pass (so Up Next can name it).
+    @ObservationIgnored private var nextPassStart: Item.ID?
+    /// Predecessor when current item is removed as it plays, so playback continues from its old place.
+    @ObservationIgnored private var removedCurrentPredecessor: Item.ID?
     @ObservationIgnored var scannedFolders = Set<URL>()
 
     init() {}
@@ -127,7 +134,6 @@ final class Playlist {
     var current: Item? { items.first { $0.id == currentID } }
     var currentIndex: Int? { items.firstIndex { $0.id == currentID } }
     var count: Int { items.count }
-    /// Whether the window shows playlist controls: more than one item, or the sidebar open.
     var isActive: Bool { items.count > 1 || isSidebarVisible }
     var userItemCount: Int { items.filter { !$0.isFromFolder }.count }
 
@@ -143,19 +149,34 @@ final class Playlist {
         isShuffled ? shuffleOrder : items.map(\.id)
     }
 
-    /// The item that plays after the current one, honouring shuffle and repeat-all.
     func item(after id: Item.ID?, wrapping: Bool) -> Item? {
         let order = playOrder.filter { id == $0 || !(itemByID($0)?.isMissing ?? true) }
-        guard !order.isEmpty else { return nil }
-        guard let id, let index = order.firstIndex(of: id) else { return itemByID(order[0]) }
-        if index + 1 < order.count { return itemByID(order[index + 1]) }
-        guard wrapping, order.count > 1 else { return nil }
-        return itemByID(order[0])
+        guard let first = order.first else { return nil }
+        guard let id else { return itemByID(first) }
+        let isListed = order.contains(id)
+        guard let place = isListed ? id : removedCurrentPredecessor else { return itemByID(first) }
+        // The predecessor itself may be missing, so look for it in the full order.
+        let following = playOrder.drop { $0 != place }.dropFirst()
+        if let next = following.first(where: { !(itemByID($0)?.isMissing ?? true) }) { return itemByID(next) }
+        guard wrapping, !isListed || order.count > 1 else { return nil }
+        return itemByID(isShuffled ? startOfNextPass(in: order, after: id) : first)
+    }
+
+    /// Random next-pass starter other than `id`; stable until order changes.
+    private func startOfNextPass(in order: [Item.ID], after id: Item.ID) -> Item.ID {
+        if let nextPassStart, nextPassStart != id, order.contains(nextPassStart) { return nextPassStart }
+        let start = order.filter { $0 != id }.randomElement() ?? order[0]
+        nextPassStart = start
+        return start
     }
 
     func item(before id: Item.ID?, wrapping: Bool) -> Item? {
         let order = playOrder.filter { id == $0 || !(itemByID($0)?.isMissing ?? true) }
-        guard let id, let index = order.firstIndex(of: id) else { return nil }
+        guard let id else { return nil }
+        guard let index = order.firstIndex(of: id) else {
+            guard let place = removedCurrentPredecessor.flatMap({ playOrder.firstIndex(of: $0) }) else { return nil }
+            return playOrder[...place].last { !(itemByID($0)?.isMissing ?? true) }.flatMap(itemByID)
+        }
         if index > 0 { return itemByID(order[index - 1]) }
         guard wrapping, order.count > 1 else { return nil }
         return itemByID(order[order.count - 1])
@@ -177,17 +198,22 @@ final class Playlist {
     var hasNext: Bool { nextItem != nil }
     var hasPrevious: Bool { previousItem != nil }
 
-    /// Total and remaining time of items whose duration is known.
+    /// Remaining duration of current/later items with known duration (total when no current).
     var remainingDuration: Double {
         guard let index = currentIndex else { return items.compactMap(\.duration).reduce(0, +) }
         return items[index...].compactMap(\.duration).reduce(0, +)
+    }
+
+    func contains(_ url: URL) -> Bool {
+        let url = url.standardizedFileURL
+        return items.contains { $0.url == url }
     }
 
     func itemByID(_ id: Item.ID) -> Item? { indices[id].map { items[$0] } }
 
     // MARK: - Playing
 
-    /// Makes `id` current and loads it; returns false when the current item may not be left.
+    /// Loads `id`; false if current item refuses leaving.
     @discardableResult
     func play(_ id: Item.ID, reason: Advance = .user) -> Bool {
         guard let item = itemByID(id) else { return false }
@@ -197,21 +223,22 @@ final class Playlist {
         return true
     }
 
-    /// Moves on after the current item; returns false at the end of the list.
+    /// Moves to next item; false at list end.
     @discardableResult
     func advance(_ reason: Advance) -> Bool {
         if reason == .finished, holdsAtEnd == currentID, currentID != nil {
             holdsAtEnd = nil
             return false
         }
-        if reason == .finished, repeatMode == .all, isShuffled, item(after: currentID, wrapping: false) == nil {
-            reshuffle(keeping: nil)
-        }
-        guard let next = item(after: currentID, wrapping: repeatMode == .all) else { return false }
-        return play(next.id, reason: reason)
+        let startsNewPass = isShuffled && item(after: currentID, wrapping: false) == nil
+        guard let next = item(after: currentID, wrapping: repeatMode == .all),
+              play(next.id, reason: reason) else { return false }
+        // Each pass has its own order, beginning with the item now playing so none is skipped.
+        if startsNewPass { reshuffle(keeping: currentID) }
+        return true
     }
 
-    /// Goes back an item; the caller restarts the current item instead when it is well under way.
+    /// Goes back an item; caller restarts current instead when well under way.
     @discardableResult
     func goBack() -> Bool {
         guard let previous = previousItem else { return false }
@@ -219,7 +246,6 @@ final class Playlist {
         return true
     }
 
-    /// Notes facts learnt from playing an item.
     func update(_ id: Item.ID, duration: Double? = nil, isMissing: Bool? = nil, badges: [String]? = nil) {
         guard let index = indices[id] else { return }
         if let badges, badges != items[index].badges { items[index].badges = badges }
@@ -229,15 +255,22 @@ final class Playlist {
 
     func historyChanged() { historyRevision += 1 }
 
-    /// Follows a file opened outside the list (iOS opens each file as its own document): marks
-    /// its item current, or starts a new list with it.
+    /// Follows externally opened file (iOS documents): selects existing item or resets to it; duplicate keeps
+    /// chosen copy.
     func noteOpened(_ url: URL) {
         let url = url.standardizedFileURL
+        defer { openedID = currentID }
+        guard current?.url != url else { return }
         if let item = items.first(where: { $0.url == url }) {
             currentID = item.id
         } else {
             reset([Item(url: url)])
         }
+    }
+
+    /// Returns to still-open item after cancelled selection (iOS asks once choice is made).
+    func selectionCancelled() {
+        if let openedID { currentID = openedID }
     }
 
     func setShuffled(_ shuffled: Bool) {
@@ -256,7 +289,11 @@ final class Playlist {
         }
     }
 
-    /// Sets repeat and shuffle without a notice, for a restored window.
+    var loopsCurrentItem: Bool {
+        repeatMode == .one || (repeatMode == .all && count <= 1 && (items.isEmpty || current != nil))
+    }
+
+    /// Sets repeat/shuffle without notice, for restored or newly opened lists.
     func restoreModes(repeat mode: RepeatMode, shuffled: Bool) {
         repeatMode = mode
         isShuffled = shuffled
@@ -265,12 +302,10 @@ final class Playlist {
 
     private func reshuffle(keeping first: Item.ID?) {
         let ids = items.map(\.id)
-        let previous = lastShuffledEnd.flatMap { ids.firstIndex(of: $0) }
-        let order = PlaylistOrder.shuffled(
-            count: ids.count, startingWith: first.flatMap { ids.firstIndex(of: $0) }, avoidingFirst: previous)
+        let order = PlaylistOrder.shuffled(count: ids.count, startingWith: first.flatMap { ids.firstIndex(of: $0) })
         shuffleOrder = order.map { ids[$0] }
+        nextPassStart = nil
         neighbours = nil
-        lastShuffledEnd = shuffleOrder.last
     }
 
     // MARK: - Editing
@@ -280,12 +315,31 @@ final class Playlist {
         items = newItems
         reindex()
         self.name = name
+        sourceFolder = nil
+        fileURL = nil
+        folderNeedingAccess = nil
+        openedID = nil
+        carriedTracks = CarriedTracks()
+        // Undoing an edit of the old list would bring it back.
+        undoManager?.removeAllActions(withTarget: self)
         currentID = current ?? newItems.first?.id
         scannedFolders.removeAll()
         if isShuffled { reshuffle(keeping: currentID) }
     }
 
-    /// Inserts items after the current one ("Play Next") or at `index`; nil appends.
+    /// Replaces list with opened playlist; returns item at `start` if listed else first, without loading.
+    @discardableResult
+    func replace(with expanded: PlaylistLoader.Expanded, startingAt start: URL? = nil) -> Item? {
+        let items = expanded.entries.map { Item(url: $0.location, title: $0.title, duration: $0.duration) }
+        let start = start?.standardizedFileURL
+        guard let item = items.first(where: { $0.url == start }) ?? items.first else { return nil }
+        for url in expanded.scopedURLs { holdAccess(to: url) }
+        reset(items, current: item.id, name: expanded.name)
+        fileURL = expanded.playlistFile
+        return item
+    }
+
+    /// Inserts items at `index` as one undoable edit; nil appends.
     func insert(_ newItems: [Item], at index: Int? = nil, actionName: String = "Add to Playlist") {
         guard !newItems.isEmpty else { return }
         edit(actionName) { items in
@@ -295,7 +349,16 @@ final class Playlist {
     }
 
     func playNext(_ newItems: [Item]) {
-        insert(newItems, at: (currentIndex ?? -1) + 1, actionName: "Play Next")
+        let index = currentIndex ?? removedCurrentPredecessor.flatMap { indices[$0] } ?? -1
+        insert(newItems, at: index + 1, actionName: "Play Next")
+        guard isShuffled else { return }
+        // Shuffle places new items at random; these were asked for next.
+        let ids = newItems.map(\.id)
+        shuffleOrder.removeAll { ids.contains($0) }
+        let place = current?.id ?? removedCurrentPredecessor
+        let position = place.flatMap { shuffleOrder.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+        shuffleOrder.insert(contentsOf: ids, at: position)
+        neighbours = nil
     }
 
     func remove(_ ids: Set<Item.ID>) {
@@ -378,8 +441,7 @@ final class Playlist {
         undoManager?.setActionName("Rename Playlist")
     }
 
-    /// Applies a list edit as one undoable step. Folder-added items the user has touched become
-    /// ordinary items, so a reordered folder list is kept.
+    /// Applies undoable edit; touched folder-added items become ordinary, so reordered folder lists stick.
     private func edit(_ actionName: String, _ change: (inout [Item]) -> Void) {
         let before = items
         var after = items
@@ -389,13 +451,20 @@ final class Playlist {
     }
 
     private func apply(_ newItems: [Item], previous: [Item], actionName: String) {
+        let oldOrder = playOrder
         items = newItems
         reindex()
+        if let currentID, indices[currentID] == nil {
+            let place = oldOrder.contains(currentID) ? currentID : removedCurrentPredecessor
+            let before = place.flatMap { oldOrder.firstIndex(of: $0) }.map { oldOrder[...$0] } ?? []
+            removedCurrentPredecessor = before.last { indices[$0] != nil }
+        }
         if isShuffled {
             let ids = Set(newItems.map(\.id))
             shuffleOrder = shuffleOrder.filter { ids.contains($0) }
             // New items join the rest of the shuffle at random places after the current one.
-            let start = (currentID.flatMap { shuffleOrder.firstIndex(of: $0) } ?? -1) + 1
+            let place = current?.id ?? removedCurrentPredecessor
+            let start = (place.flatMap { shuffleOrder.firstIndex(of: $0) } ?? -1) + 1
             let existing = Set(shuffleOrder)
             for id in newItems.map(\.id) where !existing.contains(id) {
                 shuffleOrder.insert(id, at: Int.random(in: start...shuffleOrder.count))
@@ -407,7 +476,7 @@ final class Playlist {
         undoManager?.setActionName(actionName)
     }
 
-    /// Adds folder siblings after the current item without an undo step.
+    /// Adds folder siblings after current item without undo.
     func appendFolderItems(_ urls: [URL]) {
         let known = Set(items.map(\.url))
         let fresh = urls.filter { !known.contains($0.standardizedFileURL) }
@@ -417,7 +486,6 @@ final class Playlist {
         if isShuffled { reshuffle(keeping: currentID) }
     }
 
-    /// Expands and adds files, folders or playlist files after the list or at `index`.
     func add(_ urls: [URL], playNext: Bool = false, at index: Int? = nil) async {
         let expanded = await PlaylistLoader.expanding(urls)
         for url in expanded.scopedURLs { holdAccess(to: url) }
@@ -435,7 +503,6 @@ final class Playlist {
         show("text.badge.plus", new.count == 1 ? "Added “\(new[0].title)”" : "Added \(new.count) items")
     }
 
-    /// The list as a playlist file, titles and durations included.
     func document() -> PlaylistDocument {
         PlaylistDocument(name: name, entries: items.map {
             PlaylistEntry(location: $0.url, title: $0.title, duration: $0.duration)
@@ -457,7 +524,6 @@ final class Playlist {
 
     // MARK: - Access
 
-    /// Keeps a security-scoped URL open for the life of the playlist.
     func holdAccess(to url: URL) {
         guard !accessedScopes.contains(url), url.startAccessingSecurityScopedResource() else { return }
         accessedScopes.append(url)
@@ -475,7 +541,27 @@ struct CarriedTracks {
     /// `.some(nil)` turns subtitles off.
     var subtitle: Choice??
 
-    /// The index of the track matching `choice`: same language and title, else same language.
+    @MainActor
+    func apply(to player: MediaPlayer) async {
+        if let audio,
+           let index = Self.match(audio, in: player.audioTracks, language: \.language, title: \.title),
+           index != player.selectedAudioTrackIndex {
+            await player.selectAudioTrack(at: index)
+        }
+        switch subtitle {
+        case .none:
+            break
+        case .some(.none):
+            if player.selectedSubtitleTrackIndex != -1 { await player.selectSubtitleTrack(at: -1) }
+        case .some(.some(let choice)):
+            if let index = Self.match(choice, in: player.subtitleTracks, language: \.language, title: \.title),
+               index != player.selectedSubtitleTrackIndex {
+                await player.selectSubtitleTrack(at: index)
+            }
+        }
+    }
+
+    /// Matching track index: same language/title, else same language.
     static func match<T>(_ choice: Choice, in tracks: [T], language: (T) -> String?, title: (T) -> String?) -> Int? {
         let lang = choice.language?.lowercased()
         if let exact = tracks.firstIndex(where: { language($0)?.lowercased() == lang && title($0) == choice.title }) {

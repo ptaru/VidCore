@@ -1,10 +1,10 @@
 import Foundation
 import os
 
-/// Positional reads on a worker thread using 16 KB header windows; payloads fetch only what windows lack,
-/// so unselected tracks are not fetched beyond window spans (`F_RDAHEAD` handles sequential read-ahead).
-/// Waiting on the thread lets abort/deadline interrupt stalled storage and drop the result; `reposition`
-/// prefetches. Not Sendable: one serial caller owns `windows`; other threads only call abort/deadline via locked `Shared`.
+/// Worker-thread positional reader with 16 KB header windows (payloads fetch only what windows lack;
+/// unselected tracks are not fetched beyond them).
+/// Not Sendable: one serial caller owns `windows`; other threads only call abort/deadline via locked
+/// `Shared`, interrupting stalled reads.
 final class MKVDemuxFile {
     static let windowSize = 16 * 1024
     static let cachedWindows = 4
@@ -43,7 +43,6 @@ final class MKVDemuxFile {
     /// Reads waiting longer than `seconds` from now fail as interrupted; 0 removes the bound.
     func setDeadline(seconds: Double) { shared.setDeadline(seconds: seconds) }
 
-    /// Starts reading the window at `offset`, where reading resumes after a seek.
     func reposition(to offset: Int64) {
         guard offset >= 0, offset < size, window(containing: offset, count: 1) == nil else { return }
         shared.prefetch(offset: offset, count: windowCount(at: offset))
@@ -123,7 +122,7 @@ final class MKVDemuxFile {
         Int(min(Int64(Self.windowSize), size - offset))
     }
 
-    /// The window holding `count` bytes at `offset`, marked most recently used.
+    /// Cached window covering `offset`/`count`, marked most recently used.
     private func window(containing offset: Int64, count: Int) -> (offset: Int64, data: Data)? {
         guard let index = windows.lastIndex(where: {
             offset >= $0.offset && offset + Int64(count) <= $0.offset + Int64($0.data.count)
@@ -143,7 +142,6 @@ final class MKVDemuxFile {
 
 private struct ReadFailure: Error { let code: Int32 }
 
-/// Shared read queue, results and interruption state between reader and read thread.
 /// Sendable: mutable state is guarded by `condition`; `descriptor` is immutable and closed only by the read thread on exit.
 private final class Shared: @unchecked Sendable {
     private struct Request {
@@ -254,8 +252,7 @@ private final class Shared: @unchecked Sendable {
         if deadline != 0, DispatchTime.now().uptimeNanoseconds >= deadline { throw MKVDemuxError.interrupted }
     }
 
-    /// Caller holds the lock. Wakes on any broadcast, and at least every 50 ms so a
-    /// deadline is noticed without one.
+    /// Caller holds the lock. Wakes on any broadcast, or every 50 ms so a deadline is noticed.
     private func waitBriefly() {
         _ = condition.wait(until: Date(timeIntervalSinceNow: 0.05))
     }

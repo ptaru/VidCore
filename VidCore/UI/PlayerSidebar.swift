@@ -19,7 +19,6 @@ enum PlayerSidebarMetrics {
     static let snapThreshold = 10.0
 }
 
-/// Shared trailing sidebar shell used by both `PlaylistSidebar` and `TrackSidebar`.
 struct PlayerSidebarContainer<Header: View, Content: View>: View {
     let isFloating: Bool
     @Binding var width: Double
@@ -132,11 +131,12 @@ struct SidebarCloseButton: View {
     }
 }
 
-/// A sidebar backdrop that blends with what is behind the window, as Finder's sidebar does.
 struct BehindWindowVibrancy: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .sidebar
+
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
-        view.material = .sidebar
+        view.material = material
         view.blendingMode = .behindWindow
         view.state = .followsWindowActiveState
         return view
@@ -145,9 +145,8 @@ struct BehindWindowVibrancy: NSViewRepresentable {
     func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
-/// Hosts a floating sidebar inside a dedicated `NSHostingView` and animates show/hide purely on
-/// `CALayer` so Auto Layout and AppKit controls (`NSStepper`, `NSSlider`) are never mutated during
-/// the spring animation (avoiding per-frame constraint passes and fractional-size layout loops).
+/// Animates show/hide purely on `CALayer` so Auto Layout and AppKit controls aren't mutated during the spring
+/// (no per-frame layout loops).
 struct FloatingSidebarHost<Content: View>: NSViewRepresentable {
     let isVisible: Bool
     var useOpacityOnly = false
@@ -347,18 +346,16 @@ struct FloatingSidebarHost<Content: View>: NSViewRepresentable {
     }
 }
 
-/// Shared mutable layout state for pinned-sidebar window animations. Updated from
-/// `PlaybackWindowSizing.updateNSView` so `PinnedSidebarLayout` reads the exact video width
-/// on the first frame without triggering a state-mutation warning during view updates.
+/// Updated from `PlaybackWindowSizing.updateNSView` so `PinnedSidebarLayout` reads exact video width on the
+/// first frame without state-mutation warnings.
 @MainActor
 final class PinnedSidebarTransition {
     /// Video width held while the window animates the pinned sidebar open or closed; nil otherwise.
     var fixedVideoWidth: CGFloat?
 }
 
-/// Keeps the video and pinned sidebar glued together while animating open or closed:
-/// in windowed mode the video holds `fixedVideoWidth` as the window edge sweeps over the sidebar;
-/// when `fixedVideoWidth` is nil, `reveal` (`0...1`) positions the sidebar off-screen or revealed.
+/// Keeps video and pinned sidebar glued while animating: with `fixedVideoWidth` the video holds that width;
+/// otherwise `reveal` (`0...1`) positions the sidebar.
 struct PinnedSidebarLayout: Layout {
     let transition: PinnedSidebarTransition
     let preparing: Bool

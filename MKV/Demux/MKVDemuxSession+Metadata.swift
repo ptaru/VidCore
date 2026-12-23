@@ -1,6 +1,5 @@
 import Foundation
 
-// Chapters, Attachments and Tags parsed whole, apart from frame reading.
 extension MKVDemuxSession {
     /// Chapters of the default edition (else first), skipping hidden atoms; ordered chapters are plain markers.
     static func parseChapters(_ data: Data) throws -> [MKVDemuxChapter] {
@@ -51,9 +50,9 @@ extension MKVDemuxSession {
         }
     }
 
-    /// Whole-file tags keyed by upper-cased TagName; per-track tags (e.g. mkvmerge statistics) are excluded.
-    /// On duplicates the tag nearest TargetTypeValue 50 wins, then the first written. Reads the Tags element
-    /// on demand (often after Clusters), so call from the session's serial owner; nested SimpleTags are ignored.
+    /// Whole-file tags (uppercase keys; per-track excluded); duplicates prefer TargetTypeValue nearest 50
+    /// then first written.
+    /// Reads Tags on demand, so call from the serial owner; nested SimpleTags ignored.
     public func readTags() throws -> [String: String] {
         guard let tagsOffset else { return [:] }
         let element = try Self.readElementHeader(file, at: tagsOffset)

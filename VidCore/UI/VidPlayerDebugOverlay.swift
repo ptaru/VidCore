@@ -195,7 +195,8 @@ struct VidPlayerDebugOverlay: View {
             }
             if let demuxer = info.demuxer {
                 debugRow("Demuxer", demuxer.name,
-                         color: demuxer.name == DemuxerSummary.nativeName ? .green : .white)
+                         color: demuxer.name == DemuxerSummary.nativeName
+                             || demuxer.name == DemuxerSummary.nativeISOBMFFName ? .green : .white)
                 if let index = demuxer.index { debugRow("Seek Index", index) }
                 if let reason = demuxer.fallbackReason { debugRow("Native Fallback", reason, color: .orange) }
             }
@@ -271,7 +272,7 @@ struct VidPlayerDebugOverlay: View {
                     debugRow("Last Seek", Self.formatSeek(seek))
                 }
                 if let scrub = stats.surfaceScrub {
-                    debugRow("Surface Scrub", Self.formatScrub(scrub), color: scrub.held ? .orange : .white)
+                    debugRow("Surface Scrub", Self.formatScrub(scrub))
                 }
                 if !video.enhancement.isEmpty {
                     debugRow("VideoToolbox", video.enhancement)
@@ -321,8 +322,8 @@ struct VidPlayerDebugOverlay: View {
                 debugRow("Clock Rate", String(format: "%.2fx", stats.syncRate))
                 debugRow("Last PTS", String(format: "%.3fs", stats.lastVideoPTS))
             }
-            // Against the picture on screen: `frame` is the latest handed to the renderer, which
-            // runs ahead of the screen by the queue's depth.
+            // Against the picture on screen: `frame` is the latest handed to the renderer, running ahead by
+            // queue depth.
             let shown = debugStats?.videoPresentation.displayedPresentationTime ?? frame.presentationTime
             debugRow("Clock Drift", String(format: "%+.3fs", currentTime - shown))
             if let info = videoInfo {
@@ -492,8 +493,7 @@ struct VidPlayerDebugOverlay: View {
     }
 
     static func formatScrub(_ scrub: SurfaceScrubStatistics) -> String {
-        var text = String(format: "%+.1f× of %.1f×", scrub.speed, scrub.limit)
-        if scrub.held { text += ", held" }
+        var text = String(format: "%+.1f×", scrub.speed)
         if let glide = scrub.glide { text += String(format: ", glide %.1f s", abs(glide)) }
         return text
     }
@@ -680,14 +680,12 @@ struct VidPlayerDebugOverlay: View {
 
 }
 
-/// A toggle per debug section, then Show All / Hide All, for the menu bar and video context menu.
-/// AirPlay's is listed only while streaming.
 struct DebugOverlayToggles: View {
     @Binding var sections: Set<DebugSection>
     let isAirPlayActive: Bool
 
     private var listed: [DebugSection] {
-        DebugSection.allCases.filter { $0 != .airPlay || isAirPlayActive }
+        PlayerDebugReport.sections(airPlayActive: isAirPlayActive)
     }
 
     var body: some View {
@@ -769,8 +767,8 @@ enum DebugSection: String, CaseIterable, Equatable, Hashable {
         }
     }
 
-    /// Parses launch arguments such as `--debug-overlay`, `--debug-overlay=pipeline,video`,
-    /// or `--debug-overlay pipeline,video` (or `all`).
+    /// Parses launch arguments: `--debug-overlay`, `--debug-overlay=pipeline,video`, `--debug-overlay
+    /// pipeline,video` or `all`.
     static func launchOverlaySections(
         from arguments: [String] = ProcessInfo.processInfo.arguments
     ) -> Set<DebugSection> {

@@ -1,11 +1,10 @@
 import CoreVideo
 import Foundation
 
-/// Colour primaries, transfer characteristics and matrix coefficients as ITU-T H.273 code
-/// points. The Core Video tag strings equal their `kCMFormatDescription…` counterparts, so the
-/// same values serve as pixel buffer attachments and format description extensions.
+/// Colour primaries, transfer and matrix as ITU-T H.273 code points; Core Video tag strings equal
+/// `kCMFormatDescription…` counterparts, serving buffer attachments and format extensions.
 public struct ColorDescription: Equatable, Hashable, Sendable {
-    /// 2 means unspecified.
+    /// 2 = unspecified (default).
     public var primaries: Int
     public var transfer: Int
     public var matrix: Int
@@ -54,11 +53,10 @@ public struct ColorDescription: Equatable, Hashable, Sendable {
 
     // MARK: Core Video tags
 
-    /// VidCore attachment carrying matrix code 10 through buffers; Apple's YCbCr matrix
-    /// attachment has no constant-luminance equivalent.
+    /// VidCore attachment for matrix code 10; Core Video has no constant-luminance matrix tag.
     public static var bt2020ConstantLuminanceKey: CFString { "uk.tarun.vidcore.BT2020ConstantLuminance" as CFString }
 
-    /// Code 5 is BT.470 System B/G (EBU 3213); 6 and 7 share the SMPTE C primaries.
+    /// Code 5 = BT.470 System B/G (EBU 3213); 6 and 7 share SMPTE C primaries.
     public static func colorPrimaries(_ code: Int) -> CFString? {
         switch code {
         case Primaries.bt709: kCVImageBufferColorPrimaries_ITU_R_709_2
@@ -71,7 +69,7 @@ public struct ColorDescription: Equatable, Hashable, Sendable {
         }
     }
 
-    /// Standalone transfer tag; use `transferTags` when emitting metadata so gammas carry both values.
+    /// Standalone transfer tag; use `transferTags` to emit gammas with both values.
     public static func transferFunction(_ code: Int) -> CFString? {
         switch code {
         case Transfer.bt709, Transfer.smpte170M, Transfer.bt2020TenBit, Transfer.bt2020TwelveBit:
@@ -94,7 +92,7 @@ public struct ColorDescription: Equatable, Hashable, Sendable {
         }
     }
 
-    /// Constant-luminance BT.2020 (10) has no equivalent Core Video matrix tag.
+    /// Constant-luminance BT.2020 (10) has no Core Video matrix equivalent.
     public static func yCbCrMatrix(_ code: Int) -> CFString? {
         switch code {
         case Matrix.bt709: kCVImageBufferYCbCrMatrix_ITU_R_709_2
@@ -106,11 +104,10 @@ public struct ColorDescription: Equatable, Hashable, Sendable {
     }
 }
 
-/// Objective-C entry point for FFmpeg and direct VideoToolbox output.
+/// Objective-C entry point for FFmpeg and VideoToolbox output.
 @objc(MCVideoColorTags)
 public final class MCVideoColorTags: NSObject {
-    /// Explicit mappable codes override decoder tags (which may hold defaults);
-    /// unspecified or unmappable fields keep existing tags.
+    /// Mappable codes override decoder defaults; unspecified/unmappable fields keep existing tags.
     @objc(applyToPixelBuffer:primaries:transfer:matrix:)
     public static func apply(
         to pixelBuffer: CVPixelBuffer, primaries: Int, transfer: Int, matrix: Int
@@ -202,7 +199,7 @@ extension ColorDescription {
         }
     }
 
-    /// Name for an FFmpeg/H.273 colour range value (1 limited, 2 full).
+    /// Name for colour range (FFmpeg/H.273: 1 limited, 2 full).
     public static func rangeName(_ code: Int) -> String {
         switch code {
         case 1: "Limited"

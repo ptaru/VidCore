@@ -2,10 +2,9 @@ import Accelerate
 @preconcurrency import AVFoundation
 import Foundation
 
-/// Reads a file's audio track as mono 16 kHz samples for speech recognition: the centre channel of surround
-/// tracks when asked, otherwise a downmix. Video is never decoded.
-///
-/// An actor so that several readers of one file (one per stretch of it) decode and resample in parallel.
+/// Reads audio track as mono 16 kHz for speech recognition (centre channel of surround when asked, else
+/// downmix); never decodes video.
+/// Actor so per-stretch readers of one file decode and resample in parallel.
 actor SpeechAudioReader {
     static let sampleRate = 16_000.0
 
@@ -21,7 +20,6 @@ actor SpeechAudioReader {
     /// Media time of the next sample `read` will return.
     private(set) var position = 0.0
     private(set) var reachedEnd = false
-    /// Resampled samples not yet returned, from `pendingStart`.
     private var pending: [Float] = []
     private var pendingStart = 0
     /// Source time before which decoded audio is dropped (after a seek lands early).
@@ -63,7 +61,6 @@ actor SpeechAudioReader {
 
     nonisolated func close() { decoder.close() }
 
-    /// Moves to `time`; the next samples returned start there.
     func seek(to time: Double) async throws {
         let preroll = await decoder.demuxerActor.audioSeekPreroll()
         try await decoder.demuxerActor.seek(to: max(0, time - preroll))
@@ -78,7 +75,7 @@ actor SpeechAudioReader {
         nextSourceTime = nil
     }
 
-    /// Up to `seconds` of samples from `position`; fewer only at the end of the audio.
+    /// Up to `seconds` of samples from `position`; fewer only at end of audio.
     func read(seconds: Double) async throws -> [Float] {
         let wanted = Int(seconds * Self.sampleRate)
         while pending.count - pendingStart < wanted, !reachedEnd {
@@ -111,7 +108,6 @@ actor SpeechAudioReader {
         let rate = pcm.format.sampleRate
         var mono = monoSamples(pcm)
         var start = pts
-        // Drop audio before the seek target.
         if start < skipBefore {
             let drop = min(mono.count, Int(((skipBefore - start) * rate).rounded()))
             mono.removeFirst(drop)

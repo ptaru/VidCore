@@ -129,7 +129,6 @@ public enum ExternalSubtitles {
         let tracks = demuxer.getSubtitleTracks() ?? []
         var decoders: [Int: SubtitleTrackDecoder] = [:]
         var loaded: [(SubtitleTrackInfo, SubtitleTrackDecoder)] = []
-        /// Each track's stream in the sidecar, by track id.
         var fileStreamIndex: [Int: Int] = [:]
         for track in tracks {
             guard let config = demuxer.getSubtitleDecoderConfig(forStream: track.streamIndex) else { continue }
@@ -205,7 +204,8 @@ public enum ExternalSubtitles {
         }
     }
 
-    private static func withRelatedAccess<T>(
+    /// Coordinate access to a declared related item when only the media file was opened.
+    public static func withRelatedAccess<T>(
         to url: URL, video: URL, read: (URL) throws -> T
     ) throws -> T {
         if FileManager.default.isReadableFile(atPath: url.path) {

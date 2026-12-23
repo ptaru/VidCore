@@ -27,8 +27,7 @@ struct GIFWriter {
         try write(header)
     }
 
-    /// Adds a frame of row-major `indices` (`width * height`) shown for `delay` hundredths of a second;
-    /// `palette` has at most 256 colours.
+    /// Adds a row-major frame (`width * height` indices, palette ≤256) for `delay` hundredths of a second.
     func addFrame(indices: [UInt8], palette: [SIMD3<UInt8>], delay: Int) throws {
         precondition(indices.count == width * height && !palette.isEmpty && palette.count <= 256)
         // The table holds a power of two of at least two colours.
@@ -106,8 +105,7 @@ struct GIFWriter {
             emit(prefix)
             if nextCode < 4096 {
                 table[key] = nextCode
-                // The decoder adds each code one step after the encoder, so codes widen
-                // once code 2^size is assigned.
+                // The decoder adds codes one step later, so widen once code 2^size is assigned.
                 if nextCode >= 1 << codeSize, codeSize < 12 { codeSize += 1 }
                 nextCode += 1
             } else {

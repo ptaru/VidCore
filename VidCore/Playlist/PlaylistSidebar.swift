@@ -1,14 +1,14 @@
 import AppKit
+import ImageIO
 import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 import VidCoreEngine
 
-/// The playlist beside the video: header with shuffle and repeat, the items, and a filter.
 struct PlaylistSidebar: View {
     @AppStorage(Preferences.Key.playlistSidebarPinned) private var isSidebarPinned = false
     @Bindable var playlist: Playlist
-    /// Floating over the video (narrow windows) rather than beside it.
+    /// Floating over video (narrow windows) rather than beside.
     let isFloating: Bool
     @Binding var width: Double
     let onClose: () -> Void
@@ -165,6 +165,16 @@ struct PlaylistSidebar: View {
         return offset - 1
     }
 
+    /// Playlist insertion index for a drop before entry `offset` (filter may hide items).
+    private func insertionIndex(forEntryOffset offset: Int, in entries: [ListEntry]) -> Int {
+        func index(of entry: ListEntry) -> Int? {
+            guard case .item(let item) = entry else { return nil }
+            return playlist.items.firstIndex { $0.id == item.id }
+        }
+        if let next = entries.dropFirst(offset).lazy.compactMap(index).first { return next }
+        return entries.last.flatMap(index).map { $0 + 1 } ?? playlist.count
+    }
+
     private var list: some View {
         let entries = listEntries
         let nextID = playlist.nextItem?.id
@@ -210,7 +220,7 @@ struct PlaylistSidebar: View {
                 playlist.move(fromOffsets: itemSource, toOffset: itemDestination)
             } : nil)
             .onInsert(of: [.fileURL]) { index, providers in
-                let insertIndex = itemOffset(forEntryOffset: index, headerIndex: headerIndex)
+                let insertIndex = insertionIndex(forEntryOffset: index, in: entries)
                 Task {
                     let urls = await PlaylistDrop.urls(from: providers)
                     for url in urls { BookmarkManager.shared.saveBookmark(for: url) }
@@ -276,7 +286,7 @@ struct PlaylistSidebar: View {
     }
 
     private func removeSelection() {
-        // The playing item stays; remove the rest of the selection.
+        // Keep playing item; remove rest of selection.
         playlist.remove(selection.subtracting([playlist.currentID].compactMap { $0 }))
     }
 
@@ -302,6 +312,7 @@ struct PlaylistSidebar: View {
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .help("Dismiss")
+            .accessibilityLabel("Dismiss")
         }
         .padding(10)
     }
@@ -344,20 +355,19 @@ struct PlaylistSidebar: View {
     }
 }
 
-/// One playlist row: thumbnail, title, duration and how much has been watched.
 private struct PlaylistRow: View {
     let playlist: Playlist
     let item: Playlist.Item
     let isCurrent: Bool
     let isPlaying: Bool
     let isUpNext: Bool
-    /// Changes when watched marks change, which history does not publish.
+    /// Bumps when watched marks change (history doesn't publish).
     let historyRevision: Int
 
     var body: some View {
         HStack(spacing: 8) {
             PlaylistThumbnail(url: item.url, playlist: playlist, itemID: item.id)
-                .frame(width: 64, height: 36)
+                .frame(width: PlaylistLoader.kind(of: item.url) == .audio ? 36 : 64, height: 36)
                 .clipShape(RoundedRectangle(cornerRadius: 4))
                 .overlay {
                     if isCurrent {
@@ -391,7 +401,7 @@ private struct PlaylistRow: View {
                             .monospacedDigit()
                             .fixedSize()
                     }
-                    // Whole badges drop off the end rather than truncate.
+                    // Drop whole badges from the end rather than truncate.
                     ViewThatFits(in: .horizontal) {
                         ForEach((0...item.badges.count).reversed(), id: \.self) { shown in
                             PlaylistBadges(badges: Array(item.badges.prefix(shown)))
@@ -421,7 +431,6 @@ private struct PlaylistRow: View {
     }
 }
 
-/// A tick once watched, or a thin bar of how far playback got.
 private struct WatchedIndicator: View {
     let url: URL
     let duration: Double?
@@ -445,131 +454,6 @@ private struct WatchedIndicator: View {
     }
 }
 
-/// A picture from 10% into the item, made with the app's own decoder so every format works.
-private struct PlaylistThumbnail: View {
-    let url: URL
-    var playlist: Playlist? = nil
-    var itemID: Playlist.Item.ID?
-    @State private var image: CGImage?
-
-    var body: some View {
-        ZStack {
-            Rectangle().fill(.black.opacity(0.4))
-            if let image {
-                Image(decorative: image, scale: 2)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .transition(.opacity)
-            } else {
-                Image(systemName: PlaylistLoader.kind(of: url) == .audio ? "music.note" : "film")
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .animation(.easeOut(duration: 0.2), value: image != nil)
-        .task(id: url) {
-            let result = await PlaylistThumbnails.shared.thumbnail(for: url)
-            guard !Task.isCancelled else { return }
-            image = result.image
-            if let playlist, let itemID, let item = playlist.itemByID(itemID) {
-                playlist.update(itemID, duration: item.duration == nil ? result.duration : nil, badges: result.badges)
-            }
-        }
-    }
-}
-
-/// Makes playlist thumbnails one at a time, so a long list never competes with playback.
-@MainActor
-final class PlaylistThumbnails {
-    struct Result: Sendable {
-        var image: CGImage?
-        var duration: Double?
-        var badges: [String] = []
-    }
-
-    static let shared = PlaylistThumbnails()
-    private final class Entry {
-        let result: Result
-        init(_ result: Result) { self.result = result }
-    }
-
-    private let cache = NSCache<NSURL, Entry>()
-    private var queue: Task<Void, Never>?
-
-    private init() {
-        cache.totalCostLimit = 32 * 1024 * 1024
-        cache.countLimit = 512
-    }
-
-    func thumbnail(for url: URL) async -> Result {
-        if let cached = cache.object(forKey: url as NSURL) { return cached.result }
-        let previous = queue
-        let task = Task<Result, Never> {
-            await previous?.value
-            guard !Task.isCancelled else { return Result() }
-            if let cached = cache.object(forKey: url as NSURL) { return cached.result }
-            let result = await Self.make(url)
-            if !Task.isCancelled, let image = result.image {
-                cache.setObject(Entry(result), forKey: url as NSURL, cost: image.bytesPerRow * image.height)
-            }
-            return result
-        }
-        queue = Task { _ = await task.value }
-        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
-    }
-
-    /// FFmpeg transfer characteristics: SMPTE ST 2084 (PQ) and ARIB STD-B67 (HLG).
-    private nonisolated static let transferPQ = 16, transferHLG = 18
-
-    nonisolated static func badges(for info: VideoInfo) -> [String] {
-        var badges: [String] = []
-        if max(info.width, info.height) >= 3200 || min(info.width, info.height) >= 2000 { badges.append("4K") }
-        if info.isDolbyVision {
-            badges.append("Dolby Vision")
-        } else if info.colorTransfer == transferPQ {
-            badges.append("HDR10")
-        } else if info.colorTransfer == transferHLG {
-            badges.append("HLG")
-        } else if info.isHDR {
-            badges.append("HDR")
-        }
-        if info.audioTracks.contains(where: \.hasJointObjectCoding) { badges.append("Atmos") }
-        return badges
-    }
-
-    @concurrent private nonisolated static func make(_ url: URL) async -> Result {
-        guard PlaylistLoader.kind(of: url) == .video else { return Result() }
-        var result = Result()
-        await TimelineThumbnails.withThumbnailDecoder(url: url, streamIndex: -1, titleID: nil) { decoder, capture in
-            let info = decoder.videoInfo
-            result.badges = Self.badges(for: info)
-            let duration = info.duration
-            result.duration = duration.isFinite && duration > 0 ? duration : nil
-            let time = result.duration.map { min($0 * 0.1, 300) } ?? 10
-            if let frame = await TimelineThumbnails.thumbnailFrame(decoder, at: time) {
-                result.image = capture(frame)
-            }
-        }
-        return result
-    }
-}
-
-enum PlaylistFormat {
-    /// 43:12 or 1:02:05.
-    static func time(_ seconds: Double) -> String {
-        let total = Int(max(seconds, 0).rounded())
-        let hours = total / 3600, minutes = total / 60 % 60, secs = total % 60
-        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, secs) : String(format: "%d:%02d", minutes, secs)
-    }
-
-    /// 4 h 31 min.
-    static func duration(_ seconds: Double) -> String {
-        let formatter = DateComponentsFormatter()
-        formatter.allowedUnits = seconds >= 3600 ? [.hour, .minute] : [.minute]
-        formatter.unitsStyle = .short
-        return formatter.string(from: max(seconds, 60)) ?? ""
-    }
-}
-
 // MARK: - Drop
 
 enum PlaylistDropZone: Equatable {
@@ -589,16 +473,16 @@ enum PlaylistDrop {
     }
 }
 
-/// Top of the window plays the drop now; the band along the bottom adds it to the playlist.
-/// Option-drop always adds.
+/// Top plays drop now, bottom band adds; Option-drop always adds.
 struct PlaylistWindowDropDelegate: DropDelegate {
     @Binding var zone: PlaylistDropZone?
+    /// Height of dropped view; key window won't do (Finder drag leaves none).
+    let height: CGFloat
     let perform: ([URL], PlaylistDropZone) -> Void
 
     private func zone(for info: DropInfo) -> PlaylistDropZone {
         if NSEvent.modifierFlags.contains(.option) { return .add }
-        let height = NSApp.keyWindow?.contentLayoutRect.height ?? 600
-        return info.location.y > height * 0.65 ? .add : .playNow
+        return info.location.y > height - PlaylistDropOverlay.addBandHeight - PlaylistDropOverlay.padding ? .add : .playNow
     }
 
     func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [.fileURL]) }
@@ -625,8 +509,10 @@ struct PlaylistWindowDropDelegate: DropDelegate {
     }
 }
 
-/// Shows which drop zone is armed while dragging over the window.
 struct PlaylistDropOverlay: View {
+    static let addBandHeight: CGFloat = 140
+    static let padding: CGFloat = 12
+
     let zone: PlaylistDropZone
     let hasPlaylist: Bool
 
@@ -635,9 +521,9 @@ struct PlaylistDropOverlay: View {
             zoneView(.playNow, "Play Now", "play.fill")
                 .frame(maxHeight: .infinity)
             zoneView(.add, "Add to Playlist", "text.badge.plus")
-                .frame(height: 140)
+                .frame(height: Self.addBandHeight)
         }
-        .padding(12)
+        .padding(Self.padding)
         .allowsHitTesting(false)
         .animation(.snappy, value: zone)
     }
@@ -660,7 +546,6 @@ struct PlaylistDropOverlay: View {
     }
 }
 
-/// In the last seconds of an item, offers the next one with a countdown.
 struct UpNextCard: View {
     let viewModel: PlayerViewModel
     let playlist: Playlist
@@ -682,7 +567,7 @@ struct UpNextCard: View {
             if shows, let next {
                 card(next, progress: remaining / Self.lead)
                     .padding(.trailing, 20)
-                    // Sits in the corner, and moves up above the controls while they show.
+                    // Corner placement, raised above controls while shown.
                     .padding(.bottom, 20 + viewModel.controlsClearance)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
@@ -690,7 +575,7 @@ struct UpNextCard: View {
         .animation(.snappy, value: shows)
         .animation(.easeInOut(duration: 0.2), value: viewModel.controlsClearance)
         .onChange(of: playlist.currentID) { dismissedItem = nil }
-        // Twenty seconds out, ready the next item (see `PlaylistPreparation`).
+        // Prepare next item 20 s out (see `PlaylistPreparation`).
         .task(id: next?.id) {
             guard let next, remaining <= Self.preparationLead else { return }
             let start = PlaybackHistoryManager.shared.savedPosition(for: next.url) ?? 0
@@ -703,7 +588,7 @@ struct UpNextCard: View {
     private func card(_ next: Playlist.Item, progress: Double) -> some View {
         HStack(spacing: 10) {
             PlaylistThumbnail(url: next.url)
-                .frame(width: 96, height: 54)
+                .frame(width: PlaylistLoader.kind(of: next.url) == .audio ? 54 : 96, height: 54)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             VStack(alignment: .leading, spacing: 4) {
                 Text("Up Next").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -739,26 +624,11 @@ struct UpNextCard: View {
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .help("Don’t play next")
+            .accessibilityLabel("Don’t play next")
         }
         .padding(10)
-        .frame(width: 320, alignment: .leading)
+        // Max 320 pt, or less in narrow audio window.
+        .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in min(320, width - 40) }
         .playbackControlBackground(in: RoundedRectangle(cornerRadius: 14))
-    }
-}
-
-private struct PlaylistBadges: View {
-    let badges: [String]
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(badges, id: \.self) { badge in
-                Text(badge)
-                    .font(.system(size: 9, weight: .semibold))
-                    .padding(.horizontal, 3)
-                    .padding(.vertical, 1)
-                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(.secondary.opacity(0.6), lineWidth: 0.5))
-                    .fixedSize()
-            }
-        }
     }
 }

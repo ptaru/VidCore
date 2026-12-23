@@ -1,6 +1,5 @@
 import Foundation
 
-/// How subsampled chroma is brought up to luma resolution.
 public enum VideoChromaUpscaler: String, CaseIterable, Codable, Sendable {
     /// Hardware bilinear in the draw: no extra pass.
     case bilinear
@@ -8,7 +7,7 @@ public enum VideoChromaUpscaler: String, CaseIterable, Codable, Sendable {
     case bicubic
     /// Lanczos3 over 6×6 chroma samples, with anti-ringing.
     case lanczos
-    /// Joint bilateral over 4×4 chroma samples, weighted by luma similarity so chroma edges follow luma edges.
+    /// Joint bilateral over 4×4 chroma samples, guided by luma edges.
     case guided
 
     public var label: String {
@@ -37,9 +36,8 @@ public enum BlackBarMode: String, CaseIterable, Codable, Sendable {
 }
 
 public enum BlackBarSource: String, CaseIterable, Codable, Sendable {
-    /// Measured on the picture.
     case autoDetect
-    /// Dolby Vision Level 5 active area when present (what display management leaves out of analysis), measured otherwise.
+    /// Dolby Vision Level 5 active area when present, else measured.
     case metadata
 
     public var label: String {
@@ -56,9 +54,9 @@ public enum VideoScaler: String, CaseIterable, Codable, Sendable {
     case catmullRom
     case spline36
     case lanczos3
-    /// 2D radial EWA Lanczos (Jinc): cleaner diagonals and less aliasing than separable filters.
+    /// 2D radial EWA Lanczos (Jinc): cleaner diagonals and less aliasing.
     case jinc
-    /// Apple's MetalFX spatial upscaler. Upscaling only; downscaling uses Catmull-Rom.
+    /// Apple's MetalFX spatial upscaler (upscaling only; Catmull-Rom when downscaling).
     case metalFX
 
     public var label: String {
@@ -78,7 +76,7 @@ public enum VideoScaler: String, CaseIterable, Codable, Sendable {
     /// Whether the filter has negative lobes that can ring.
     var rings: Bool { self != .bilinear }
 
-    /// Filter radius in source samples at 1:1; MetalFX falls back to Catmull-Rom where it cannot be used.
+    /// Filter radius in source samples at 1:1; MetalFX falls back to Catmull-Rom where unsupported.
     var radius: Double {
         switch self {
         case .bilinear: 1
@@ -170,19 +168,16 @@ public enum VideoFilterStrength: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// Debanding strength (run on the decoded planes).
 public typealias VideoDebandStrength = VideoFilterStrength
 
-/// Dithering of the final draw to the drawable's bit depth.
 public enum VideoDitherMode: String, CaseIterable, Codable, Sendable {
     case off
-    /// A static ordered pattern.
     case ordered
     /// Noise that changes every frame, averaging out over time.
     case noise
-    /// Tileable 64×64 blue noise shifted each frame; visually cleaner than Bayer or IGN.
+    /// Tileable 64×64 blue noise shifted each frame; cleaner than Bayer or IGN.
     case blueNoise
-    /// Serpentine Sierra Lite error diffusion on the final quantized output.
+    /// Serpentine Sierra Lite error diffusion on the quantized output.
     case errorDiffusion
 
     public var label: String {
@@ -196,7 +191,6 @@ public enum VideoDitherMode: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// Sharpening algorithm applied at the drawn size.
 public enum VideoSharpenMode: String, CaseIterable, Codable, Sendable {
     /// AMD FidelityFX Contrast-Adaptive Sharpening.
     case cas
@@ -237,7 +231,7 @@ public struct VideoProcessingSettings: Equatable, Codable, Sendable {
     public var linearLightDownscaling = true
     /// Clamps upscaling filters with negative lobes to their nearest samples to stop halos.
     public var antiRinging = true
-    /// VideoToolbox ML super resolution for SD/HD sources, queued only when drawn at least 1.5× larger.
+    /// VideoToolbox ML super resolution for SD/HD sources, when drawn at least 1.5× larger.
     public var superResolution = false
     /// Sharpening strength at the drawn size.
     public var sharpen = VideoFilterStrength.off
@@ -252,35 +246,35 @@ public struct VideoProcessingSettings: Equatable, Codable, Sendable {
     public var denoise = VideoFilterStrength.off
 
     public var dither = VideoDitherMode.ordered
-    /// Measures each HDR frame's brightness and tone maps to it rather than to the stream's peak.
+    /// Measures each HDR frame's brightness and tone maps to it instead of the stream peak.
     public var dynamicPeakDetection = false
     public var toneMapping = VideoHDRToneMapping.system
-    /// Desaturates colors outside the display's gamut toward their luminance instead of clipping them.
+    /// Desaturates out-of-gamut colours toward their luminance instead of clipping.
     public var gamutCompression = true
     /// Manual target peak in nits for VidCore BT.2390 tone mapping (0 = automatic display headroom).
     public var hdrTargetPeakNits: Double = 0
-    /// Restores midtone/highlight contrast punch when compressing high-nit HDR (0 to 1).
+    /// Midtone/highlight contrast punch when compressing high-nit HDR (0 to 1).
     public var hdrContrastRecovery: Double = 0
-    /// Rolls off saturation smoothly near peak luminance to avoid clipped neon highlights (0 to 1).
+    /// Rolls off saturation near peak luminance to avoid clipped neon highlights (0 to 1).
     public var hdrHighlightDesaturation: Double = 0.25
     /// 3D LUT file names in the LUTs folder, applied to the SDR or HDR (PQ) signal.
     public var sdrLUT: String?
     public var hdrLUT: String?
 
-    /// Blends the two frames around each refresh where the frame rate does not divide it.
+    /// Blends the two frames around each refresh when the frame rate does not divide it.
     public var smoothMotion = false
-    /// Interpolates frames up to the display's refresh rate with VideoToolbox.
+    /// Interpolates frames up to the display refresh rate with VideoToolbox.
     public var frameInterpolation = false
     public var blackBars = BlackBarMode.off
     public var blackBarSource = BlackBarSource.metadata
     public var cropBlackBars: Bool { blackBars == .crop }
     public var maskBlackBars: Bool { blackBars == .mask }
-    /// Switches external displays to an integer multiple of the video frame rate during playback, restoring the mode on pause or exit.
+    /// Switches external displays to an integer multiple of the video frame rate, restoring on pause or exit.
     public var matchDisplayRefreshRate = false
 
     /// Lowers scaler and filter quality while the GPU cannot keep up with the display.
     public var adaptiveQuality = true
-    /// File names of enabled user shaders, in the order they run.
+    /// File names of enabled user shaders, in run order.
     public var userShaders: [String] = []
     /// Optional CoreML neural luma 2x upscaler model name (e.g. `"ArtCNN/ArtCNN_C4F32.mlmodelc"`).
     public var neuralModel: String?
@@ -292,7 +286,7 @@ public struct VideoProcessingSettings: Equatable, Codable, Sendable {
         deblock != .off || deband != .off || sharpen != .off || !userShaders.isEmpty
     }
 
-    /// Copy restricted to PQ-domain stages that run ahead of system Dolby Vision presentation.
+    /// Copy of PQ-domain stages that run ahead of system Dolby Vision presentation.
     var nativeCompatible: VideoProcessingSettings {
         var copy = VideoProcessingSettings()
         copy.deblock = deblock
@@ -308,7 +302,7 @@ public struct VideoProcessingSettings: Equatable, Codable, Sendable {
     private enum LegacyKeys: String, CodingKey { case cropBlackBars }
 
     public init(from decoder: Decoder) throws {
-        // Missing keys keep their defaults, so stored profiles survive new options.
+        // Missing keys keep defaults, so stored profiles survive new options.
         let container = try decoder.container(keyedBy: CodingKeys.self)
         func decode<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
             (try? container.decodeIfPresent(T.self, forKey: key)) ?? fallback
@@ -353,7 +347,7 @@ public struct VideoProcessingSettings: Equatable, Codable, Sendable {
         ["ArtCNN_C4F16.mlmodelc", "ArtCNN_C4F32.mlmodelc"].contains(name) ? "ArtCNN/" + name : name
     }
 
-    /// Settings with built-in quality lowered by `level` steps (1: cheaper filters, 2: off).
+    /// Settings with built-in quality lowered by `level` (1: cheaper filters, 2: off).
     func reduced(by level: Int) -> VideoProcessingSettings {
         guard level > 0 else { return self }
         var settings = self
@@ -380,8 +374,8 @@ public struct VideoProcessingSettings: Equatable, Codable, Sendable {
 
 // MARK: - Profiles
 
-/// Rule-based processing settings (madVR-style): the first enabled match wins, otherwise defaults apply;
-/// disabled profiles act as manual presets.
+/// Rule-based processing settings (madVR-style): first enabled match wins, else defaults; disabled profiles
+/// are presets.
 public struct VideoProcessingProfile: Identifiable, Equatable, Codable, Sendable {
     public enum DynamicRange: String, CaseIterable, Codable, Sendable {
         case any, sdr, hdr, pq, hlg, dolbyVision
@@ -461,20 +455,20 @@ public struct VideoProcessingProfile: Identifiable, Equatable, Codable, Sendable
     public var id = UUID()
     public var name: String
     public var isEnabled = true
-    /// Inclusive bounds on the coded width in pixels; 0 leaves a bound open.
+    /// Inclusive width bounds in pixels; 0 is open.
     public var minimumWidth = 0
     public var maximumWidth = 0
-    /// Inclusive bounds on the coded height in pixels; 0 leaves a bound open.
+    /// Inclusive height bounds in pixels; 0 is open.
     public var minimumHeight = 0
     public var maximumHeight = 0
-    /// Inclusive bounds on the frame rate; 0 leaves a bound open.
+    /// Inclusive frame-rate bounds; 0 is open.
     public var minimumFrameRate = 0.0
     public var maximumFrameRate = 0.0
     public var dynamicRange = DynamicRange.any
     public var bitDepth = BitDepth.any
     /// Comma-separated codec substrings (case-insensitive), e.g. "hevc, av1".
     public var codecs = ""
-    /// Comma-separated filename or path substrings (case-insensitive), e.g. "Anime, DVD".
+    /// Comma-separated filename/path substrings (case-insensitive), e.g. "Anime, DVD".
     public var pathKeywords = ""
     public var settings = VideoProcessingSettings()
 
@@ -570,7 +564,7 @@ public struct VideoProcessingProfile: Identifiable, Equatable, Codable, Sendable
         return true
     }
 
-    /// A short description of the rule, such as "≤ 576 lines · SDR".
+    /// Short rule description, such as "≤ 576 lines · SDR".
     public var ruleSummary: String {
         guard isEnabled else { return "Manual only" }
         var parts: [String] = []

@@ -4,7 +4,6 @@ import MediaCore
 import XCTest
 
 final class EAC3Tests: XCTestCase {
-    /// An E-AC-3 syncframe: 48 kHz, six blocks, bsid 16, no mixing or info metadata.
     private func eac3Frame(
         dependent: Bool = false, acmod: Int, lfeon: Int, channelMap: Int? = nil,
         complexity: Int? = nil, bytes: Int = 128

@@ -1,32 +1,31 @@
 import CoreVideo
 import Foundation
 
-/// Pixel buffers are IOSurface-backed for copy-free GPU sampling; VideoToolbox yields NV12/P010 (and 4:2:2/4:4:4 variants),
-/// software decode yields planar 4:2:0/4:2:2/4:4:4 (8/10/12-bit), P010 and NV12.
+/// Pixel buffers are IOSurface-backed for copy-free GPU sampling: VideoToolbox NV12/P010 (also 4:2:2/4:4:4),
+/// software planar 4:2:0/4:2:2/4:4:4 (8/10/12-bit), P010 and NV12.
 /// Sendable: IOSurface-backed buffers and immutable metadata; frames are not written after decode.
 public struct VideoFrame: @unchecked Sendable {
     public let pixelBuffer: CVPixelBuffer
 
-    /// Pre-enhancement buffer replaced by VideoToolbox enhancement, kept for A/B compare and bypass.
+    /// Pre-enhancement buffer kept for A/B compare and bypass.
     private(set) var originalPixelBuffer: CVPixelBuffer?
 
-    /// Presentation timestamp in seconds from the start of the video.
+    /// Presentation timestamp in seconds from video start.
     public private(set) var presentationTime: Double
 
     /// Decoder timestamp before rounding to the playback frame grid.
     private(set) var sourcePresentationTime: Double
     let sourceDuration: Double
 
-    /// HDR content (PQ or HLG transfer function).
+    /// PQ or HLG transfer function.
     public let isHDR: Bool
 
     /// Color transfer characteristics (1=BT.709, 16=PQ, 18=HLG).
     public let colorTransfer: Int
 
-    /// Dolby Vision Profile ID (e.g., 5, 8), 0 if not present.
+    /// Dolby Vision Profile ID (e.g. 5, 8); 0 if absent.
     public let doviProfile: Int
 
-    /// Dolby Vision Profile 5 reshaping metadata, if present.
     public let doviMetadata: DoViMetadata?
     let dolbyVisionRPU: Data?
     let dolbyVisionFEL: Bool?
@@ -61,7 +60,7 @@ public struct VideoFrame: @unchecked Sendable {
     /// Combing measured before queueing, for automatic deinterlacing.
     var combing: CombMeasurement?
 
-    /// The field this picture is reconstructed from, when it is deinterlaced at render time.
+    /// Field this picture is reconstructed from when deinterlaced at render time.
     var deinterlace: DeinterlaceField?
 
     public init(
@@ -100,7 +99,6 @@ public struct VideoFrame: @unchecked Sendable {
         }
     }
 
-    /// The same frame with the Dolby Vision Level 5 active-area masking flag set.
     func maskingActiveArea(_ masks: Bool) -> VideoFrame {
         var frame = self
         frame.masksActiveArea = masks
@@ -116,21 +114,13 @@ public struct VideoFrame: @unchecked Sendable {
     }
 
     /// Same frame with processed pixels of the same signal (denoised, upscaled or interpolated).
-    func replacingPixels(_ pixels: CVPixelBuffer, retainingOriginal: Bool = true) -> VideoFrame {
-        let area = retainingOriginal ? activeArea : activeArea.map { area in
-            let x = Double(CVPixelBufferGetWidth(pixels)) / Double(CVPixelBufferGetWidth(pixelBuffer))
-            let y = Double(CVPixelBufferGetHeight(pixels)) / Double(CVPixelBufferGetHeight(pixelBuffer))
-            return DolbyVisionActiveArea(
-                left: Int((Double(area.left) * x).rounded()), right: Int((Double(area.right) * x).rounded()),
-                top: Int((Double(area.top) * y).rounded()), bottom: Int((Double(area.bottom) * y).rounded())
-            )
-        }
+    func replacingPixels(_ pixels: CVPixelBuffer) -> VideoFrame {
         var frame = VideoFrame(
             pixelBuffer: pixels, presentationTime: presentationTime, isHDR: isHDR,
             colorTransfer: colorTransfer, doviProfile: doviProfile, doviMetadata: doviMetadata,
             ambientLightMetadata: ambientLightMetadata, sourcePresentationTime: sourcePresentationTime,
             fieldOrder: fieldOrder, dolbyVisionRPU: dolbyVisionRPU, sourceDuration: sourceDuration,
-            dolbyVisionFEL: dolbyVisionFEL, enhancement: enhancement, activeArea: area
+            dolbyVisionFEL: dolbyVisionFEL, enhancement: enhancement, activeArea: activeArea
         )
         frame.repeatsFirstField = repeatsFirstField
         frame.combing = combing
@@ -148,7 +138,7 @@ public struct VideoFrame: @unchecked Sendable {
         frame.hdr10PlusPeakNits = hdr10PlusPeakNits
         frame.isHDR10Plus = isHDR10Plus
         frame.luminance = luminance
-        frame.originalPixelBuffer = retainingOriginal ? (originalPixelBuffer ?? pixelBuffer) : nil
+        frame.originalPixelBuffer = originalPixelBuffer ?? pixelBuffer
         return frame
     }
 
@@ -322,7 +312,8 @@ public struct DolbyVisionEnhancement: @unchecked Sendable {
 }
 
 extension VideoFrame {
-    /// Standard code alignment for processors reading samples before the colour matrix; keeps the decoded picture if conversion is unavailable.
+    /// Standard plane alignment for processors reading samples before the colour matrix; keeps the picture if
+    /// conversion is unavailable.
     var withStandardPlanes: VideoFrame {
         guard let standard = FFmpegVideoFrame.copyStandard(from: pixelBuffer) else { return self }
         var result = replacingPixels(standard)

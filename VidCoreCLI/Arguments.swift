@@ -6,9 +6,8 @@ struct UsageError: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
-/// The arguments after the command, consumed as options are read. Options are
-/// `--name value` or `--name=value`, except the `flags`, which take no value; anything
-/// else is positional. `--` ends options.
+/// Arguments after the command, consumed as options are read: `--name value`/`--name=value`, flags take no value,
+/// anything else is positional; `--` ends options.
 struct Arguments {
     private var options: [(name: String, value: String?)] = []
     private(set) var positional: [String] = []

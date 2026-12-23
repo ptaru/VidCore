@@ -1,11 +1,8 @@
-// Measures field combing in decoded frames for automatic deinterlacing.
-
 import CoreVideo
 @preconcurrency import Metal
 import os
 
-/// Combed fraction of a frame's 16×16 luma blocks, as decoded and as woven with
-/// the previous frame's fields.
+/// Combed fraction of 16×16 luma blocks, as decoded and woven with the previous frame's fields.
 struct CombMeasurement: Sendable, Equatable {
     let current: Float
     /// This frame's top field with the previous frame's bottom field.
@@ -13,12 +10,10 @@ struct CombMeasurement: Sendable, Equatable {
     /// The previous frame's top field with this frame's bottom field.
     let previousTop: Float?
 
-    /// Above this, fields that do not belong together are visible in a frame flagged
-    /// as interlaced. Progressive film stays below 0.002; moving interlaced video
-    /// measures 0.03 and up.
+    /// Fields that don't belong together show above this in an interlaced frame; progressive
+    /// film stays below 0.002, moving interlaced video measures 0.03 and up.
     static let combedFraction: Float = 0.005
-    /// The evidence a frame flagged progressive needs. Moving fine horizontal detail,
-    /// such as slatted panels, can reach 0.017 without any interlacing.
+    /// Evidence needed for a progressive-flagged frame; fine detail like slatted panels reaches 0.017.
     static let strongCombedFraction: Float = 0.02
     /// A woven candidate this clean shows the fields belong to one picture.
     static let cleanFraction: Float = 0.001
@@ -27,8 +22,7 @@ struct CombMeasurement: Sendable, Equatable {
         current > (flagged ? Self.combedFraction : Self.strongCombedFraction)
     }
 
-    /// The row parity of this frame's field that, woven with the previous frame's
-    /// other field, rebuilds a clean progressive picture: the telecine pattern.
+    /// Row parity that, woven with the previous frame's other field, rebuilds progressive: telecine.
     var matchedField: Int? {
         let candidates = [(0, previousBottom), (1, previousTop)]
             .compactMap { field, score in score.map { (field, $0) } }
@@ -37,17 +31,15 @@ struct CombMeasurement: Sendable, Equatable {
     }
 }
 
-/// A measurement, with the previous frame it compared against.
+/// A measurement plus the previous frame it compared against.
 /// Sendable: immutable after the measurement completes.
 struct CombResult: @unchecked Sendable {
     let measurement: CombMeasurement
     let previous: CVPixelBuffer?
 }
 
-/// Counts combed blocks on the GPU. Frames go through ``measure(_:)`` in decode order;
-/// each is compared with the one before when they are neighbours.
-/// Sendable: immutable Metal objects (`queue`, `pipeline`); `previous` and `textureCache`
-/// are in `state`, guarded by its lock.
+/// Counts combed blocks on the GPU; frames arrive in decode order and compare when neighbours.
+/// Sendable: immutable `queue`/`pipeline`; `previous` and `textureCache` live in locked `state`.
 final class CombDetector: @unchecked Sendable {
     private struct State {
         var previous: VideoFrame?
@@ -84,8 +76,8 @@ final class CombDetector: @unchecked Sendable {
         self.state = OSAllocatedUnfairLock(uncheckedState: State(previous: nil, textureCache: cache))
     }
 
-    /// FFmpeg decoder names that cannot carry interlaced frames. HEVC can signal fields,
-    /// but FFmpeg outputs them as separate pictures; unknown codecs are measured.
+    /// Codec names FFmpeg outputs progressive only (HEVC fields arrive as separate pictures); unknown codecs
+    /// are measured.
     private static let progressiveCodecs: Set<String> = [
         "hevc", "av1", "libdav1d", "libaom-av1", "vp8", "vp9", "libvpx", "libvpx-vp9",
         "theora", "vvc",
@@ -162,8 +154,7 @@ final class CombDetector: @unchecked Sendable {
         let hasNeighbour = neighbour != nil
         let previousBuffer = neighbour == nil ? nil : last?.pixelBuffer
         let cache = state.withLockUnchecked { $0.textureCache }
-        // Cache textures are only valid while their CVMetalTexture is retained, and the cache
-        // itself must outlive those textures when the completion handler tears down.
+        // Cache textures need their CVMetalTexture retained, and the cache must outlive them.
         let retained = Retained(
             counts: counts, previous: previousBuffer,
             values: [frame, last as Any, currentTexture, neighbourTexture as Any, cache])

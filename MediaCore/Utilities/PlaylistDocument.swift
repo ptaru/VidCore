@@ -1,6 +1,5 @@
 import Foundation
 
-/// One entry read from or written to a playlist file.
 public struct PlaylistEntry: Sendable, Equatable {
     /// A local file URL; entries that are not local files are dropped when reading.
     public var location: URL
@@ -17,10 +16,8 @@ public struct PlaylistEntry: Sendable, Equatable {
     }
 }
 
-/// Playlist files: extended M3U/M3U8 (read and written), PLS, XSPF and CUE (read).
-///
-/// Only local files are kept. Paths are resolved against the playlist's folder; Windows
-/// separators are accepted.
+/// Playlist files: extended M3U/M3U8 (read/write), PLS, XSPF and CUE (read). Only local files are
+/// kept; paths resolve against the playlist's folder, accepting Windows separators.
 public struct PlaylistDocument: Sendable, Equatable {
     public enum Format: Sendable, CaseIterable {
         case m3u, pls, xspf, cue
@@ -48,7 +45,7 @@ public struct PlaylistDocument: Sendable, Equatable {
 
     // MARK: - Reading
 
-    /// Reads `data` as `format`; `fileURL` is the playlist's own location, used for relative paths.
+    /// Parses `data`; `fileURL` is the base for relative paths.
     public static func parse(_ data: Data, format: Format, fileURL: URL) -> PlaylistDocument {
         let base = fileURL.deletingLastPathComponent()
         switch format {
@@ -59,7 +56,7 @@ public struct PlaylistDocument: Sendable, Equatable {
         }
     }
 
-    /// Whether an `.m3u8` holds an HLS stream (segments or variants) rather than a list of files.
+    /// Whether `.m3u8` data is an HLS stream rather than a file list.
     public static func isHLS(_ data: Data) -> Bool {
         let text = text(from: data)
         return text.contains("#EXT-X-TARGETDURATION") || text.contains("#EXT-X-STREAM-INF")
@@ -177,7 +174,7 @@ public struct PlaylistDocument: Sendable, Equatable {
         return PlaylistDocument(name: reader.title, entries: entries)
     }
 
-    /// A local file URL for a playlist line, or nil for remote or unusable entries.
+    /// Local file URL for a playlist line; nil for remote/unusable entries.
     static func resolve(_ raw: String, base: URL) -> URL? {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return nil }
@@ -198,7 +195,7 @@ public struct PlaylistDocument: Sendable, Equatable {
 
     // MARK: - Writing
 
-    /// Extended M3U8 text, with paths relative to `fileURL`'s folder where possible.
+    /// Extended M3U8 text, paths relative to `fileURL`'s folder where possible.
     public func m3u8(fileURL: URL) -> String {
         var lines = ["#EXTM3U"]
         if let name, !name.isEmpty { lines.append("#PLAYLIST:\(Self.singleLine(name))") }
@@ -208,7 +205,9 @@ public struct PlaylistDocument: Sendable, Equatable {
             let title = Self.singleLine(entry.title ?? entry.location.deletingPathExtension().lastPathComponent)
             lines.append("#EXTINF:\(seconds),\(title)")
             if let bookmark = entry.bookmark { lines.append(Self.bookmarkTag + bookmark.base64EncodedString()) }
-            lines.append(Self.relativePath(of: entry.location.standardizedFileURL, from: base))
+            let path = Self.relativePath(of: entry.location.standardizedFileURL, from: base)
+            // A line starting with "#" reads back as a comment, and "~/" as the home folder.
+            lines.append(path.hasPrefix("#") || path.hasPrefix("~") ? "./" + path : path)
         }
         return lines.joined(separator: "\n") + "\n"
     }
@@ -229,7 +228,7 @@ public struct PlaylistDocument: Sendable, Equatable {
     }
 }
 
-/// Collects `<title>` and `<track>` elements; XMLParser calls it synchronously on the parsing thread.
+/// Collects `<title>`/`<track>`; XMLParser calls it synchronously on the parsing thread.
 private final class XSPFReader: NSObject, XMLParserDelegate {
     struct Track {
         var location: String?

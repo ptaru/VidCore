@@ -9,9 +9,8 @@ extern "C" {
 #include <cstdint>
 #include <deque>
 
-/// Pairs separate Dolby Vision Profile 7 base/enhancement packets in decode order from a
-/// shared IRAP and assembles single-track access units: base NALs, enhancement NALs wrapped
-/// as type 63 (0x7E 0x01), and the RPU as type 62 (0x7C 0x01).
+/// Pairs P7 base/enhancement packets from shared IRAPs into access units: base NALs, EL as type 63 (0x7E
+/// 0x01), RPU as type 62 (0x7C 0x01).
 class DolbyVisionLayerMuxer {
 public:
   DolbyVisionLayerMuxer(AVRational baseTimeBase, AVRational elTimeBase,

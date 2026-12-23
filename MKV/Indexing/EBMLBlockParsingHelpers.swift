@@ -83,8 +83,7 @@ enum EBMLBlockParsingHelpers {
         }
     }
 
-    // ETSI TS 102 366 Annex E: walk syncframe headers in the access unit;
-    // substream 0 carries the primary program while other substreams run alongside it.
+    // ETSI TS 102 366 Annex E: walk syncframe headers; substream 0 carries the primary program.
     static func eac3Duration(packetSize: Int, sampleRate: Double?,
                              readHeader: (Int) async throws -> UInt64) async rethrows -> Double? {
         var offset = 0
@@ -135,8 +134,58 @@ enum EBMLBlockParsingHelpers {
         return Double(samples) / sampleRate
     }
 
-    // FLAC frame header (RFC 9639 section 9.1), including the CRC-8.
+    struct FLACFrame {
+        let samples: Int
+        let sampleRate: Double
+        /// The frame number, or the first sample's number where block sizes vary.
+        let number: Int
+        let numbersSamples: Bool
+    }
+
     static func flacDuration(header: Data, sampleRate: Double?) -> Double? {
+        flacFrame(header: header, sampleRate: sampleRate).map { Double($0.samples) / $0.sampleRate }
+    }
+
+    /// Places a FLAC packet by its frame header; rounded Matroska timestamps only show gaps, delayed start or
+    /// trimmed head as drift.
+    static func flacPresentationTime(container: Double, frame: FLACFrame, fixedBlockSize: Int?,
+                                     tick: Double) -> Double? {
+        guard frame.numbersSamples || fixedBlockSize != nil else { return nil }
+        let rate = frame.sampleRate
+        let position = Double(frame.number) * Double(frame.numbersSamples ? 1 : fixedBlockSize!)
+        let delta = container - position / rate
+        // A remux into finer ticks keeps its source's millisecond rounding, so never expect better than that.
+        let quantum = max(tick, 0.001)
+        let tolerance = quantum + 1e-9
+        // A cut or renumbered stream is displaced by whole blocks, which the ticks cannot express exactly.
+        let grid = frame.numbersSamples ? 0 : Double(fixedBlockSize!) / rate
+        let blocks = grid > 2 * tolerance ? (delta / grid).rounded() : 0
+        if abs(delta - blocks * grid) <= tolerance {
+            return (position + blocks * Double(fixedBlockSize ?? 0)) / rate
+        }
+        let offset = (delta / quantum).rounded() * quantum
+        return (position + (offset * rate).rounded()) / rate
+    }
+
+    /// PCM/ALAC packets carry no position; a block time within rounding of whole packet lengths from track
+    /// start maps to that grid.
+    static func gridPresentationTime(container: Double, origin: Double, gridFrames: Int?, sampleRate: Double,
+                                     tick: Double) -> Double {
+        let start = (origin * sampleRate).rounded()
+        let tolerance = max(tick, 0.001) + 1e-9
+        if let gridFrames {
+            let grid = Double(gridFrames) / sampleRate
+            let elapsed = container - start / sampleRate
+            let steps = (elapsed / grid).rounded()
+            if grid > 2 * tolerance, abs(elapsed - steps * grid) <= tolerance {
+                return (start + steps * Double(gridFrames)) / sampleRate
+            }
+        }
+        return (container * sampleRate).rounded() / sampleRate
+    }
+
+    // FLAC frame header (RFC 9639 section 9.1), including the CRC-8.
+    static func flacFrame(header: Data, sampleRate: Double?) -> FLACFrame? {
         let bytes = [UInt8](header)
         guard bytes.count >= 6, bytes[0] == 0xff, bytes[1] & 0xfe == 0xf8,
               bytes[3] & 1 == 0 else { return nil }
@@ -184,7 +233,11 @@ enum EBMLBlockParsingHelpers {
         }
         guard samples <= 65_535, let rate, rate.isFinite, rate > 0,
               sampleRate == nil || sampleRate == rate else { return nil }
-        return Double(samples) / rate
+        // The first byte of the number keeps the bits below its length marker.
+        let number = bytes[5..<blockOffset].reduce(Int(bytes[4]) & (0x7f >> leadingOnes)) {
+            ($0 << 6) | Int($1 & 0x3f)
+        }
+        return FLACFrame(samples: samples, sampleRate: rate, number: number, numbersSamples: bytes[1] & 1 != 0)
     }
 
     static func mp3Duration(header: UInt64, packetSize: Int, sampleRate: Double?) -> Double? {
@@ -263,9 +316,9 @@ enum EBMLBlockParsingHelpers {
         referenceBlocks: [Int64],
         discardPaddingNanoseconds: Int64?,
         packetDurations: [Double?] = [],
+        flacFrames: [FLACFrame?] = [],
         appendSample: (Int, MKVSampleModel) -> Void
     ) throws {
-        try MKVAudioTimingPolicy.validateDiscardPadding(discardPaddingNanoseconds, codec: info.codec)
         let keyframe: Bool
         if info.type == .video {
             if parsed.isSimpleBlock {
@@ -281,24 +334,48 @@ enum EBMLBlockParsingHelpers {
         let alacDefault = info.alacFrameLength == nil ? nil : info.frameDuration.flatMap {
             $0 > 0 ? Double($0) / 1_000_000_000 : nil
         }
-        let frameDuration = info.codec == "A_OPUS" ? nil : perFrameDurationSeconds(
-            frameCount: parsed.frameSizes.count,
-            blockDurationTimecodeTicks: blockDurationTimecodeTicks,
-            timecodeScale: timecodeScale,
-            trackDefaultDurationNanoseconds: alacDefault == nil ? info.frameDuration : nil,
-            sampleRate: info.sampleRate,
-            samplesPerFrame: MKVAudioFormatPolicy.isMP3(codecID: info.codec) ? nil : info.samplesPerFrame
-        )
+        func blockFrameDuration(_ blockDuration: UInt64?) -> Double? {
+            info.codec == "A_OPUS" ? nil : perFrameDurationSeconds(
+                frameCount: parsed.frameSizes.count,
+                blockDurationTimecodeTicks: blockDuration,
+                timecodeScale: timecodeScale,
+                trackDefaultDurationNanoseconds: alacDefault == nil ? info.frameDuration : nil,
+                sampleRate: info.sampleRate,
+                samplesPerFrame: MKVAudioFormatPolicy.isMP3(codecID: info.codec) ? nil : info.samplesPerFrame
+            )
+        }
 
-        let hasPadding = (discardPaddingNanoseconds ?? 0) != 0
+        // Only Opus delivers DiscardPadding as a decoded trim; other codecs play the whole packet, so codec
+        // duration precedes BlockDuration.
+        let isPadded = (discardPaddingNanoseconds ?? 0) != 0
+        let hasPadding = isPadded && info.codec == "A_OPUS"
+        let ignoresPadding = isPadded && !hasPadding
+        let frameDuration = blockFrameDuration(ignoresPadding ? nil : blockDurationTimecodeTicks)
+        let lastResortDuration = ignoresPadding ? blockFrameDuration(blockDurationTimecodeTicks) : nil
         var blockSamples: [MKVSampleModel] = []
         if hasPadding { blockSamples.reserveCapacity(parsed.frameSizes.count) }
         var runningPTS = parsed.basePTS
         var runningOffset = parsed.firstFrameDataOffset
         for (idx, frameSize) in parsed.frameSizes.enumerated() {
-            let pts = frameDuration.map { parsed.basePTS + Double(idx) * $0 } ?? runningPTS
-            let duration = frameDuration ?? (idx < packetDurations.count ? packetDurations[idx] : nil) ?? alacDefault
-            if let duration { runningPTS += duration }
+            var pts = frameDuration.map { parsed.basePTS + Double(idx) * $0 } ?? runningPTS
+            var duration = frameDuration ?? (idx < packetDurations.count ? packetDurations[idx] : nil) ?? alacDefault
+                ?? lastResortDuration
+            // PCM and ALAC lengths are whole samples too, and their packets follow one another exactly.
+            if let rate = info.sampleRate, rate > 0, info.pcmFrameBytes != nil || info.alacFrameLength != nil {
+                let size = frameSize + (info.strippedHeader?.count ?? 0)
+                let exact = info.pcmFrameBytes.map { Double(size / $0) / rate }
+                    ?? (idx < packetDurations.count ? packetDurations[idx] : nil)
+                if let exact, exact > 0 { duration = exact }
+                pts = gridPresentationTime(container: idx == 0 ? parsed.basePTS : runningPTS,
+                    origin: info.packetOrigin, gridFrames: info.packetGrid, sampleRate: rate, tick: Double(timecodeScale) / 1_000_000_000)
+            }
+            // A FLAC frame header is exact where BlockDuration and the block timestamp are rounded.
+            if idx < flacFrames.count, let frame = flacFrames[idx] {
+                duration = Double(frame.samples) / frame.sampleRate
+                pts = flacPresentationTime(container: pts, frame: frame, fixedBlockSize: info.flacBlockSize,
+                                           tick: Double(timecodeScale) / 1_000_000_000) ?? pts
+            }
+            if let duration { runningPTS = pts + duration }
 
 
             let sample = MKVSampleModel(
@@ -314,7 +391,7 @@ enum EBMLBlockParsingHelpers {
             else { appendSample(parsed.trackNumber, sample) }
             runningOffset += Int64(frameSize)
         }
-        for sample in try applyingPadding(discardPaddingNanoseconds, to: blockSamples) {
+        for sample in try applyingPadding(hasPadding ? discardPaddingNanoseconds : nil, to: blockSamples) {
             appendSample(parsed.trackNumber, sample)
         }
     }

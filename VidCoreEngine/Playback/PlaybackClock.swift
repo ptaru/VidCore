@@ -3,15 +3,14 @@ import CoreMedia
 import Foundation
 import os
 
-/// Owns the media timeline. The audio renderer is attached to the synchronizer, so
-/// its timebase follows the audio device; video presentation reads the same
-/// timebase to decide which frame is due.
+/// Owns media timeline; audio renderer syncs timebase to audio device, video reads it to decide frame due.
 public actor PlaybackClock: VideoPresentationClock {
     private nonisolated let synchronizer: AVSampleBufferRenderSynchronizer
-    /// Host time of the presenter's next refresh, or nil when it doesn't draw video; set by the presenter.
+    /// Host time of the presenter's next refresh; nil when it doesn't draw video; set by the presenter.
     private nonisolated let startAnchor = OSAllocatedUnfairLock<(@Sendable () async -> CFTimeInterval?)?>(
         uncheckedState: nil)
-    /// Bumped by every timeline change so a start waiting for the presenter doesn't override a later pause, seek or rate change.
+    /// Bumped by every timeline change so a start waiting for the presenter doesn't override a later
+    /// pause/seek/rate change.
     private var generation = 0
 
     public init(audioRenderer: AVSampleBufferAudioRenderer?) {
@@ -28,9 +27,7 @@ public actor PlaybackClock: VideoPresentationClock {
         synchronizer.setRate(0.0, time: .zero)
     }
 
-    /// Starts the timeline. From a stop it starts at the presenter's next refresh, with
-    /// audio, so that refresh shows the current picture; starting at once would put the
-    /// timeline ahead of the first drawable and skip the pictures due meanwhile.
+    /// Starts timeline; from a stop, at presenter's next refresh with audio so that refresh shows current picture.
     public func play(rate: Double = 1.0) async {
         generation += 1
         let started = generation
@@ -52,7 +49,6 @@ public actor PlaybackClock: VideoPresentationClock {
         synchronizer.setRate(0.0, time: .invalid)
     }
 
-    /// Sets the playback rate without changing the current time.
     public func setRate(_ rate: Double) {
         generation += 1
         synchronizer.setRate(Float(rate), time: .invalid)
@@ -64,7 +60,7 @@ public actor PlaybackClock: VideoPresentationClock {
         synchronizer.setRate(0.0, time: time)
     }
 
-    /// Sets the current playback time while maintaining the current rate.
+    /// Seeks without changing rate.
     public func setTime(_ seconds: Double) {
         generation += 1
         let time = CMTime(seconds: seconds, preferredTimescale: 60000)

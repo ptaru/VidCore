@@ -9,8 +9,8 @@ import SwiftUI
 import UIKit
 import VidCoreEngine
 
-/// Drives AirPlay on iOS without `AVPlayerViewController`: `AVRoutePickerView` routes the audio
-/// session, a headless `AVPlayer` sends the local `AirPlaySession` HLS stream, VidCore keeps its UI.
+/// Drives AirPlay without AVPlayerViewController: route picker routes audio, headless AVPlayer plays the
+/// AirPlaySession HLS stream, VidCore keeps its UI.
 @Observable
 @MainActor
 final class PhoneAirPlayController {
@@ -23,6 +23,10 @@ final class PhoneAirPlayController {
     private(set) var isExternalPlaybackActive = false
     private(set) var isPreparing = false
     private(set) var isPlaying = false
+    /// The cast reached the end of the item; cleared by seeking or by another stream.
+    private(set) var isFinished = false
+    /// A playlist is moving on: the receiver keeps the ended stream, paused, while the next item loads.
+    private(set) var awaitsNextItem = false
     private(set) var isPresentingRoutePicker = false
     fileprivate(set) var isRoutePickerPressed = false
     private(set) var currentTime: Double = 0
@@ -46,13 +50,13 @@ final class PhoneAirPlayController {
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var timeJumpedObserver: NSObjectProtocol?
     @ObservationIgnored private var failedToPlayObserver: NSObjectProtocol?
+    @ObservationIgnored private var playedToEndObserver: NSObjectProtocol?
     @ObservationIgnored private var mediaSelectionObserver: NSObjectProtocol?
     @ObservationIgnored private var routeChangeObserver: NSObjectProtocol?
-    @ObservationIgnored private var didRestoreInitialVolume = false
     @ObservationIgnored private var lastAirPlayPortUID: String?
     @ObservationIgnored private var audioOnlyFallbackTask: Task<Void, Never>?
-    /// Tail of the serial chain running every route transition (enter, exit, teardown). Route
-    /// notifications, the external-playback observer and picker can all fire for one change.
+    /// Tail of the serial chain for route transitions (enter, exit, teardown); route notifications, observer
+    /// and picker can all fire for one change.
     @ObservationIgnored private var transitionTail: Task<Void, Never>?
     /// Identifies the current standby preparation so a superseded task never clears its successor.
     @ObservationIgnored private var prepareGeneration = 0
@@ -125,13 +129,6 @@ final class PhoneAirPlayController {
 
     func attach(to session: PhoneSession) {
         self.session = session
-        guard !didRestoreInitialVolume else { return }
-        didRestoreInitialVolume = true
-        if let volume = Preferences.initialVolume {
-            let clamped = max(0, min(volume, 1))
-            session.player.volume = clamped
-            avPlayer.volume = Float(clamped)
-        }
     }
 
     func dismissError() {
@@ -141,7 +138,7 @@ final class PhoneAirPlayController {
     var playbackRate: Double { session?.player.playbackRate ?? 1.0 }
 
     func play() {
-        guard isActive else { return }
+        guard isActive, !awaitsNextItem else { return }
         avPlayer.play()
         if let rate = session?.player.playbackRate, rate != 1.0 {
             avPlayer.rate = Float(rate)
@@ -162,7 +159,8 @@ final class PhoneAirPlayController {
     }
 
     func seek(to absoluteSeconds: Double) async {
-        guard isActive else { return }
+        guard isActive, !awaitsNextItem else { return }
+        isFinished = false
         let relative = max(0, absoluteSeconds - (active?.origin ?? 0))
         let target = CMTime(seconds: relative, preferredTimescale: 600)
         await avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
@@ -206,11 +204,12 @@ final class PhoneAirPlayController {
     }
 
     private func requestEnter() {
+        // Audio-only playback follows the system route without a video HLS session.
+        guard session?.isAudioOnly != true else { return }
         enqueueTransition { await $0.enterAirPlay() }
     }
 
-    /// Cancels any in-flight preparation immediately so a queued enter does not wait for a
-    /// stream to a route that has gone, then queues the exit behind it.
+    /// Cancels in-flight preparation immediately, then queues exit so a queued enter doesn't wait on a dead route.
     private func requestExit(resumeLocal: Bool = true) {
         prepareTask?.cancel()
         enqueueTransition { await $0.exitAirPlay(resumeLocal: resumeLocal) }
@@ -253,9 +252,8 @@ final class PhoneAirPlayController {
         }
     }
 
-    /// On iOS, AirPlay speakers and video receivers both appear as `.airPlay` audio outputs. Fall
-    /// back to local video only if `avPlayer` played locally (not paused/buffering) for several
-    /// seconds without external video activating.
+    /// iOS shows AirPlay speakers and receivers both as `.airPlay` outputs; fall back to local video if
+    /// `avPlayer` plays locally without external video.
     private func scheduleAudioOnlyFallbackCheck() {
         audioOnlyFallbackTask?.cancel()
         audioOnlyFallbackTask = Task { [weak self] in
@@ -305,7 +303,7 @@ final class PhoneAirPlayController {
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
-                guard let self, self.isActive else { return }
+                guard let self, self.isActive, !self.awaitsNextItem else { return }
                 let origin = self.active?.origin ?? 0
                 let seconds = time.seconds
                 if seconds.isFinite {
@@ -343,6 +341,20 @@ final class PhoneAirPlayController {
                 self?.handleFailure(error, item: item)
             }
         }
+        playedToEndObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let item = notification.object as? AVPlayerItem
+            MainActor.assumeIsolated {
+                guard let self, self.isActive, !self.awaitsNextItem, let item,
+                      item === self.avPlayer.currentItem else { return }
+                self.isPlaying = false
+                self.isFinished = true
+                self.session?.publishPlayback()
+            }
+        }
         timeJumpedObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.timeJumpedNotification,
             object: nil,
@@ -350,7 +362,8 @@ final class PhoneAirPlayController {
         ) { [weak self] notification in
             let item = notification.object as? AVPlayerItem
             MainActor.assumeIsolated {
-                guard let self, self.isActive, let item, item === self.avPlayer.currentItem else { return }
+                guard let self, self.isActive, !self.awaitsNextItem, let item,
+                      item === self.avPlayer.currentItem else { return }
                 let origin = self.active?.origin ?? 0
                 let seconds = item.currentTime().seconds
                 if seconds.isFinite {
@@ -439,6 +452,7 @@ final class PhoneAirPlayController {
     private func adopt(_ stream: ActiveStream, at time: Double, volume: Double?) async {
         let previous = active
         active = stream
+        isFinished = false
         startDiagnosticsLoop()
         if let volume { avPlayer.volume = Float(max(0, min(volume, 1))) }
         avPlayer.replaceCurrentItem(with: AVPlayerItem(url: stream.url))
@@ -469,8 +483,8 @@ final class PhoneAirPlayController {
             }
             do {
                 guard let stream = try await self.startStream(at: time) else { return }
-                // A teardown may have cancelled this task after the stream started; adopting it
-                // then would resurrect a stream nobody owns.
+                // A teardown may have cancelled this task after the stream started; adopting it would
+                // resurrect an unowned stream.
                 guard !Task.isCancelled, self.prepareGeneration == generation else {
                     await stream.server.stop()
                     return
@@ -527,6 +541,8 @@ final class PhoneAirPlayController {
     /// Runs only on the transition chain. Idempotent: duplicate disconnects don't resume or seek twice.
     private func exitAirPlay(resumeLocal: Bool) async {
         let wasActive = isActive
+        // Between playlist items the stream's position belongs to the previous file.
+        let wasBetweenItems = awaitsNextItem
         guard wasActive || active != nil || prepareTask != nil else { return }
         // Read playback intent from AVPlayer directly; `isPlaying` is updated via an async hop.
         let wasPlaying = avPlayer.rate != 0
@@ -536,7 +552,7 @@ final class PhoneAirPlayController {
 
         await teardownSession()
 
-        if resumeLocal, wasActive, let session, session.file != nil {
+        if resumeLocal, wasActive, !wasBetweenItems, let session, session.file != nil {
             if resumeTime.isFinite && resumeTime > 0 {
                 await session.player.seek(to: resumeTime)
             }
@@ -563,6 +579,8 @@ final class PhoneAirPlayController {
         isActive = false
         isExternalPlaybackActive = false
         isPlaying = false
+        isFinished = false
+        awaitsNextItem = false
         lastLiveSettingsKey = nil
         lastSubtitleTrackIndex = nil
         avPlayer.pause()
@@ -571,6 +589,53 @@ final class PhoneAirPlayController {
         active = nil
         if let previous {
             await previous.server.stop()
+        }
+    }
+
+    /// Keeps the receiver connected while the playlist's next item replaces the open file.
+    func holdForNextItem() {
+        guard isActive else { return }
+        reloadTask?.cancel()
+        reloadTask = nil
+        liveSettingsGeneration += 1
+        lastLiveSettingsKey = nil
+        lastSubtitleTrackIndex = nil
+        avPlayer.pause()
+        isPlaying = false
+        isFinished = false
+        currentTime = 0
+        awaitsNextItem = true
+    }
+
+    /// Sends the newly opened file from its player position; music follows the audio route, uncastable files
+    /// end the cast.
+    func castNextItem() async {
+        await enqueueTransition { await $0.performCastOfNextItem() }.value
+    }
+
+    private func performCastOfNextItem() async {
+        guard isActive, awaitsNextItem, let session else { return }
+        guard !session.isAudioOnly else {
+            await teardownSession()
+            return
+        }
+        let time = session.player.currentTime
+        do {
+            guard let stream = try await startStream(at: time) else {
+                await teardownSession()
+                return
+            }
+            await adopt(stream, at: time, volume: session.player.volume)
+            currentTime = time
+            awaitsNextItem = false
+            lastLiveSettingsKey = LiveSettingsKey(from: session)
+            liveSettingsGeneration += 1
+            observeLiveSettings(generation: liveSettingsGeneration)
+        } catch {
+            let failure = failureInfo(error)
+            await teardownSession()
+            errorMessage = failure.message
+            Self.logger.error("AirPlay next item failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -629,8 +694,7 @@ final class PhoneAirPlayController {
         }
     }
 
-    /// Mirrors the receiver's subtitle choice into the player, mapping the forced
-    /// "off" track back to off.
+    /// Mirrors the receiver's subtitle choice into the player, mapping the forced "off" track back to off.
     private func followReceiverSubtitleSelection(of item: AVPlayerItem) async {
         guard isActive, item === avPlayer.currentItem, let player = session?.player,
               let info = active?.info, !info.subtitleRenditions.isEmpty,
@@ -650,8 +714,8 @@ final class PhoneAirPlayController {
         await player.selectSubtitleTrack(at: index)
     }
 
-    /// Shows the player's subtitle track on the receiver by switching renditions only.
-    /// With subtitles off, a forced track in the audio's language still shows.
+    /// Shows the player's subtitle on the receiver by switching renditions; with subtitles off, a forced
+    /// track still shows.
     private func applySubtitleSelection() async {
         guard let session else { return }
         let player = session.player
@@ -711,8 +775,7 @@ final class PhoneAirPlayController {
     }
 }
 
-/// UIKit calls the route picker delegate on the main thread, so it is main-actor isolated
-/// and forwards synchronously with no task hop.
+/// UIKit calls the picker delegate on the main thread; main-actor isolated with no task hop.
 @MainActor
 private final class RoutePickerDelegate: NSObject, AVRoutePickerViewDelegate {
     private weak var controller: PhoneAirPlayController?
@@ -730,7 +793,6 @@ private final class RoutePickerDelegate: NSObject, AVRoutePickerViewDelegate {
     }
 }
 
-/// Hosts the controller's single `AVRoutePickerView` in SwiftUI toolbars.
 struct PhoneRoutePickerButton: UIViewRepresentable {
     let controller: PhoneAirPlayController
 
@@ -800,7 +862,6 @@ struct PhoneRoutePickerButton: UIViewRepresentable {
     }
 }
 
-/// Shown over the video surface while AirPlay is active, keeping VidCore's controls in front.
 struct PhoneAirPlayOverlay: View {
     let airPlay: PhoneAirPlayController
 

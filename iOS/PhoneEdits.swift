@@ -16,7 +16,6 @@ extension PhoneSession {
     /// Whether file-changing edits differ from the last save; delays undo but don't count.
     var isEdited: Bool { !currentEdits.changesSameOutput(as: cleanEdits) }
 
-    /// Whether to show and ask about unsaved edits; false when edit tracking is off in Settings.
     var warnsAboutEdits: Bool {
         // Reading `defaultsRevision` observes changes to the Settings preference.
         _ = defaultsRevision
@@ -101,7 +100,6 @@ extension PhoneSession {
         undoManager.setActionName(actionName)
     }
 
-    /// Applies `edits` for Undo/Redo and registers the way back.
     private func restoreEdits(_ edits: PlayerEdits, actionName: String) {
         cancelEditCommit()
         let current = currentEdits
@@ -127,7 +125,6 @@ extension PhoneSession {
         registerUndo(restoring: current, actionName: actionName)
     }
 
-    /// Takes the current state as the unedited original and drops undo history (new file).
     func rebaselineEdits() {
         cancelEditCommit()
         let edits = currentEdits
@@ -148,7 +145,6 @@ extension PhoneSession {
         cleanEdits = edits
     }
 
-    /// Removes the trim as an undoable edit.
     func revertTrim() {
         guard !isTrimming, player.editRange != nil else { return }
         player.setEditRange(nil)
@@ -258,7 +254,6 @@ extension PhoneSession {
             allowsSave: true))
     }
 
-    /// Closes the document, asking first when there are unsaved edits.
     func requestClose() {
         if openingNetwork { closeDocument?(); return }
         guard !busy, editPrompt == nil else { return }
@@ -290,7 +285,6 @@ extension PhoneSession {
         requestSavePanel?()
     }
 
-    /// Marks the edits clean only when the finished save wrote them.
     func markSaved(edits: PlayerEdits, baseline: PlayerEdits, duration: Double, exported: ExportSettings) {
         guard edits.matches(exported: exported, baseline: baseline, duration: duration) else { return }
         cleanEdits = edits
@@ -306,7 +300,6 @@ extension PhoneSession {
             secondarySubtitles: Preferences.subtitleAppearance(secondary: true))
     }
 
-    /// Applies the current Settings defaults to newly loaded media and starts from them.
     func resetDefaultsForLoadedMedia() {
         let defaults = currentAppliedDefaults()
         player.pictureAdjustments.processing = defaults.processing
@@ -318,6 +311,7 @@ extension PhoneSession {
 
     func observeDefaultsIfNeeded() {
         guard defaultsObserver == nil else { return }
+        applyStemSettingsIfChanged()
         defaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -334,6 +328,14 @@ extension PhoneSession {
         }
     }
 
+    func applyStemSettingsIfChanged() {
+        let settings = "\(StemPreferences.isEnabled)#\(StemPreferences.modelName ?? "")"
+        guard settings != appliedStemSettings else { return }
+        appliedStemSettings = settings
+        let player = player
+        Task { await StemPreferences.apply(to: player) }
+    }
+
     func applyDefaultsChange() {
         let profiles = Preferences.processingProfiles
         if let id = activeProfileID, !profiles.contains(where: { $0.id == id }) {
@@ -343,6 +345,7 @@ extension PhoneSession {
         let old = appliedDefaults
         appliedDefaults = new
         defaultsRevision &+= 1
+        applyStemSettingsIfChanged()
 
         var picture = player.pictureAdjustments
         picture.processing = SettingsMerge.merge(picture.processing, from: old.processing, to: new.processing)
@@ -359,8 +362,7 @@ extension PhoneSession {
         if secondary != player.secondarySubtitleAppearance { player.secondarySubtitleAppearance = secondary }
     }
 
-    /// Moves saved, loaded and newest-undo snapshots with a defaults change, so Settings options
-    /// don't count as edits.
+    /// Shifts saved/loaded/newest-undo snapshots with a defaults change so Settings options don't count as edits.
     func shiftEditSnapshots(from old: AppliedDefaults, to new: AppliedDefaults) {
         func editableProcessing(_ processing: VideoProcessingSettings) -> VideoProcessingSettings {
             var picture = VideoPictureAdjustments()

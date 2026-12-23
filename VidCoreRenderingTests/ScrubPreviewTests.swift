@@ -2,10 +2,7 @@ import CoreVideo
 import XCTest
 @testable import VidCoreEngine
 
-/// Scrub previews (skipping unreferenced pictures or not) must show exactly what a discrete
-/// seek shows, and match full scrub decodes. Fixtures have keyframes every second and
-/// unreferenced pictures: `hevc-eac3` (open-GOP CRAs/TRAIL_N/RASL), `h264-nonref-b` (non-ref
-/// B-frames), `hevc-temporal-layers` (sub-layer non-ref), `av1-hierarchical` (top-layer refresh-free).
+/// Scrub previews must match a discrete seek and full decode; fixtures have 1 s keyframes and unreferenced pictures.
 @MainActor
 final class ScrubPreviewTests: XCTestCase {
     /// Jumps across the file, out of order, including times just before a keyframe and one on it.
@@ -40,7 +37,7 @@ final class ScrubPreviewTests: XCTestCase {
         }
     }
 
-    func testSurfaceScrubRateIsSymmetricAndIndependentOfEventFrequency() {
+    func testScrubRateIsSymmetricAndIndependentOfEventFrequency() {
         for limit in [4.0, 9.0] {
             for hz in [60.0, 120.0] {
                 for speed in [-1200.0, -100, -20, 20, 100, 1200] {
@@ -63,7 +60,7 @@ final class ScrubPreviewTests: XCTestCase {
         }
     }
 
-    func testSurfaceFlingDecaysInBothDirectionsAndStopsAtTheSameDistance() throws {
+    func testFlingDecaysInBothDirectionsAndStopsAtTheSameDistance() throws {
         XCTAssertNil(SurfaceFling(rate: 0.1))
         XCTAssertNil(SurfaceFling(rate: .nan))
         for limit in [4.0, 7.0] {
@@ -93,126 +90,11 @@ final class ScrubPreviewTests: XCTestCase {
         _ = first.advance(by: 0.2, limit: 6)
         let second = try XCTUnwrap(SurfaceFling(rate: 8, carrying: first.remaining))
         XCTAssertEqual(second.remaining, first.remaining + 8 * SurfaceFling.reach, accuracy: 1e-9)
-        // One large flick reaches the cap; another renews it.
         let large = try XCTUnwrap(SurfaceFling(rate: 35))
         XCTAssertEqual(large.remaining, SurfaceFling.maximum)
         XCTAssertEqual(try XCTUnwrap(SurfaceFling(rate: 35, carrying: first.remaining)).remaining, SurfaceFling.maximum)
-        // A flick the other way starts afresh.
         let reversed = try XCTUnwrap(SurfaceFling(rate: -12, carrying: first.remaining))
         XCTAssertEqual(reversed.remaining, -12 * SurfaceFling.reach, accuracy: 1e-9)
-    }
-
-    func testSurfaceClockStopsAtInputAndTurnsWithoutOvershooting() {
-        let now = ContinuousClock.now
-        var window = SurfaceWindow(time: 1, fps: 24)
-        window.move(to: 1, now: now)
-        window.move(to: 1.08, now: now + .milliseconds(20))
-        XCTAssertEqual(window.position(at: now + .milliseconds(30)), 1.04, accuracy: 0.001)
-        XCTAssertEqual(window.position(at: now + .milliseconds(80)), 1.08)
-        window.move(to: 1.02, now: now + .milliseconds(90))
-        XCTAssertTrue(window.backwards)
-        XCTAssertEqual(window.position(at: now + .milliseconds(90)), 1.02)
-    }
-
-    func testSurfaceWindowRetainsBothSidesAndDoesNotBridgeHoles() async throws {
-        let decoder = try MediaDecoder(url: try fixture())
-        defer { decoder.close() }
-        let picture = try await decoder.seek(to: 1)
-        let first = try XCTUnwrap(picture)
-        let time = first.presentationTime
-        var window = SurfaceWindow(time: time, fps: 24)
-        window.insert([first, first.retimed(by: -0.25), first.retimed(by: 1.0 / 24)])
-        XCTAssertEqual(window.coverage()?.lowerBound, time)
-        XCTAssertNil(window.picture(at: time - 0.12))
-        window.insert((1...5).map { first.retimed(by: -Double($0) / 24) })
-        XCTAssertEqual(window.coverage()?.lowerBound, time - 0.25)
-        window.move(to: time - 0.1)
-        XCTAssertNotNil(window.picture(at: window.target))
-        XCTAssertEqual(window.neighbours(of: time).map(\.presentationTime), [time - 1.0 / 24, time - 2.0 / 24])
-        window.move(to: time + 0.04)
-        XCTAssertNotNil(window.picture(at: window.target))
-        XCTAssertEqual(window.neighbours(of: time).map(\.presentationTime), [time + 1.0 / 24])
-    }
-
-    func testSurfaceWindowBalancesSeedBeforeMotionBegins() async throws {
-        let decoder = try MediaDecoder(url: try fixture())
-        defer { decoder.close() }
-        let picture = try await decoder.seek(to: 1)
-        let first = try XCTUnwrap(picture)
-        let time = first.presentationTime
-        let frameBytes = MediaDecoder.DecodedScrubSession.bufferSize(first.pixelBuffer)
-        var window = SurfaceWindow(time: time + 0.5 / 24, fps: 24)
-        let seed = (-6...6).map { first.retimed(by: Double($0) / 24) }
-        window.insert(seed, byteLimit: frameBytes * 8)
-        XCTAssertEqual(window.forwardBatch, 2)
-        XCTAssertEqual(window.forwardLead, 2.0 / 24, accuracy: 0.001)
-        let before = window.frames.filter { $0.presentationTime < time - 0.005 }.count
-        let after = window.frames.filter { $0.presentationTime > time + 0.005 }.count
-        XCTAssertGreaterThanOrEqual(before, 3)
-        XCTAssertGreaterThanOrEqual(after, 3)
-    }
-
-    func testSurfaceGestureNeverRunsAheadOfDecodedPictures() async throws {
-        let decoder = try MediaDecoder(url: try fixture())
-        defer { decoder.close() }
-        let picture = try await decoder.seek(to: 1)
-        let first = try XCTUnwrap(picture)
-        let time = first.presentationTime
-        let scrub = try XCTUnwrap(SurfaceScrub(decoder: decoder, time: time))
-        let step = scrub.window.step
-        let now = ContinuousClock.now
-        // Nothing decoded yet: hold.
-        XCTAssertEqual(scrub.reachable(time + 0.5, from: time, now: now), time)
-        scrub.window.insert((0...5).map { first.retimed(by: Double($0) * step) })
-        // Forward and back, stop just short of the picture after each edge.
-        XCTAssertEqual(scrub.reachable(time + 1, from: time, now: now), time + 5.9 * step, accuracy: 1e-6)
-        XCTAssertEqual(scrub.reachable(time + 0.1, from: time, now: now), time + 0.1)
-        let behind = scrub.reachable(time - 1, from: time, now: now)
-        XCTAssertEqual(behind, time - 0.9 * step, accuracy: 1e-6)
-        // A preceding block with a hole in between is not crossed.
-        scrub.window.insert((0...3).map { first.retimed(by: -0.5 + Double($0) * step) })
-        scrub.window.move(to: behind)
-        XCTAssertEqual(scrub.reachable(time - 1, from: behind, now: now), behind)
-        XCTAssertEqual(scrub.reachable(time - 1, from: behind, now: now + .milliseconds(500)), behind)
-        // A position that stays held lets go rather than sticking.
-        XCTAssertEqual(scrub.reachable(time - 1, from: behind, now: now + .milliseconds(800)), time - 1)
-    }
-
-    func testSurfaceTurnStopsAtVisiblePictureThenSettlesOnHeldTarget() async throws {
-        let decoder = try MediaDecoder(url: try fixture())
-        defer { decoder.close() }
-        let picture = try await decoder.seek(to: 1)
-        let visible = try XCTUnwrap(picture)
-        let next = visible.retimed(by: 1.0 / 24)
-        let pending = visible.retimed(by: 2.0 / 24)
-        var window = SurfaceWindow(time: pending.presentationTime, fps: 24)
-        window.insert([visible, next, pending])
-        window.move(to: next.presentationTime, now: .now - .seconds(1))
-        var state = MetalVideoPresenter.State()
-        state.current = pending
-        state.surfaceWindow = window
-        state.turnPicture = (visible.presentationTime, .now + .seconds(1))
-        XCTAssertTrue(state.advanceScrub())
-        XCTAssertEqual(state.current?.presentationTime, visible.presentationTime)
-        state.turnPicture = (visible.presentationTime, .now - .seconds(1))
-        XCTAssertTrue(state.advanceScrub())
-        XCTAssertEqual(state.current?.presentationTime, next.presentationTime)
-        XCTAssertNil(state.turnPicture)
-    }
-
-    func testPausedSeekProvidesRecentPicturesWithoutChangingTheTarget() async throws {
-        let decoder = try MediaDecoder(url: try fixture())
-        defer { decoder.close() }
-        let expected = try await decoder.seek(to: 1.75)
-        let seek = try await decoder.seekWithHistory(to: 1.75, keepHistory: true)
-        let target = try XCTUnwrap(seek.frame)
-        XCTAssertEqual(target.presentationTime, expected?.presentationTime)
-        XCTAssertEqual(seek.previous.count, 4)
-        let times = seek.previous.map(\.presentationTime)
-        XCTAssertEqual(times, times.sorted())
-        XCTAssertTrue(times.allSatisfy { $0 < target.presentationTime })
-        let ordinary = try await decoder.seekWithHistory(to: 1.75, keepHistory: false)
-        XCTAssertTrue(ordinary.previous.isEmpty)
     }
 
     func testPointerHistoryDetectsTurnsAndMovement() {
@@ -233,7 +115,7 @@ final class ScrubPreviewTests: XCTestCase {
         defer { decoder.close() }
         let sought = try await decoder.seek(to: 1)
         let picture = try XCTUnwrap(sought)
-        let player = MediaPlayer()
+        let player = MediaPlayer.muted()
         XCTAssertTrue(player.shouldDisplayScrubProgress(picture, toward: 1.25, replacing: nil))
         XCTAssertTrue(player.shouldDisplayScrubProgress(picture, toward: 1.25, replacing: 0.5))
         XCTAssertFalse(player.shouldDisplayScrubProgress(picture, toward: 1.25, replacing: 1.1))
@@ -244,12 +126,25 @@ final class ScrubPreviewTests: XCTestCase {
         defer { decoder.close() }
         let frame = try await decoder.seek(to: 1)
         let picture = try XCTUnwrap(frame)
-        let player = MediaPlayer()
+        let player = MediaPlayer.muted()
         player.sliderRequests.append(3)
         player.sliderRequests.append(2)
         XCTAssertTrue(player.shouldDisplayScrubProgress(picture, toward: 2, replacing: 0))
         player.sliderRequests.notePreview(composited: false)
         XCTAssertFalse(player.shouldDisplayScrubProgress(picture, toward: 2, replacing: 0))
+    }
+
+    func testReversePreviewsDoNotFallShortOfThePointer() async throws {
+        let decoder = try MediaDecoder(url: try fixture())
+        defer { decoder.close() }
+        let frame = try await decoder.seek(to: 1)
+        let picture = try XCTUnwrap(frame)
+        let player = MediaPlayer.muted()
+        player.sliderRequests.append(3)
+        player.sliderRequests.append(2)
+        player.sliderRequests.notePreview(composited: false)
+        XCTAssertFalse(player.shouldDisplayScrubProgress(picture, toward: 2, replacing: 3))
+        XCTAssertTrue(player.shouldDisplayScrubProgress(picture, toward: 1, replacing: 3))
     }
 
     func testCompositeCoalescingResetsOnTurn() {
@@ -396,8 +291,7 @@ final class ScrubPreviewTests: XCTestCase {
         XCTAssertGreaterThan(skippedPictures, 0, "\(run): no picture was skipped")
     }
 
-    /// An open-GOP H.264 keyframe is not an IDR and leaves the decoded picture buffer alone; a
-    /// decoder reused after a jump must still show what a fresh decoder shows.
+    /// An open-GOP H.264 keyframe is not an IDR, so a reused decoder must still match a fresh one after jumps.
     func testReusedDecoderMatchesAFreshOneAfterJumpsInOpenGOPH264() async throws {
         let reused = try MediaDecoder(url: try fixture("h264-nonref-b"))
         defer { reused.close() }
@@ -413,6 +307,34 @@ final class ScrubPreviewTests: XCTestCase {
             XCTAssertEqual(try samples(try XCTUnwrap(soughtFrame).pixelBuffer), expected, "seek to \(target)")
             let preview = try await preview(stepper, session, target, skipping: false, "scrub to \(target)")
             XCTAssertEqual(try samples(preview.pixelBuffer), expected, "scrub to \(target)")
+        }
+    }
+
+    /// Leading pictures after an open-GOP keyframe refer to pictures a jump never decoded.
+    func testPicturesKeepComingAfterAJumpToAnOpenGOPKeyframeWithLeadingPictures() async throws {
+        let sequential = try MediaDecoder(url: try fixture("h264-open-gop"))
+        defer { sequential.close() }
+        var expected: [(time: Double, pixels: Data)] = []
+        while expected.count < 100, let packet = try await sequential.demuxNextPacket() {
+            for case .video(let frame) in await sequential.decodePacket(packet) {
+                expected.append((frame.sourcePresentationTime, try samples(frame.pixelBuffer)))
+            }
+        }
+
+        for target in [1.0, 1.2, 3.0] {
+            let decoder = try MediaDecoder(url: try fixture("h264-open-gop"))
+            defer { decoder.close() }
+            let soughtFrame = try await decoder.seek(to: target)
+            var pictures = [try XCTUnwrap(soughtFrame)] + decoder.consumePendingSeekVideoFrames()
+            while pictures.count < 15, let packet = try await decoder.demuxNextPacket() {
+                for case .video(let frame) in await decoder.decodePacket(packet) { pictures.append(frame) }
+            }
+            XCTAssertGreaterThanOrEqual(pictures.count, 15, "seek to \(target)")
+            for picture in pictures {
+                let time = picture.sourcePresentationTime
+                let match = try XCTUnwrap(expected.first { abs($0.time - time) < 0.001 }, "no picture at \(time)")
+                XCTAssertEqual(try samples(picture.pixelBuffer), match.pixels, "picture at \(time) after \(target)")
+            }
         }
     }
 
@@ -436,7 +358,6 @@ final class ScrubPreviewTests: XCTestCase {
         XCTAssertNil(decoder.releasePreview(session, at: 3.37, displayedPTS: jumped.sourcePresentationTime))
         XCTAssertNil(decoder.releasePreview(session, at: 3.49, displayedPTS: nil))
 
-        // Steady motion after the jump decodes every picture again, and shows the right one.
         let reference = try MediaDecoder(url: try fixture())
         defer { reference.close() }
         let referenceSession = try XCTUnwrap(reference.makeScrubSession())
@@ -449,7 +370,6 @@ final class ScrubPreviewTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(session.activeSegment).isSparse)
     }
 
-    /// Refines until the preview settles on a picture for `target`.
     private func preview(
         _ decoder: MediaDecoder, _ session: MediaDecoder.DecodedScrubSession, _ target: Double,
         skipping: Bool, _ label: String

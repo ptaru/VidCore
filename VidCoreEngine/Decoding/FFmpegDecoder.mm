@@ -4,6 +4,7 @@
 #undef AVMediaType
 extern "C" {
 #include <libavutil/hdr_dynamic_metadata.h>
+#include <libavutil/opt.h>
 }
 #include <algorithm>
 #include <cmath>
@@ -73,8 +74,7 @@ static uint16_t nitsToPQ12(double nits) {
 
 @implementation FFmpegVideoInfo
 - (BOOL)isHDR {
-  // AVCOL_TRC_SMPTE2084 = 16 (PQ/HDR10)
-  // AVCOL_TRC_ARIB_STD_B67 = 18 (HLG)
+  // AVCOL_TRC_SMPTE2084 (16, PQ/HDR10), AVCOL_TRC_ARIB_STD_B67 (18, HLG).
   return _colorTransfer == 16 || _colorTransfer == 18;
 }
 @end
@@ -161,24 +161,21 @@ typedef NS_ENUM(NSInteger, DolbyVisionResidual) {
 @property(nonatomic, assign) enum AVPixelFormat hwPixelFormat;
 @property(nonatomic, strong) PixelFormatConverter *pixelFormatConverter;
 @property(nonatomic, strong, nullable) DolbyVisionEnhancementDecoder *enhancementDecoder;
-/// The video stream's codec and configuration record, for either decoding path.
+/// Video stream codec ID and extradata, for either path.
 @property(nonatomic, assign) int videoCodecID;
 @property(nonatomic, copy, nullable) NSData *videoExtradata;
-/// Base pictures in output order, held until their enhancement picture is decoded; nil
-/// unless this decoder presents a P7 enhancement layer.
+/// Output-order base pictures awaiting P7 enhancement pairing; nil unless presenting EL.
 @property(nonatomic, strong, nullable) NSMutableArray<FFmpegVideoFrame *> *pendingBasePictures;
 @property(nonatomic, assign) int64_t nextPictureID;
 @property(nonatomic, assign) BOOL usesMELCompatibility;
 @property(nonatomic, assign) BOOL preferHDR10Plus;
 @property(nonatomic, copy, nullable) NSData *enhancementExtradata;
-/// The stream's enhancement layer: unknown, minimal or full.
 @property(nonatomic, assign) DolbyVisionResidual enhancementLayerKind;
 @property(nonatomic, assign) int minimalLayerPictures;
 @property(nonatomic, copy, nullable) NSData *lastProfile7RPU;
 @property(nonatomic, assign) int borrowedProfile7RPUs;
 @property(nonatomic, copy, nullable) NSData *streamAmbientViewingEnvironment;
 
-// Time base for decode-only mode (when formatContext is NULL)
 @property(nonatomic, assign) int32_t videoTimeBaseNum;
 @property(nonatomic, assign) int32_t videoTimeBaseDen;
 @property(nonatomic, assign) int32_t audioTimeBaseNum;
@@ -285,8 +282,7 @@ static enum AVPixelFormat get_hw_format(AVCodecContext *ctx,
 #pragma mark - FFmpegDecoder Implementation
 
 @implementation FFmpegDecoder {
-  /// AV1 sequence state for skipping unreferenced temporal units; created on first use and
-  /// touched only by isUnreferencedVideoPacket: on the owning decoder actor.
+  /// AV1 skip state; created lazily and decoder-actor-only like isUnreferencedVideoPacket:.
   FFmpegAV1ReferenceTracker *_av1References;
   SoftwareFramePool *_softwarePool;
   Dav1dPlaybackDecoder *_dav1d;
@@ -300,12 +296,14 @@ static enum AVPixelFormat get_hw_format(AVCodecContext *ctx,
   NSDictionary *_vtDecoderSpecification;
   NSDictionary *_vtImageAttributes;
   int _vtCodecID;
-  /// H.264 only: avcC NAL length size, and whether a flush left the session holding stale
-  /// references; both owned by the decoder actor.
+  /// H.264 only: avcC NAL length size and stale-reference flag after flush; decoder-actor-owned.
   int _vtH264NALLengthSize;
   BOOL _vtH264ReferencesStale;
-  /// Set under `_vtMutex` when a frame reports `kVTInvalidSessionErr`; iOS tears down
-  /// hardware sessions in the background and the next packet replaces it.
+  /// The session holds no H.264 pictures yet: it is new, so its first packet may be a non-IDR entry.
+  BOOL _vtH264SessionIsEmpty;
+  /// PTS of a new session's non-IDR entry picture while its leading pictures can follow, else NaN.
+  double _vtH264EntryTime;
+  /// Set under `_vtMutex` on kVTInvalidSessionErr (iOS background teardown); next packet replaces session.
   BOOL _vtSessionInvalidated;
   CMVideoFormatDescriptionRef _vtFormatDesc;
   NSMutableArray<FFmpegVideoFrame *> *_vtOutputFrames;
@@ -320,9 +318,7 @@ static enum AVPixelFormat get_hw_format(AVCodecContext *ctx,
   /// The stream's chroma siting, or NULL when it does not signal one.
   CFStringRef _vtChromaLocation;
   int _vtHEVCNALLengthSize;
-  // Last HDR10+ summary in decode order: many encodes carry ST 2094-40 only on IRAPs, so
-  // later pictures keep it until a new one or a flush. Owned by the decode/flush thread like
-  // `_lastProfile7RPU`.
+  // Last HDR10+ summary, carried from IRAP-only ST 2094-40 until next or flush; decode/flush-thread-owned.
   BOOL _hasCarriedHDR10Plus;
   double _carriedHDR10PlusPeakNits;
   double _carriedHDR10PlusAverageNits;
@@ -330,7 +326,6 @@ static enum AVPixelFormat get_hw_format(AVCodecContext *ctx,
   DolbyVisionRPUParser *_vtRPUParser;
   /// Profile 5 decoded as Dolby Vision HEVC, which VideoToolbox tags itself.
   BOOL _vtNativeProfile5;
-  /// Whether the live VideoToolbox session uses a hardware decoder rather than its software one.
   BOOL _vtHardwareAccelerated;
   /// MPEG-2 sequence and picture header state, owned by the decoder actor.
   MPEG2SequenceInfo _mpeg2Sequence;
@@ -579,7 +574,6 @@ static enum AVPixelFormat get_hw_format(AVCodecContext *ctx,
   [self close];
 }
 
-/// The VideoToolbox codec type for codecs FFmpeg can hand to VideoToolbox, or 0.
 static CMVideoCodecType videoToolboxCodecType(enum AVCodecID codecID) {
   switch (codecID) {
   case AV_CODEC_ID_H263: return kCMVideoCodecType_H263;
@@ -596,9 +590,7 @@ static CMVideoCodecType videoToolboxCodecType(enum AVCodecID codecID) {
 }
 
 - (BOOL)initHardwareDecoder:(const AVCodec *)codec error:(NSError **)error {
-  // FFmpeg's hwaccel runs at the first get_format call and silently falls back to software
-  // if it fails; ask VideoToolbox up front so unsupported codecs (MPEG-2 on Apple silicon)
-  // are decoded and reported as software from the start.
+  // FFmpeg hwaccel silently falls back to software; ask VT up front so unsupported codecs (MPEG-2) run as software.
   CMVideoCodecType vtCodec = videoToolboxCodecType(codec->id);
   if (vtCodec == 0 || !VTIsHardwareDecodeSupported(vtCodec)) {
     return NO;
@@ -651,8 +643,7 @@ static NSData *dolbyVisionConfigurationAtom(NSData *recordData) {
   return [NSData dataWithBytes:body length:sizeof(body)];
 }
 
-/// Core Video chroma location for an `AVChromaLocation`, or NULL when unspecified.
-/// VideoToolbox leaves siting untagged without it; system renderer and Metal then assume left.
+/// Core Video chroma location for AVChromaLocation (NULL if unspecified); VT leaves siting untagged.
 static CFStringRef chromaLocationAttachment(int location) {
   switch (location) {
   case AVCHROMA_LOC_LEFT: return kCVImageBufferChromaLocation_Left;
@@ -694,9 +685,8 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
   }
 
   int doviProfile = [config[@"doviProfile"] intValue];
-  // Profile 5 decodes as Dolby Vision HEVC so VideoToolbox attaches RPU/PQ tags for the system
-  // renderer; reshaping is resolved here from in-band RPUs. Profile 7 decodes base as plain HEVC
-  // (EL/RPU NALs skipped) with DolbyVisionEnhancementDecoder for EL; profile 8/PQ HDR10+ use MediaCore.
+  // Profile 5 decodes as Dolby Vision HEVC (VT tags RPU/PQ; reshaping from in-band RPUs); Profile 7
+  // decodes base as plain HEVC with DolbyVisionEnhancementDecoder; profile 8/PQ HDR10+ use MediaCore.
   NSData *dolbyVisionAtom = nil;
   if (doviProfile == 7) {
     if (videoCodecId != AV_CODEC_ID_HEVC) return NO;
@@ -914,6 +904,8 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
       ? FFmpegH264NALLengthSize((const uint8_t *)videoExtradata.bytes, videoExtradata.length)
       : 0;
   _vtH264ReferencesStale = NO;
+  _vtH264SessionIsEmpty = YES;
+  _vtH264EntryTime = NAN;
   _vtSessionInvalidated = NO;
   _vtOutputFrames = [NSMutableArray array];
   _vtGeneration = 0;
@@ -939,9 +931,8 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
   return YES;
 }
 
-/// VideoToolbox keeps an H.264 session's decoded picture buffer across a flush and only an IDR
-/// clears it. After jumping to an open-GOP I picture stale references shift following reference
-/// lists, so the first packet after a flush gets a new session unless IDR; HEVC/AV1 name refs.
+/// VideoToolbox keeps H.264 DPB across flush; only IDR clears it. After an open-GOP I picture, stale refs
+/// shift lists, so first post-flush packet gets a new session unless IDR (HEVC/AV1 name refs).
 - (void)resetStaleVTReferencesBeforePacket:(FFmpegDemuxerPacket *)packetData {
   if (!_vtH264ReferencesStale) return;
   _vtH264ReferencesStale = NO;
@@ -953,8 +944,7 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
   [self replaceVTSession];
 }
 
-/// Swaps in a new session with the same format and attributes; NO (keeping the old session)
-/// if VideoToolbox cannot create one.
+/// Swaps in a new session with same format/attributes; NO (keeping old) if creation fails.
 - (BOOL)replaceVTSession {
   VTDecompressionSessionRef session = NULL;
   const OSStatus status = VTDecompressionSessionCreate(
@@ -973,11 +963,32 @@ static BOOL isHardwareDecodeEnabledForCodec(enum AVCodecID codecID,
   VTDecompressionSessionInvalidate(_vtSession);
   CFRelease(_vtSession);
   _vtSession = session;
+  _vtH264SessionIsEmpty = YES;
+  _vtH264EntryTime = NAN;
   if (_vtCodecID == AV_CODEC_ID_MPEG2VIDEO) {
     _mpeg2HeaderState = MPEG2DefaultHeaderState(_mpeg2Sequence);
     _vtMPEG2NeedsSequencePrefix = YES;
   }
   return YES;
+}
+
+/// Leading pictures of an open-GOP keyframe are shown before it and refer to the GOP before it. A new
+/// session never decoded that, and VideoToolbox then drops every picture up to the next IDR.
+- (BOOL)isUndecodableLeadingPacket:(FFmpegDemuxerPacket *)packetData {
+  if (_vtH264NALLengthSize <= 0) return NO;
+  if (_vtH264SessionIsEmpty) {
+    _vtH264SessionIsEmpty = NO;
+    NSData *data = packetData.data;
+    if (packetData.isKeyframe &&
+        !FFmpegH264AccessUnitIsIDR((const uint8_t *)data.bytes, data.length, _vtH264NALLengthSize)) {
+      _vtH264EntryTime = packetData.presentationTime;
+    }
+    return NO;
+  }
+  if (packetData.presentationTime < _vtH264EntryTime) return YES;
+  // Leading pictures precede every trailing picture in decode order.
+  _vtH264EntryTime = NAN;
+  return NO;
 }
 
 static CMBlockBufferRef CreateCopiedBlockBuffer(NSData *data) CF_RETURNS_RETAINED {
@@ -1010,9 +1021,14 @@ static CMBlockBufferRef CreateCopiedBlockBuffer(NSData *data) CF_RETURNS_RETAINE
     if ([self replaceVTSession]) _vtH264ReferencesStale = NO;
   }
   [self resetStaleVTReferencesBeforePacket:packetData];
+  if ([self isUndecodableLeadingPacket:packetData]) return;
 
   const BOOL isMPEG2 = _vtCodecID == AV_CODEC_ID_MPEG2VIDEO;
   NSData *payload = packetData.data;
+  // A trimmed picture is still decoded for those that refer to it.
+  const BOOL discard = packetData.isDiscarded;
+  const VTDecodeFrameFlags decodeFlags = kVTDecodeFrame_EnableAsynchronousDecompression
+      | (discard ? kVTDecodeFrame_DoNotOutputFrame : 0);
   MPEG2PacketInfo mpeg2Packet = {};
   BOOL prefixed = NO;
   if (isMPEG2 && payload.length > 0) {
@@ -1085,8 +1101,7 @@ static CMBlockBufferRef CreateCopiedBlockBuffer(NSData *data) CF_RETURNS_RETAINE
   const auto *parsedMetadata = static_cast<const AVDOVIMetadata *>(rpuMetadata.bytes);
   const BOOL nativeProfile5 = _vtNativeProfile5;
 
-  // Profile 7 is resolved here in decode order as FFmpeg's decoder would; the output handler
-  // only adds the picture.
+  // Resolve Profile 7 here in decode order as FFmpeg does; output handler only adds the picture.
   FFmpegVideoFrame *profile7Frame = nil;
   if (_videoInfo.doviProfile == 7) {
     profile7Frame = [[FFmpegVideoFrame alloc] init];
@@ -1096,7 +1111,7 @@ static CMBlockBufferRef CreateCopiedBlockBuffer(NSData *data) CF_RETURNS_RETAINE
     }
     [self borrowProfile7RPUForFrame:profile7Frame];
     int64_t pictureID = 0;
-    if (_pendingBasePictures) {
+    if (_pendingBasePictures && !discard) {
       pictureID = ++_nextPictureID;
       profile7Frame.pictureID = pictureID;
     }
@@ -1113,7 +1128,7 @@ static CMBlockBufferRef CreateCopiedBlockBuffer(NSData *data) CF_RETURNS_RETAINE
   VTDecompressionOutputHandler handler =
       ^(OSStatus frameStatus, VTDecodeInfoFlags outputFlags, CVImageBufferRef imageBuffer,
         CMTime presentationTimeStamp, CMTime presentationDuration) {
-        if (frameStatus == noErr && imageBuffer != NULL && !(outputFlags & kVTDecodeInfo_FrameDropped)) {
+        if (!discard && frameStatus == noErr && imageBuffer != NULL && !(outputFlags & kVTDecodeInfo_FrameDropped)) {
           CVPixelBufferRef pixelBuffer = (CVPixelBufferRef)CVBufferRetain(imageBuffer);
           CFStringRef chromaLocation = self->_vtChromaLocation;
           if (chromaLocation && !CVBufferHasAttachment(pixelBuffer, kCVImageBufferChromaLocationTopFieldKey)) {
@@ -1204,7 +1219,7 @@ static CMBlockBufferRef CreateCopiedBlockBuffer(NSData *data) CF_RETURNS_RETAINE
         }
       };
   OSStatus decodeStatus = VTDecompressionSessionDecodeFrameWithOutputHandler(
-      _vtSession, sampleBuffer, kVTDecodeFrame_EnableAsynchronousDecompression, &infoFlags, handler);
+      _vtSession, sampleBuffer, decodeFlags, &infoFlags, handler);
   if (decodeStatus == kVTInvalidSessionErr) {
     os_log(decoder_log(), "VideoToolbox session was invalidated; replacing it and retrying");
     if ([self replaceVTSession]) {
@@ -1215,7 +1230,7 @@ static CMBlockBufferRef CreateCopiedBlockBuffer(NSData *data) CF_RETURNS_RETAINE
       }
       infoFlags = 0;
       decodeStatus = VTDecompressionSessionDecodeFrameWithOutputHandler(
-          _vtSession, sampleBuffer, kVTDecodeFrame_EnableAsynchronousDecompression, &infoFlags, handler);
+          _vtSession, sampleBuffer, decodeFlags, &infoFlags, handler);
     }
   }
   CFRelease(sampleBuffer);
@@ -1252,8 +1267,7 @@ static CMBlockBufferRef CreateCopiedBlockBuffer(NSData *data) CF_RETURNS_RETAINE
   return frames;
 }
 
-/// Holds direct VideoToolbox base pictures in output order until their enhancement pictures
-/// are paired with them.
+/// Holds direct VT base pictures in output order until paired with enhancement pictures.
 - (nullable NSArray<FFmpegVideoFrame *> *)pairVTOutputFrames:(nullable NSArray<FFmpegVideoFrame *> *)frames
                                                     draining:(BOOL)draining {
   if (!_pendingBasePictures) return frames;
@@ -1457,8 +1471,7 @@ static CMBlockBufferRef CreateCopiedBlockBuffer(NSData *data) CF_RETURNS_RETAINE
   _softwarePool.allowsPrivateFormats = _nativePlanarPlayback;
   if (!_directSoftwarePictures) return;
   _softwarePool.streamFullRange = context->color_range == AVCOL_RANGE_JPEG;
-  // Only playback opts in; keep the FFmpeg wrapper for Dolby Vision, export, AirPlay, or if
-  // the native context cannot be opened.
+  // Only playback opts in; other consumers keep FFmpeg wrapper (DoVi, export, AirPlay, or open failure).
   if (_nativePlanarPlayback && context->codec_id == AV_CODEC_ID_AV1)
     _dav1d = [[Dav1dPlaybackDecoder alloc] initWithPool:_softwarePool
                                                  frameRate:_nominalFrameRate
@@ -1516,8 +1529,7 @@ static CMBlockBufferRef CreateCopiedBlockBuffer(NSData *data) CF_RETURNS_RETAINE
   BOOL discard = (_codecContext->flags & AV_CODEC_FLAG_COPY_OPAQUE) &&
                  (pkt->flags & AV_PKT_FLAG_DISCARD);
   if (_pendingBasePictures || discard) {
-    // Both decoders carry the access unit's identity to output pictures regardless of reorder
-    // delay, so each base picture finds its partner.
+    // Both decoders carry AU identity to output pictures through reorder delay for EL pairing.
     int64_t pictureID = 0;
     av_buffer_unref(&pkt->opaque_ref);
     pkt->opaque_ref = av_buffer_alloc(sizeof(int64_t));
@@ -1631,8 +1643,7 @@ static constexpr NSUInteger kMaximumPendingBasePictures = 8;
     if (pixels) {
       base.enhancementPixelBuffer = pixels;
     } else {
-      // No residual for this picture; its RPU keeps the source mapping so the base layer
-      // still presents as Dolby Vision.
+      // No residual: RPU keeps source mapping so base still presents as Dolby Vision.
       base.enhancementMetadata = nil;
       base.enhancementRPU = nil;
     }
@@ -1692,6 +1703,9 @@ static constexpr NSUInteger kMaximumPendingBasePictures = 8;
 
 - (nullable NSArray<FFmpegAudioFrame *> *)decodeAudioPacketWithAllFramesAV:
     (AVPacket *)pkt {
+  // libavcodec applies Dolby compression unless told otherwise; the decoder reads this per frame.
+  if (_audioCodecContext->codec_id == AV_CODEC_ID_AC3 || _audioCodecContext->codec_id == AV_CODEC_ID_EAC3)
+    av_opt_set_double(_audioCodecContext->priv_data, "drc_scale", _reducesLoudSounds ? 1.0 : 0.0, 0);
   if (avcodec_send_packet(_audioCodecContext, pkt) < 0) {
     return nil;
   }
@@ -1824,8 +1838,7 @@ static constexpr NSUInteger kMaximumPendingBasePictures = 8;
         uint8_t *srcData = rect->data[0];
         int srcLinesize = rect->linesize[0];
         uint32_t *palette =
-            (uint32_t *)rect->data[1]; // AVPacket usually provides
-                                       // palette in data[1] for bitmaps
+            (uint32_t *)rect->data[1]; // AVPacket palettes live in data[1].
 
         if (w > 0 && h > 0 && w <= 16384 && h <= 16384 &&
             rect->nb_colors > 0 && palette && srcData && srcLinesize >= w) {
@@ -1833,7 +1846,6 @@ static constexpr NSUInteger kMaximumPendingBasePictures = 8;
           uint8_t *rgbaData = (uint8_t *)malloc(dataSize);
 
           if (rgbaData) {
-            // Paletted image (e.g. DVD/VobSub or PGS).
             for (int y = 0; y < h; y++) {
               for (int x = 0; x < w; x++) {
                 uint8_t colorIndex = srcData[(size_t)y * (size_t)srcLinesize + (size_t)x];
@@ -1921,7 +1933,6 @@ static constexpr NSUInteger kMaximumPendingBasePictures = 8;
   if (!_codecContext) {
     return;
   }
-  // Send NULL packet to signal end of stream, flushing remaining buffered frames.
   [self sendVideoPacket:NULL];
 }
 
@@ -2048,6 +2059,7 @@ static constexpr NSUInteger kMaximumPendingBasePictures = 8;
       _vtInFlight = 0;
     }
     _vtH264ReferencesStale = _vtCodecID == AV_CODEC_ID_H264;
+    _vtH264EntryTime = NAN;
     if (_vtCodecID == AV_CODEC_ID_MPEG2VIDEO) {
       _mpeg2HeaderState = MPEG2DefaultHeaderState(_mpeg2Sequence);
       _vtMPEG2NeedsSequencePrefix = YES;
@@ -2297,9 +2309,7 @@ static DolbyVisionResidual Profile7Residual(const AVDOVIMetadata *metadata) {
   return DolbyVisionResidualMinimal;
 }
 
-// Infer only profiles relevant to the single-layer path; FFmpeg already parsed the RPU.
-// Profile 8 compatibility also needs a known base-layer signal: an RPU alone cannot
-// distinguish PQ from HLG or SDR.
+// Infer single-layer profiles from FFmpeg-parsed RPU; P8 needs known base-layer signal (PQ vs HLG/SDR).
 static int InBandDolbyVisionProfile(const AVDOVIMetadata *metadata) {
   const AVDOVIRpuDataHeader *header = av_dovi_get_header(metadata);
   if (header->vdr_rpu_profile == 0 && header->bl_video_full_range_flag &&
@@ -2312,11 +2322,10 @@ static int InBandDolbyVisionProfile(const AVDOVIMetadata *metadata) {
 }
 
 static constexpr int kMinimalLayerPicturesBeforeStopping = 30;
-/// Pictures that may reuse the previous picture's RPU when their own is missing or unreadable.
+/// Pictures that may reuse previous RPU when theirs is missing/unreadable.
 static constexpr int kBorrowedRPUPictures = 3;
 
-/// Sets up Profile 7 enhancement-layer presentation unless the base layer is shown on its
-/// own: as chosen, for MEL compatibility or for HDR10+.
+/// Sets up P7 enhancement presentation unless base-only is chosen, MEL compatibility or HDR10+.
 - (void)configureProfile7WithConfig:(NSDictionary<NSString *, id> *)config {
   _usesMELCompatibility = [config[@"usesMELCompatibility"] boolValue];
   _preferHDR10Plus = [config[@"preferHDR10Plus"] boolValue];
@@ -2361,8 +2370,7 @@ static constexpr int kBorrowedRPUPictures = 3;
   }
 }
 
-/// A MEL has no residual, so stop decoding once only neutral residual parameters show; any
-/// full residual makes the stream FEL for good.
+/// A MEL has no residual; stop after neutral residual parameters, any full residual makes FEL.
 - (void)classifyEnhancementLayer:(DolbyVisionResidual)residual {
   if (!_pendingBasePictures || _enhancementLayerKind == DolbyVisionResidualFull) return;
   if (residual == DolbyVisionResidualFull) {
@@ -2379,8 +2387,7 @@ static constexpr int kBorrowedRPUPictures = 3;
 }
 
 - (nullable FFmpegVideoFrame *)createVideoFrameFromDecodedFrame:(double)pts {
-  // VideoToolbox can flag pictures for discard; use their original packet identity so
-  // reordered output is checked against its own clip.
+  // VT discard flags: keep original packet identity so reordered output checks its own clip.
   int64_t pictureID = 0;
   if (_frame->opaque_ref && _frame->opaque_ref->size == sizeof(pictureID))
     memcpy(&pictureID, _frame->opaque_ref->data, sizeof(pictureID));

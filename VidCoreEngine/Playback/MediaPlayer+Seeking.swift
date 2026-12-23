@@ -79,7 +79,7 @@ extension MediaPlayer {
         await scrubPreparationTask?.value
     }
 
-    public func startScrub(prefersBufferedVideo: Bool = false, keepsFrameStepBuffer: Bool = false) {
+    public func startScrub(keepsFrameStepBuffer: Bool = false) {
         guard canSeek, let decoder, !isScrubbing else { return }
         if !keepsFrameStepBuffer { frameStepBuffer = nil }
         cancelPlaybackTransitions()
@@ -100,36 +100,9 @@ extension MediaPlayer {
         sliderRequests = ScrubTraversal()
         scrubTarget = nil
         activeScrubSession = nil
-        // Controls refresh at up to 100 ms, and system video/Metal can show different frames at handoff.
-        let visible = prefersBufferedVideo ? renderer?.thumbnailFrame : nil
-        let origin: Double
-        if state == .playing, let visible, let time = clampedScrubTime(visible.presentationTime) {
-            // Start inside the visible frame so equal movements in either
-            // direction cross the same number of frame boundaries.
-            let fps = decoder.videoInfo.frameRate
-            let step = fps.isFinite && fps > 0 ? 1 / fps : 0
-            origin = clampedScrubTime(visible.presentationTime + step / 2) ?? time
-        } else {
-            origin = currentTime
-        }
-        surfaceScrub = prefersBufferedVideo ? SurfaceScrub(decoder: decoder, time: origin) : nil
-        if let surfaceScrub, let surfaceHistory {
-            surfaceScrub.history = surfaceHistory
-            surfaceHistory.attach(to: surfaceScrub, decoder: decoder)
-        }
-        bufferedScrubLastPositionUpdate = nil
-        isSliderScrub = !prefersBufferedVideo
-        if let target = renderer as? VideoPresentationTarget {
-            if let surfaceScrub {
-                surfaceScrub.window.insert(target.metal.surfaceSeed())
-                if let visible { surfaceScrub.window.insert([visible]) }
-            }
-            target.beginScrubPresentation(
-                window: surfaceScrub?.window, slider: isSliderScrub && !keepsFrameStepBuffer
-            )
-        }
+        (renderer as? VideoPresentationTarget)?.beginScrubPresentation(allowsSystemLayer: !keepsFrameStepBuffer)
         if state != .scrubbing {
-            wasPlayingBeforeScrub = (state == .playing)
+            wasPlayingBeforeScrub = isPlayingOrResuming
         }
         state = .scrubbing
         pendingPlay = false
@@ -145,15 +118,10 @@ extension MediaPlayer {
             audioOutput.setPlaybackState(isPlaying: false, rate: playbackRate)
             await stopTasks()
             guard scrubGeneration == generation else { return }
-            // Every scrub seek flushes the decoder, which switches it to low latency.
+            // Each scrub seek flushes the decoder, switching it to low latency.
             await decoder.videoDecoderActor?.setPrefersLowLatency(true)
             guard scrubGeneration == generation else { return }
-            if let surfaceScrub, let target = renderer as? VideoPresentationTarget {
-                surfaceScrub.window.insert(target.metal.surfaceSeed())
-                target.metal.discardPlaybackQueue()
-            } else {
-                renderer?.flush()
-            }
+            renderer?.flush()
             // Previews can still use decoded cues at their new timestamps.
             cancelSubtitleRendering()
         }
@@ -162,45 +130,9 @@ extension MediaPlayer {
 
     /// Designed for frequent calls (slider drags); the preview worker keeps only the latest pending position.
     public func scrub(to time: Double) {
-        scrub(to: time, fromSlider: true)
-    }
-
-    @_spi(Benchmark) public func scrubSurface(to time: Double) {
-        scrub(to: time, fromSlider: false, previewUpdateInterval: .milliseconds(50))
-    }
-
-    func scrub(to time: Double, fromSlider: Bool, previewUpdateInterval: Duration = .zero) {
-        guard !isSwitchingVideoTrack, isScrubbing, let decoder, let target = clampedScrubTime(time) else { return }
-        let modeChanged = isSliderScrub != fromSlider
-        isSliderScrub = fromSlider
-        guard target != scrubTarget || modeChanged else { return }
-        if modeChanged {
-            sliderRequests = ScrubTraversal()
-            (renderer as? VideoPresentationTarget)?.endScrubPresentation()
-        }
-        if fromSlider {
-            sliderRequests.append(target)
-            if modeChanged {
-                surfaceScrub = nil
-                (renderer as? VideoPresentationTarget)?.beginScrubPresentation(slider: true)
-            }
-        } else {
-            if surfaceScrub == nil {
-                surfaceScrub = SurfaceScrub(decoder: decoder, time: scrubTarget ?? currentTime)
-                activeScrubSession = nil
-            }
-            if modeChanged { (renderer as? VideoPresentationTarget)?.beginScrubPresentation(window: surfaceScrub?.window) }
-            surfaceScrub?.window.move(to: target)
-            if let surfaceScrub, !surfaceScrub.window.frames.isEmpty {
-                publishSurface(surfaceScrub)
-            }
-            let now = ContinuousClock.now
-            if bufferedScrubLastPositionUpdate.map({ now - $0 >= previewUpdateInterval }) ?? true {
-                currentTime = target
-                updateSubtitles(for: target)
-                bufferedScrubLastPositionUpdate = now
-            }
-        }
+        guard !isSwitchingVideoTrack, isScrubbing, let decoder, let target = clampedScrubTime(time),
+            target != scrubTarget else { return }
+        sliderRequests.append(target)
         scrubTarget = target
         if scrubUpdates == nil {
             let previousTask: Task<Void, Never>?
@@ -239,17 +171,17 @@ extension MediaPlayer {
 
         let generation = scrubGeneration
         isScrubbing = false
-        if !isSliderScrub, scrubTarget == nil { scrubTarget = currentTime }
-        let history = wasPlayingBeforeScrub ? [] : surfaceScrub?.window.pausedHistory() ?? []
-        surfaceScrub = nil
+        // Even an idle gesture stopped workers and flushed; frame steps/track switches supply their own position.
+        if scrubTarget == nil, frameStep == nil, !holdsSteppedFrame, !isSwitchingVideoTrack {
+            scrubTarget = currentTime
+        }
         scrubUpdates?.finish()
         scrubUpdates = nil
         frameStepUpdates?.finish()
         frameStepUpdates = nil
         pendingFrameStepDirection = nil
 
-        // The release seek's flush restores frame threading for playback. A release that
-        // continues the scrub's decode keeps low latency until the next seek.
+        // Release flush restores frame threading; continuing scrub decode keeps low latency until next seek.
         let target = scrubTarget
         await decoder?.videoDecoderActor?.setPrefersLowLatency(false)
         guard scrubGeneration == generation else { return }
@@ -275,6 +207,11 @@ extension MediaPlayer {
             return false
         }()
         if !hasErrorState {
+            if wasPlayingBeforeScrub, playbackDirection == .forward {
+                // Before the state changes, so a pause meanwhile only clears the intent to resume.
+                await holdForStems { self.scrubGeneration == generation && self.wasPlayingBeforeScrub }
+                guard scrubGeneration == generation else { return }
+            }
             if wasPlayingBeforeScrub, playbackDirection == .backward {
                 startReversePlayback(restartAtBoundary: false)
             } else if wasPlayingBeforeScrub {
@@ -285,15 +222,14 @@ extension MediaPlayer {
                 let primeVideo = (videoInfo?.width ?? 0) > 0 && (videoInfo?.height ?? 0) > 0
                 await worker.start(primeVideo: primeVideo, primeAudio: hasAudio)
                 await worker.waitForPrime(timeout: .milliseconds(150))
-                guard scrubGeneration == generation, state == .playing, playbackDirection == .forward,
-                    !Task.isCancelled else {
-                    return
-                }
+                // Cancelling the gesture owner cannot abandon a committed release; superseding transition
+                // changes generation/state.
+                guard scrubGeneration == generation, state == .playing, playbackDirection == .forward else { return }
                 await playbackClock.play(rate: clampedRate)
+                guard scrubGeneration == generation else { return }
                 startTimeUpdates()
             } else {
                 state = .paused
-                if !holdsSteppedFrame, frameStep == nil { prepareSurfaceHistory(cached: history) }
             }
         }
     }
@@ -307,16 +243,6 @@ extension MediaPlayer {
         return max(range.lowerBound, min(time, range.upperBound))
     }
 
-    private func publishSurface(_ surface: SurfaceScrub) {
-        guard isScrubbing, surfaceScrub === surface, !isSliderScrub else { return }
-        if let target = renderer as? VideoPresentationTarget {
-            target.beginScrubPresentation()
-            target.metal.publishSurface(surface.window)
-        } else if let frame = surface.window.picture(at: surface.window.target) {
-            renderer?.display(frame)
-        }
-    }
-
     private func previewScrub(
         _ updates: AsyncStream<Double>, decoder: MediaDecoder, generation: UInt64
     ) async {
@@ -327,19 +253,6 @@ extension MediaPlayer {
             var displayedPTS = (renderer?.presentedFrame ?? currentFrame)?.presentationTime
             for await latestRequest in updates {
                 guard scrubGeneration == generation, isScrubbing, !Task.isCancelled else { return }
-                if !isSliderScrub {
-                    guard let surface = surfaceScrub else { continue }
-                    publishSurface(surface)
-                    do {
-                        try await surface.fill { self.publishSurface(surface) }
-                    } catch is CancellationError {
-                        return
-                    } catch {
-                        // Retain the last picture. Reposition on the next gesture sample.
-                        if surfaceScrub === surface { surfaceScrub = nil }
-                    }
-                    continue
-                }
                 let turn = sliderRequests.turn
                 guard scrubTarget == latestRequest else { continue }
                 let target = latestRequest
@@ -377,7 +290,7 @@ extension MediaPlayer {
                         }
 
                         guard !Task.isCancelled, isScrubbing, scrubGeneration == generation else { return }
-                        if !isSliderScrub || sliderRequests.turn != turn { break }
+                        if sliderRequests.turn != turn { break }
                         if let session { cacheScrubSubtitles(session.takeSubtitleFrames()) }
                         let latest = scrubTarget ?? target
                         if let picture = frame ?? progress {
@@ -402,7 +315,7 @@ extension MediaPlayer {
                             updateSubtitles(for: latest)
                         }
                         if !needsMore {
-                            if let session, frame != nil, session.benefitsFromShortSlices,
+                            if let session, frame != nil,
                                 sliderRequests.reversing, sliderRequests.steady,
                                 sliderRequests.isMoving(), scrubTarget == target, sliderRequests.turn == turn,
                                 isScrubbing, scrubGeneration == generation {
@@ -495,8 +408,8 @@ extension MediaPlayer {
         return buffer
     }
 
-    /// Steps from the decoded pictures kept since the last step, decoding only on a miss.
-    /// Returns false when the step needs an accurate seek instead.
+    /// Steps from decoded pictures kept since the last step, decoding only on a miss; false means an accurate
+    /// seek is needed.
     func stepFromFrameStepBuffer(
         _ direction: FrameStepDirection, from sourceTime: Double, decoder: MediaDecoder
     ) async throws -> Bool {
@@ -520,8 +433,7 @@ extension MediaPlayer {
         }
         try Task.checkCancellation()
         cacheScrubSubtitles(result.subtitles)
-        // Without a picture in that direction the current one stays on screen.
-        // Stepping stops at the ends of the trimmed span.
+        // Without a picture in that direction, keep the current one on screen; stop at the trimmed span ends.
         guard let frame = result.frame, playbackRange.contains(frame.presentationTime) else { return true }
         try await displayScrubFrame(frame, at: frame.presentationTime)
         return true
@@ -536,17 +448,15 @@ extension MediaPlayer {
         await renderFrame(frame, playbackTime: clockTime)
     }
 
-    /// Resume from the frame's own timestamp when it is the target's frame;
-    /// otherwise hold it on screen until playback reaches its successors.
+    /// Resume from frame's own timestamp when it is target's frame; else hold until successors.
     private func seekClockTime(for frame: VideoFrame, at target: Double) -> Double {
         let useNaturalPTS = target != playbackRange.lowerBound && frame.presentationTime.isFinite
             && frame.presentationTime >= target && frame.presentationTime - target < 0.5
         return useNaturalPTS ? frame.presentationTime : target
     }
 
-    /// Shows a discrete seek's picture as soon as decoded, before the concurrent clock pause
-    /// and audio flush finish (stopping audio takes tens of ms; `display` holds regardless of
-    /// clock). Worker is quiesced, renderer flushed. Returns the clock time to seek to after.
+    /// Shows target picture before clock pause/audio flush finish (display holds regardless of clock); worker
+    /// quiesced, renderer flushed; returns clock time.
     private func showDiscreteSeekFrame(_ frame: VideoFrame, at target: Double) async throws -> Double {
         try Task.checkCancellation()
         let clockTime = seekClockTime(for: frame, at: target)
@@ -583,7 +493,7 @@ extension MediaPlayer {
         activeScrubSession = nil
         frameStepBuffer = nil
         scrubTarget = nil
-        if state != .seeking {
+        if state != .seeking && state != .scrubbing {
             wasPlayingBeforeScrub = (state == .playing)
         }
         state = .seeking
@@ -593,8 +503,7 @@ extension MediaPlayer {
         cancelSubtitleRendering()
 
         let requested = ContinuousClock.now
-        // Pause the clock now: it waits for the audio device (tens of ms) and is queued after
-        // earlier pauses; each seek checks its generation before playing.
+        // Pause now (waits on audio device, queues after earlier pauses); each seek checks generation before playing.
         let clock = playbackClock
         let previousPause = seekClockPause
         let clockPause = Task {
@@ -615,9 +524,8 @@ extension MediaPlayer {
             if await worker.hasActiveTasks {
                 await worker.quiesceForSeek()
             }
-            // Audio flush and clock pause run beside the decoder seek, awaited after the target
-            // picture shows (see `showDiscreteSeekFrame`). Scope exit awaits both, so a cancelled
-            // seek can't pause the clock after the next starts; worker is quiesced meanwhile.
+            // Audio flush/clock pause run beside decoder seek, awaited after picture; scope exit awaits both
+            // so cancelled seek can't pause next.
             async let audioStopped: Void = Self.stopAudioForSeek(clockPause: clockPause, audio: audioOutput)
             guard scrubGeneration == generation, !Task.isCancelled else { return }
 
@@ -642,6 +550,10 @@ extension MediaPlayer {
                     guard scrubGeneration == generation, !Task.isCancelled else { return }
                     defer { if scrubGeneration == generation { finishSeekTiming(&timing, requested: requested) } }
                     if wasPlayingBeforeScrub {
+                        await holdForStems { self.scrubGeneration == generation && self.wasPlayingBeforeScrub }
+                        guard scrubGeneration == generation, !Task.isCancelled else { return }
+                    }
+                    if wasPlayingBeforeScrub {
                         let clampedRate = max(0.1, min(playbackRate, 32.0))
                         state = .playing
                         audioOutput.setPlaybackState(isPlaying: true, rate: clampedRate)
@@ -653,10 +565,12 @@ extension MediaPlayer {
                         await playbackClock.play(rate: clampedRate)
                         startTimeUpdates()
                     } else {
+                        // Demuxer is already past queued suffix (possibly EOF); keep packets and closed state
+                        // for play().
                         await worker.stop()
-                        await worker.resetQueues()
+                        guard scrubGeneration == generation, !Task.isCancelled else { return }
                         state = .paused
-                        prepareSurfaceHistory()
+                        if wasPlayingBeforeScrub { play() }
                     }
                     return
                 }
@@ -666,12 +580,7 @@ extension MediaPlayer {
                 guard scrubGeneration == generation, !Task.isCancelled else { return }
 
                 stageStart = ContinuousClock.now
-                // Start the independent history read alongside a paused seek.
-                // A superseding seek or play transition drops its owner.
-                if !wasPlayingBeforeScrub { prepareSurfaceHistory(at: target) }
-                let (frame, previous) = try await decoder.seekWithHistory(
-                    to: target, keepHistory: surfaceHistory != nil
-                )
+                let frame = try await decoder.seek(to: target)
                 timing.decoderMilliseconds = stageStart.millisecondsElapsed
                 if let breakdown = decoder.withLock({ decoder.lastSeekBreakdown }) {
                     timing.subtitlePrerollMilliseconds = breakdown.subtitlePrerollMilliseconds
@@ -706,6 +615,10 @@ extension MediaPlayer {
 
                 guard scrubGeneration == generation, !Task.isCancelled else { return }
                 defer { if scrubGeneration == generation { finishSeekTiming(&timing, requested: requested) } }
+                if wasPlayingBeforeScrub, playbackDirection == .forward {
+                    await holdForStems { self.scrubGeneration == generation && self.wasPlayingBeforeScrub }
+                    guard scrubGeneration == generation, !Task.isCancelled else { return }
+                }
                 if wasPlayingBeforeScrub, playbackDirection == .backward {
                     startReversePlayback(restartAtBoundary: false)
                 } else if wasPlayingBeforeScrub {
@@ -722,9 +635,9 @@ extension MediaPlayer {
                 } else {
                     await worker.stop()
                     await worker.resetQueues()
-                    state = .paused
                     guard scrubGeneration == generation, !Task.isCancelled else { return }
-                    surfaceHistory?.seedIfPending(previous)
+                    state = .paused
+                    if wasPlayingBeforeScrub { play() }
                 }
             } catch is CancellationError {
                 return

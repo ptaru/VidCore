@@ -5,7 +5,6 @@ struct PlayerControlsView: View {
     @Bindable var viewModel: PlayerViewModel
     @Bindable var context: PlayerWindowContext
     @Binding var isTrackMenuPresented: Bool
-    @AppStorage(Preferences.Key.playlistNavigationButtons) private var playlistNavigationButtons = PlaylistNavigationButtons.hidden
     /// Widths that decide how many tools fold into More.
     @State private var rowWidth: CGFloat = 0
     @State private var leadingWidth: CGFloat = 0
@@ -22,20 +21,17 @@ struct PlayerControlsView: View {
                 }
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { leadingWidth = $0 }
                 HStack(spacing: 0) {
-                    let showsPlaylistButtons = playlistNavigationButtons != .hidden
                     PlaybackTransportControls(
                         isPlaying: viewModel.isPlaying,
                         isFinished: viewModel.playbackState == .finished,
                         isDisabled: isPlaybackDisabled,
                         style: .bar,
-                        onSeekBackward: { viewModel.skip(by: -5) },
                         onTogglePlayPause: { viewModel.togglePlayPause() },
-                        onSeekForward: { viewModel.skip(by: 5) },
-                        onPreviousItem: showsPlaylistButtons && viewModel.showsItemNavigation ? { viewModel.previousItem() } : nil,
-                        onNextItem: showsPlaylistButtons && viewModel.playlist?.hasNext == true ? { viewModel.nextItem() } : nil,
+                        onSkip: { viewModel.skip(by: $0) },
+                        onPreviousItem: { viewModel.previousItem() },
+                        onNextItem: { viewModel.nextItem() },
                         previousItemTitle: viewModel.playlist?.previousItem?.title,
                         nextItemTitle: viewModel.playlist?.nextItem?.title,
-                        replacesSkipButtons: playlistNavigationButtons == .replaceSkip,
                         canSeek: viewModel.url.isFileURL || viewModel.player.canSeek
                     )
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { centreWidth = $0 }
@@ -76,27 +72,18 @@ struct PlayerControlsView: View {
     }
 
     private var airPlayButton: some View {
-        RoutePickerButton(controller: viewModel.airPlay)
-            .frame(width: PlayerControlsMetrics.toolButtonSize, height: PlayerControlsMetrics.toolButtonSize)
-            .overlay {
-                PlaybackToolGlyph(symbol: PlaybackTool.airPlay.symbol())
-                    .foregroundStyle(viewModel.airPlay.isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.foreground))
-                    .opacity(viewModel.airPlay.isRoutePickerPressed ? PlayerControlButtonStyle.pressedOpacity : 1)
-                    .allowsHitTesting(false)
-            }
-            .help("AirPlay")
+        AirPlayRouteButton(controller: viewModel.airPlay)
     }
 
     private var pictureInPictureButton: some View {
         let pip = viewModel.pictureInPicture
         let title = pip.isActive ? "Exit Picture in Picture" : "Enter Picture in Picture"
-        return Button(action: pip.toggle) {
-            PlaybackToolGlyph(symbol: pip.isActive ? "pip.exit" : PlaybackTool.pictureInPicture.symbol())
-        }
-        .buttonStyle(.playerControl)
+        return PlayerToolButton(
+            help: title,
+            symbol: pip.isActive ? "pip.exit" : PlaybackTool.pictureInPicture.symbol(),
+            action: pip.toggle
+        )
         .disabled(!pip.canToggle)
-        .help(title)
-        .accessibilityLabel(title)
     }
 }
 
@@ -203,8 +190,8 @@ private struct PlayerTimelineRow: View {
                             .offset(y: Self.markerOffset)
                     }
                 }
-                // Hover over a band centred on the track, extended down to cover the whole marker row.
-                // The padding only extends the hover shape; layout is unchanged.
+                // Hover band centred on track, extended down over marker row; padding only extends hover
+                // shape, not layout.
                 .padding(.top, Self.hoverBandPadding)
                 .padding(.bottom, hoverBandBottomPadding)
                 .contentShape(Rectangle())
@@ -218,8 +205,8 @@ private struct PlayerTimelineRow: View {
                             + Self.markerOffset - Self.markerHitHeight
                         let marker = point.y >= markerRowTop ? nearestMarker(to: point.x, width: sliderSize.width) : nil
                         let x = marker?.x ?? point.x  // x is unaffected by vertical padding
-                        // Glide when the snap target changes. Keep animating pointer updates until that
-                        // glide ends so the spring retargets smoothly instead of jumping to the pointer.
+                        // Glide when snap target changes; keep animating pointer updates until the glide ends
+                        // so the spring retargets smoothly.
                         let now = Date()
                         if hoverX != nil, marker?.time != snappedChapter, !reduceMotion {
                             snapAnimationEnd = now.addingTimeInterval(Self.snapAnimationDuration)

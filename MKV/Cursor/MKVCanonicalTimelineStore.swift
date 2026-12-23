@@ -1,7 +1,8 @@
 import Foundation
+import MediaReaderCore
 
-/// Immutable resolved pages isolated by the format reader's coordinator.
-/// Raw pages retain only local reconstruction context; history is never retimed.
+/// Immutable resolved pages for the coordinator; raw pages hold only local reconstruction context and history
+/// is never retimed.
 public final class MKVCanonicalTimelineStore {
     public struct PreparedPage {
         let raw: MKVIndexSnapshot
@@ -289,8 +290,8 @@ public final class MKVCanonicalTimelineStore {
         return nil
     }
 
-    /// Bounded lookahead decode clock: a supported timing profile, not recovery of the original muxing clock.
-    /// Ambiguous/missing durations or clocks outside the profile fail explicitly.
+    /// Bounded lookahead decode clock (supported profile, not original mux clock); ambiguity or a clock
+    /// outside it fails.
     public static func resolve(samples raw: [MKVSampleModel], model: MKVTrackModel, atEnd: Bool, atHead: Bool = false) throws -> [MKVSampleModel] {
         try MKVAudioTimingPolicy.validateMetadata(codecDelay: model.codecDelay, seekPreRoll: model.seekPreRoll, codec: model.codec)
         try MKVSampleTimingValidation.validateRawTiming(raw)
@@ -322,7 +323,8 @@ public final class MKVCanonicalTimelineStore {
             return try resolveVideoTimingUnits(samples: raw, model: model, atEnd: atEnd, atHead: atHead, depth: horizon, classifySync: classifySync)
         }
         var samples = raw
-        let delay = model.codecDelay ?? 0
+        let delay = MKVAudioTimingPolicy.presentationDelay(codecDelay: model.codecDelay, codec: model.codec,
+            sampleRate: model.sampleRate, extradata: model.effectiveExtradata ?? model.extradata)
         let metadataDuration: Double? = {
             if let ns = model.frameDuration, ns > 0 { return Double(ns) / 1_000_000_000 }
             if let rate = model.sampleRate, rate > 0, let count = model.samplesPerFrame, count > 0 {
@@ -423,8 +425,8 @@ public final class MKVCanonicalTimelineStore {
         }
         return result
     }
-    /// MPEG-2 DVD telecine/repeat-field timing can ignore constant DefaultDuration. Use actual presentation slots
-    /// in complete sync-mark units, with a complete preceding unit supplying decode lookbehind.
+    /// MPEG-2 telecine/repeat-field timing can ignore constant DefaultDuration; use presentation slots in
+    /// complete sync units with lookbehind.
     private static func resolvePresentationSlotUnits(samples raw: [MKVSampleModel], model: MKVTrackModel, atEnd: Bool, atHead: Bool, depth: Int) throws -> [MKVSampleModel] {
         var boundaries = raw.indices.filter { raw[$0].keyframe }
         if atEnd { boundaries.append(raw.count) }
@@ -475,9 +477,9 @@ public final class MKVCanonicalTimelineStore {
         return result
     }
 
-    /// Container sync marks partition timing units, not codec independence; open-GOP leading pictures stay in their coded-order unit.
-    /// Verified cadence keeps the nominal clock; irregular units use actual presentation slots and up to `depth` preceding slots
-    /// across complete units. Publication requires a successor or EOF.
+    /// Sync marks partition timing units (not codec independence); verified cadence keeps the nominal clock,
+    /// irregular units use presentation slots.
+    /// Publication requires a successor or EOF.
     private static func resolveVideoTimingUnits(samples raw: [MKVSampleModel], model: MKVTrackModel, atEnd: Bool, atHead: Bool, depth: Int, classifySync: Bool) throws -> [MKVSampleModel] {
         let nominalStep = model.frameDuration.flatMap { $0 > 0 ? Double($0) / 1_000_000_000 : nil }
         let tolerance = nominalStep.map { min(0.001_001, $0 / 4) } ?? 0 // Allow common 1 ms timestamp quantization.
@@ -512,8 +514,8 @@ public final class MKVCanonicalTimelineStore {
             guard pts.allSatisfy(\.isFinite), zip(pts, pts.dropFirst()).allSatisfy({ $0 < $1 }) else {
                 throw MKVProviderError.unsupported("Presentation slots are non-finite or overlap inside timing unit")
             }
-            // Non-cadence units use actual presentation slots; the clock is local to this complete unit
-            // and its complete predecessor, never dependent on whichever pages are resident.
+            // Non-cadence units use presentation slots from this complete unit and its predecessor,
+            // independent of resident pages.
             if unit > 0, !constant[unit] || !constant[unit - 1] {
                 guard units[unit - 1].last! < pts[0] else {
                     throw MKVProviderError.unsupported("Irregular presentation ranges overlap across timing units")

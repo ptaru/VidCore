@@ -17,8 +17,8 @@ public final class VideoSurface: UIView, DisplayLinkSource {
         nativeView.isUserInteractionEnabled = false
         nativeView.backgroundColor = .black
         metalView.layer.addSublayer(presenter.layer)
-        // A sibling above Metal, so it can also sit underneath it as the PiP standby
-        // (and keep AVKit's indicator view inside `nativeView` behind `metalView`).
+        // A sibling above Metal, so it can also sit underneath as the PiP standby (keeping AVKit's indicator
+        // inside `nativeView` behind `metalView`).
         nativeView.layer.addSublayer(output.nativeViewport)
         addSubview(metalView)
         addSubview(nativeView)

@@ -3,20 +3,19 @@ import MediaCore
 import VidCoreEngine
 import UniformTypeIdentifiers
 
-/// Turns what the user opened (files, folders, playlist files) into playlist entries, and reads
-/// and writes M3U8 playlists. Pure functions on value types; safe to call off the main actor.
+/// Turns opened files/folders/playlists into entries and reads/writes M3U8; pure, safe off main actor.
 enum PlaylistLoader {
     struct Expanded: Sendable {
         var entries: [PlaylistEntry] = []
-        /// Name from a playlist file or the folder opened.
+        /// Name from playlist file or opened folder.
         var name: String?
-        /// Saved playlist the entries came from, when exactly one was opened.
+        /// Saved playlist entries came from, if exactly one opened.
         var playlistFile: URL?
-        /// Security-scoped URLs resolved from bookmarks, to keep open while the list plays.
+        /// Security-scoped bookmark URLs kept open while list plays.
         var scopedURLs: [URL] = []
     }
 
-    /// File extensions VidCore plays that have no system type conforming to `public.movie`.
+    /// Extensions played without a system type conforming to `public.movie`.
     static let extraVideoExtensions: Set<String> = [
         "mkv", "mk3d", "webm", "avi", "flv", "wmv", "ts", "m2ts", "mts", "m2t", "ogv", "vob", "divx", "mod",
         "evo", "mxf", "iso", "img",
@@ -42,7 +41,7 @@ enum PlaylistLoader {
         PlaylistDocument.Format(pathExtension: url.pathExtension) != nil
     }
 
-    /// Whether a folder is a Blu-ray, AVCHD or DVD structure, which plays as one item.
+    /// Blu-ray/AVCHD/DVD structure, played as one item.
     static func isDiscFolder(_ url: URL) -> Bool {
         let discNames: Set<String> = ["BDMV", "VIDEO_TS", "AVCHD"]
         if discNames.contains(url.lastPathComponent.uppercased()) { return true }
@@ -55,15 +54,13 @@ enum PlaylistLoader {
             .map { ($0.isDirectory ?? false) && !($0.isPackage ?? false) } ?? false
     }
 
-    /// Whether an `.m3u8` is a list of files rather than an HLS stream.
     static func isFileList(_ url: URL) -> Bool {
         guard isPlaylistFile(url) else { return false }
         guard url.pathExtension.lowercased() == "m3u8", let data = try? Data(contentsOf: url) else { return true }
         return !PlaylistDocument.isHLS(data)
     }
 
-    /// Expands the URLs opened together, keeping their order (Finder's order for a selection).
-    /// `expand` off the main actor: it reads folders and playlist files.
+    /// Expands opened URLs preserving order (Finder order for selection); off main actor since it reads disk.
     @concurrent static func expanding(_ urls: [URL]) async -> Expanded { expand(urls) }
 
     /// `siblings` off the main actor: it lists the folder.
@@ -87,7 +84,7 @@ enum PlaylistLoader {
         return result
     }
 
-    /// Playable files under `folder`, in natural order; disc folders count as one item.
+    /// Playable files under `folder` in natural order; disc folders count once.
     static func scan(folder: URL) -> [URL] {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey]
         guard let enumerator = FileManager.default.enumerator(
@@ -107,8 +104,7 @@ enum PlaylistLoader {
         return PlaylistOrder.natural(found)
     }
 
-    /// The files after `file` in its folder of the same kind (video or audio), skipping samples;
-    /// nil when the folder cannot be read.
+    /// Following same-kind files in folder order, skipping samples; nil if folder unreadable.
     static func siblings(of file: URL) -> [URL]? {
         let folder = file.deletingLastPathComponent()
         guard let kind = kind(of: file),
@@ -130,7 +126,7 @@ enum PlaylistLoader {
 
     // MARK: - Playlist files
 
-    /// Reads a playlist file, resolving VidCore's bookmarks relative to it.
+    /// Reads playlist file, resolving VidCore bookmarks relative to it.
     static func read(_ url: URL, scopedURLs: inout [URL]) -> PlaylistDocument {
         guard let format = PlaylistDocument.Format(pathExtension: url.pathExtension),
               let data = try? Data(contentsOf: url) else { return PlaylistDocument(entries: []) }
@@ -157,8 +153,7 @@ enum PlaylistLoader {
     private static let createOptions: URL.BookmarkCreationOptions = []
     #endif
 
-    /// Writes an M3U8 with a document-scoped bookmark per item, so VidCore can reopen the items
-    /// when the list is opened from Finder. Other players ignore the bookmark lines.
+    /// Writes M3U8 with per-item document bookmark so Finder can reopen items; other players ignore bookmarks.
     static func write(_ document: PlaylistDocument, to url: URL) throws {
         // The bookmarks are relative to the file, so it must exist first.
         if !FileManager.default.fileExists(atPath: url.path) {
@@ -173,12 +168,9 @@ enum PlaylistLoader {
     }
 }
 
-/// Gets the next item ready while the current one ends: reads its header and decodes the picture
-/// it will start on (its resume position) with the lightweight thumbnail decoder, then closes it.
-/// This warms the disk cache and the hardware decoder so the switch is quick from slow disks,
-/// and finds an unreadable file before its turn. No second player or presentation path.
+/// Prepares next item while current ends: header + resume frame via lightweight thumbnail decoder, then
+/// closes it. Warms disk/hardware caches and finds unreadable files early; no second player path.
 enum PlaylistPreparation {
-    /// Returns false when the file cannot be read at all.
     @concurrent static func prepare(_ url: URL, at time: Double) async -> Bool {
         guard FileManager.default.isReadableFile(atPath: url.path) else { return false }
         guard PlaylistLoader.kind(of: url) == .video else { return true }

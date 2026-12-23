@@ -12,8 +12,8 @@ struct SpatialOutputRoute: Equatable, Sendable {
         guard let output = AudioOutputRouting.effectiveOutputDevice() else { return nil }
         let rates: [Float64] = AudioOutputRouting.array(
             output.objectID, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal)
-        // The preferred channel layout is variable length. Only its leading tag
-        // identifies an explicit Atmos layout. A channel count alone is ambiguous.
+        // Preferred layout is variable length; only its leading tag marks an explicit Atmos layout (count is
+        // ambiguous).
         let layout: [UInt32] = AudioOutputRouting.array(
             output.objectID, kAudioDevicePropertyPreferredChannelLayout, kAudioObjectPropertyScopeOutput)
         return Self(device: output.objectID, uid: output.id, sampleRate: rates.first ?? 0,
@@ -21,8 +21,7 @@ struct SpatialOutputRoute: Equatable, Sendable {
     }
 }
 
-/// Lifetime follows one spatial session. The worker discards queued callbacks
-/// from older sessions before acting on a device or wake notification.
+/// Lifetime follows one spatial session; worker drops queued callbacks from older sessions.
 final class SpatialRouteObservation {
     private let queue = DispatchQueue(label: "com.player.SpatialRouteObservation")
     private var tokens: [NSObjectProtocol] = []

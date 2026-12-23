@@ -4,8 +4,7 @@ import OSLog
 
 extension VideoPresentationTarget {
     public func flush() {
-        // A refusal set by the stream holds after a seek: retrying the system layer would
-        // only fail again and flip visibility on every seek or scrub release.
+        // Stream-set refusals hold after a seek; retrying would fail again and flip visibility on every seek or scrub.
         if nativeFailure?.persistsAcrossSeeks != true { nativeFailure = nil }
         failedOrientation = nil
         inlineFailureDuringPictureInPicture = nil
@@ -13,9 +12,8 @@ extension VideoPresentationTarget {
         metal.flush()
     }
 
-    /// The system layer cannot take a sample. Inline, Metal takes over; while the PiP standby
-    /// feeds the layer under Metal the sample is dropped instead (and a stuck renderer flushed),
-    /// so the layer keeps playing for automatic PiP rather than failing over again.
+    /// The system layer cannot take a sample: inline Metal takes over, but as the hidden PiP standby the
+    /// sample is dropped (and a stuck renderer flushed) so automatic PiP stays available.
     func refuseNative(_ reason: DolbyVisionFallbackReason = .systemUnavailable) {
         guard feedsPictureInPictureStandby else { return fallBackToMetal(reason: reason) }
         let renderer = sampleBufferDisplayLayer.sampleBufferRenderer
@@ -37,8 +35,7 @@ extension VideoPresentationTarget {
         if feedsPictureInPictureStandby { resumeNative() }
     }
 
-    /// Stops feeding the system layer while settings need Metal and resumes from the frame
-    /// on screen once they no longer do.
+    /// Stops feeding the system layer while settings need Metal, and resumes from the on-screen frame afterwards.
     func settingsChanged(fedNative: Bool) {
         let allowsNative = allowsNativeFeed
         if fedNative && !allowsNative {

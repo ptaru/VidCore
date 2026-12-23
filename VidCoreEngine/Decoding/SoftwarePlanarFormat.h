@@ -3,8 +3,7 @@
 
 struct AVFrame;
 
-/// Single source of truth for FFmpeg storage, CV registration and Metal sampling;
-/// subsampling factors divide luma dimensions for each chroma plane.
+/// Single source of truth for FFmpeg storage, CV registration and Metal sampling; subsampling divides luma.
 struct SoftwarePlanarFormat {
   int avFormat;
   int depth, horizontal, vertical;

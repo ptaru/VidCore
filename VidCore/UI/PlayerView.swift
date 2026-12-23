@@ -8,8 +8,9 @@ struct PlayerView: View {
         case backward
         case forward
 
-        var delta: Double {
-            self == .backward ? -5 : 5
+        func delta(isAudioOnly: Bool) -> Double {
+            let seconds = Double(SkipInterval.arrowKeys.seconds(for: PlayerKind(isAudioOnly: isAudioOnly)))
+            return self == .backward ? -seconds : seconds
         }
     }
 
@@ -64,6 +65,7 @@ struct PlayerView: View {
 
     private var shouldShowControls: Bool {
         if viewModel.isHandingOver { return false }
+        if viewModel.isAudioOnly { return true }
         if viewModel.isTrimming || viewModel.isWindowDragTarget || viewModel.airPlay.isPresentingRoutePicker { return true }
         if viewModel.discMenuOverlay != nil {
             return forceShowControls || isTrackMenuVisible || isHoveringControls
@@ -89,9 +91,14 @@ struct PlayerView: View {
                 Color.clear
                     .allowsHitTesting(false)
 
-                // The title bar is transparent, so this backdrop fades with controls (AppKit's blur
-                // can't fade). Its height follows the layout rect, so it covers the tab bar when shown.
-                if shouldShowControls, !isFullScreen, titlebarHeight > 0 {
+                if viewModel.isAudioOnly {
+                    AudioPlayerView(model: viewModel, context: context, topInset: titlebarHeight,
+                                    trailingInset: overlayTrailingInset)
+                }
+
+                // Title bar is transparent, so this backdrop fades with controls (AppKit's blur can't);
+                // height follows layout rect to cover tab bar.
+                if !viewModel.isAudioOnly, shouldShowControls, !isFullScreen, titlebarHeight > 0 {
                     Rectangle()
                         .fill(.bar)
                         .frame(height: titlebarHeight)
@@ -140,12 +147,7 @@ struct PlayerView: View {
                             .transition(.opacity)
                     }
                     if viewModel.player.pictureAdjustments.comparison == .bypass {
-                        Text("Original (Bypassed)")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(.regularMaterial, in: Capsule())
-                            .allowsHitTesting(false)
+                        PlayerBypassBadge()
                     }
                     if let lag = viewModel.player.processingLag, lag.processing != dismissedLagProcessing {
                         processingLagNotice(lag)
@@ -199,7 +201,7 @@ struct PlayerView: View {
                 if viewModel.isTrimming {
                     PlayerTrimView(viewModel: viewModel, duration: viewModel.duration)
                         .padding([.horizontal, .bottom], Self.controlsEdgeMargin)
-                } else if shouldShowControls {
+                } else if shouldShowControls && !viewModel.isAudioOnly {
                     PlayerControlsView(
                         viewModel: viewModel,
                         context: context,
@@ -598,7 +600,7 @@ struct PlayerView: View {
             .fixedSize()
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(.regularMaterial, in: Capsule())
+            .playbackControlBackground(in: Capsule())
     }
 
     private func sendDiscKey(_ action: HDMVMenuAction) -> KeyPress.Result {
@@ -617,7 +619,7 @@ struct PlayerView: View {
                 return .ignored
             }
             heldSeekDirections.insert(direction)
-            viewModel.stepKeySeek(by: direction.delta)
+            viewModel.stepKeySeek(by: direction.delta(isAudioOnly: viewModel.isAudioOnly))
             showControlsTemporarily()
             return .handled
         case .up:
@@ -844,23 +846,6 @@ struct PlayerView: View {
                 }
             }
         }
-    }
-
-    private var airPlayOverlay: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "airplayvideo")
-                .font(.system(size: 40, weight: .light))
-                .foregroundStyle(.secondary)
-            Text("Streaming via AirPlay")
-                .font(.headline)
-            Button("Disconnect") {
-                viewModel.airPlay.disconnect()
-            }
-            .buttonStyle(.bordered)
-        }
-        .padding(24)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func hideCursorIfNeeded() {

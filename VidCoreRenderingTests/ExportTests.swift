@@ -58,7 +58,6 @@ final class ExportPlanningTests: XCTestCase {
         XCTAssertNotEqual(edited, original)
         XCTAssertEqual(PlayerEdits.actionName(from: original, to: edited), "Picture Adjustment")
 
-        // Restoring keeps the window's comparison and calibration.
         let restored = original.applying(to: picture)
         XCTAssertEqual(restored.brightness, 0)
         XCTAssertEqual(restored.comparison, .split(0.5))
@@ -93,7 +92,7 @@ final class ExportPlanningTests: XCTestCase {
         XCTAssertNotEqual(PlayerEdits.editable(picture), original)
     }
 
-    /// Exports render the first picture straight away, so shaders must be ready before it, not compiled in the background.
+    /// Exports render the first picture immediately, so shaders must be ready beforehand.
     func testPreparedShadersAreServedImmediately() async throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let directory = FileManager.default.temporaryDirectory
@@ -183,8 +182,8 @@ final class ExportPlanningTests: XCTestCase {
     }
 
     func testMatroskaSupportsSRTAndDecoderCodecNames() {
-        // Demuxers report decoder names such as "srt" (AV_CODEC_ID_SUBRIP) and "dca" (AV_CODEC_ID_DTS);
-        // Matroska supports them even when the legacy muxer descriptor name (AV_CODEC_ID_SRT) is not.
+        // Demuxers report "srt" (SUBRIP) and "dca" (DTS); Matroska accepts them, unlike the legacy
+        // AV_CODEC_ID_SRT descriptor.
         XCTAssertTrue(ExportContainer.mkv.holds(codecNamed: "srt"))
         XCTAssertTrue(ExportContainer.mkv.holds(codecNamed: "subrip"))
         XCTAssertTrue(ExportContainer.mkv.holds(codecNamed: "ass"))
@@ -545,7 +544,6 @@ final class ExportIntegrationTests: XCTestCase {
         XCTAssertLessThanOrEqual(decoder.videoInfo.duration, 3.6)
     }
 
-    /// A copy writes rotation and flips as the display matrix so the saved file matches the window in every container.
     func testStreamCopyWritesRotationAndFlipsAsDisplayMatrix() async throws {
         let cases: [VideoGeometryOverrides] = [
             VideoGeometryOverrides(rotationQuarterTurns: 1),

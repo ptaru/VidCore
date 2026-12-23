@@ -3,10 +3,8 @@ import Metal
 import XCTest
 @testable import VidCoreEngine
 
-/// Dolby Vision reconstruction in 10-bit P010 code values after reshaping and FEL composition,
-/// before colour conversion or display mapping. Expected values come from a scalar model of
-/// the published NLQ definition (matching `Scripts/Rendering/check-fel-reference.py`), not the
-/// shaders; flat frames mean upsampling filters cannot alter a sample:
+/// Dolby Vision reconstruction in 10-bit P010 codes after reshaping/FEL, before colour conversion,
+/// modelled on `Scripts/Rendering/check-fel-reference.py` (flat frames ignore upsampling filters):
 ///
 ///     prediction16 = 65536 * (c0 + c1 x + c2 x^2),   x = BL code / 1024
 ///     residual     = ((EL - offset) - 0.5 sign) * slope + threshold * sign, clamped to ±maximum
@@ -93,8 +91,7 @@ final class DolbyVisionReferenceTests: XCTestCase {
     ]
     private static let lumaEnd = 0.9
 
-    /// Published polynomial reshaping: clamp x to the pivot range, pick the piece with the largest
-    /// lower pivot <= x, and evaluate c0 + c1 x + c2 x^2.
+    /// Polynomial reshaping: clamp x, pick the piece with largest lower pivot <= x, evaluate c0 + c1 x + c2 x^2.
     private func referencePrediction(base: Int) -> Int {
         let x = min(max(Double(base) / 1024, Self.lumaPieces[0].pivot), Self.lumaEnd)
         let piece = Self.lumaPieces.last { $0.pivot <= x }!
@@ -109,8 +106,7 @@ final class DolbyVisionReferenceTests: XCTestCase {
         return withUnsafeBytes(of: parameters) { Data($0) }
     }
 
-    /// Polynomial reshaping of the base layer with a neutral enhancement layer (residual zero):
-    /// a code below the first pivot clamps, and each piece uses its own coefficients.
+    /// Neutral enhancement layer: a code below the first pivot clamps and each piece uses its own coefficients.
     func testPolynomialReshapingSelectsAndEvaluatesEachPiece() throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal unavailable") }
         let source = ExportSource(
@@ -131,8 +127,7 @@ final class DolbyVisionReferenceTests: XCTestCase {
         luma.pivots.2 = Float(Self.lumaEnd)
         luma.numPivots = 3
         let nlq = NLQ()
-        // Worked by hand: 51 clamps to x = 0.1 (piece 0) -> 0.111 -> 114; 256 is x = 0.25
-        // (piece 0) -> 0.25125 -> 257; 768 is x = 0.75 (piece 1) -> 0.7175 -> 735.
+        // Worked by hand: 51 clamps to 0.1 -> 0.111 -> 114; 256 -> 0.25125 -> 257; 768 -> 0.7175 -> 735.
         for (base, worked) in [(51, 114), (256, 257), (768, 735)] {
             let expected = referenceFEL(base: base, enhancement: 512, nlq: nlq, prediction: referencePrediction(base: base))
             XCTAssertEqual(expected, worked, "reference model at code \(base)")
@@ -174,8 +169,7 @@ final class DolbyVisionReferenceTests: XCTestCase {
         XCTAssertEqual(try codes(output.pixelBuffer).y, 500, accuracy: 1)
     }
 
-    /// A Profile 7 FEL whose enhancement layer raises luma and moves chroma components in opposite
-    /// directions: dropping the EL, wrong component or wrong sign fails.
+    /// Profile 7 FEL raising luma and moving chroma oppositely catches dropped EL, wrong component or sign.
     func testFELResidualReconstructsKnownLumaAndChroma() throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal unavailable") }
         let source = ExportSource(
@@ -218,13 +212,11 @@ final class DolbyVisionReferenceTests: XCTestCase {
     }
 }
 
-/// The direct-path RPU parser's cache semantics: what survives a flush and a malformed RPU.
 final class DolbyVisionRPUParserTests: XCTestCase {
     /// A Profile 8.1 RPU with a full mapping and colour metadata, to seed the caches.
     private let seed = SynthesizeProfile81RPUFromHDR10Plus(0, 3079, 1000)!
 
-    /// Builds an RPU with the synthesised header, mapping 0 reused, and optional `displayMetadata`
-    /// (affected/current/scene IDs then colour bytes).
+    /// RPU with synthesised header, mapping 0 reused, optional display metadata (IDs then colour bytes).
     private func reusingRPU(displayMetadata colour: [UInt8]? = nil) -> Data {
         var bits: [Bool] = []
         func write(_ value: UInt64, _ count: Int) {
@@ -274,8 +266,7 @@ final class DolbyVisionRPUParserTests: XCTestCase {
         XCTAssertNotNil(parser.metadata(fromRPU: reusingRPU()))
     }
 
-    /// After a seek the decoder resets the parser: an RPU reusing a mapping must not resolve
-    /// against one from before the discontinuity.
+    /// After a seek (reset), a reused mapping must not resolve against pre-discontinuity state.
     func testResetForgetsMappingsAndColour() {
         let parser = DolbyVisionRPUParser()
         XCTAssertNotNil(parser.metadata(fromRPU: seed))

@@ -165,8 +165,7 @@ enum AirPlayWebVTT {
             .replacingOccurrences(of: ">", with: "&gt;")
     }
 
-    /// Trims each line and drops blank ones: a blank line would end the cue, and `-->` in
-    /// text would read as a timing line.
+    /// Trims/drops blank lines (blank ends a cue) and escapes `-->` (would read as a timing line).
     private static func tidy(_ text: String) -> String {
         text.replacingOccurrences(of: "\r\n", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: true)

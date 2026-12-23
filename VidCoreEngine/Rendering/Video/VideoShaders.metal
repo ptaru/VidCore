@@ -1,5 +1,5 @@
-// GPU YCbCr to RGB conversion, native PQ/HLG output, BT.2390 tone mapping and Dolby Vision
-// Profile 5 reshaping; one fragment function specialised per layout, signal and output.
+// GPU YCbCr to RGB, HDR output, BT.2390 tone mapping and Dolby Vision P5 reshaping; one fragment per layout,
+// signal and output.
 
 #include <metal_stdlib>
 using namespace metal;
@@ -106,8 +106,7 @@ static float3 constantLuminanceEncode(float3 linear) {
                   4.5 * linear, linear < bt2020Beta);
 }
 
-// H.273 equations 66–75: recover R' and B' using sign-dependent chroma gains, solve for
-// green in linear light, then re-encode it.
+// H.273 equations 66–75: recover R' and B' with sign-dependent chroma gains, solve green in linear light, re-encode.
 static float3 decodeConstantLuminance(float3 ycc) {
     constexpr float kr = 0.2627;
     constexpr float kb = 0.0593;
@@ -136,8 +135,7 @@ static float3 decodeVideoSample(float3 sample, float3x3 conversion, float3 offse
 
 // MARK: - Tone Mapping
 
-/// ITU-R BT.2390 EETF on the largest PQ component (hue preserving).
-/// Returns absolute luminance in nits.
+/// ITU-R BT.2390 EETF on the largest PQ component (hue preserving); returns luminance in nits.
 static float3 toneMapBT2390(float3 pq, float inputPeakNits, float outputPeakNits) {
     if (outputPeakNits >= inputPeakNits) {
         return pqToLinear(pq);
@@ -166,8 +164,8 @@ static float3 toneMapBT2390(float3 pq, float inputPeakNits, float outputPeakNits
     return pqToLinear(clamp(pq * ratio, 0.0, 1.0));
 }
 
-/// Brings out-of-gamut linear Display P3 colours (negative component) to the gamut edge by
-/// desaturating toward luminance, preserving hue and brightness where clipping would shift both.
+/// Brings out-of-gamut linear Display P3 colours (negative component) to the gamut edge by desaturating to
+/// luminance, preserving hue and brightness.
 static float3 compressGamut(float3 linearP3) {
     float luminance = dot(linearP3, float3(0.2289746, 0.6917385, 0.0792869));
     float lowest = min(linearP3.r, min(linearP3.g, linearP3.b));
@@ -455,10 +453,9 @@ fragment float4 videoFragment(
         return finishOutput(processHLG(signal, uniforms), in.position.xy, uniforms, blueNoise);
     }
 
-    // Clamp out-of-gamut and sub-black/super-white Y'CbCr excursions to [0, 1]: they are
-    // NaN hazards for export's pow(rgb, transferExponent) and would put Y outside video
-    // range. Cost is negligible (at most 4 code values at ProRes 422 HQ, 0.01 VMAF at
-    // delivery bitrates); Dolby Vision at source size skips this draw so its highlights stay intact.
+    // Clamp out-of-gamut and sub-black/super-white excursions to [0, 1]: NaN hazards for export's pow(rgb,
+    // transferExponent) and would put Y outside video range. Dolby Vision at source size skips this draw so
+    // highlights stay intact.
     float3 rgb = saturate(signal);
     if (kOutputMode == VIDEO_OUTPUT_EXTENDED_LINEAR) {
         float3 linear = kConstantLuminance ? bt2020InverseOETF(rgb) : bt709InverseOETF(rgb);
@@ -472,8 +469,8 @@ fragment float4 videoFragment(
     return finishOutput(rgb, in.position.xy, uniforms, blueNoise);
 }
 
-/// Serpentine Sierra Lite error diffusion in 16-row horizontal strips.
-/// Each thread owns its strip exclusively so in-place read/write is race-free.
+/// Serpentine Sierra Lite error diffusion in 16-row strips; each thread owns its strip exclusively so
+/// in-place read/write is race-free.
 kernel void errorDiffuseSierraLite(
     texture2d<float, access::read_write> tex [[texture(0)]],
     constant float &levels [[buffer(0)]],
@@ -552,9 +549,8 @@ static bool chromaInActiveArea(uint2 pos, uint4 activeArea) {
         && origin.y + 1 >= activeArea.y && origin.y < activeArea.w;
 }
 
-// Rebuilds a 4:2:0 Profile 5 picture as the limited-range BT.2020 PQ signal a converted P8.1
-// RPU describes, without display trims, in one pass: each thread reshapes the four pixels
-// around one chroma sample and writes their luma plus the centred chroma sample.
+// Rebuilds a 4:2:0 Profile 5 picture as limited-range BT.2020 PQ without display trims in one pass: each
+// thread reshapes the four pixels around one chroma sample and writes their luma plus centred chroma.
 kernel void reconstructProfile5(
     texture2d<float, access::read> baseY [[texture(0)]],
     texture2d<float, access::read> baseUV [[texture(1)]],
@@ -572,8 +568,8 @@ kernel void reconstructProfile5(
     const float3 weights = float3(0.2627, 0.6780, 0.0593);
     const float p010Scale = 64.0 / 65535.0;
 
-    // Share the clamped chroma neighbourhood across four luma pixels, interpolating at
-    // their source positions after accounting for input chroma siting.
+    // Share the clamped chroma neighbourhood across four luma pixels, interpolating at their source positions
+    // after chroma siting.
     int2 last = int2(baseUV.get_width(), baseUV.get_height()) - 1;
     float2 pt[3][3];
     for (int y = 0; y < 3; ++y) {
@@ -930,8 +926,7 @@ static float lanczos3(float x) {
     return 3.0 * sin(px) * sin(px / 3.0) / (px * px);
 }
 
-/// Chroma at a luma pixel, upscaled with the selected filter; `luma` is the pixel's own luma,
-/// against which the guided filter compares its neighbours.
+/// Chroma at a luma pixel, upscaled with the selected filter; `luma` is the pixel's own luma for the guided filter.
 static float2 upscaleChroma(
     float2 uv, texture2d<float> plane0, texture2d<float> plane1, texture2d<float> plane2, sampler s,
     float2 chromaOffset, float luma, float sampleScale
@@ -943,8 +938,8 @@ static float2 upscaleChroma(
     int2 b = int2(base);
 
     if (kChromaFilter == VIDEO_CHROMA_GUIDED) {
-        // Joint bilateral: a smooth spatial falloff times how close each chroma
-        // sample's luma (sampled at its own position) is to this pixel's luma.
+        // Joint bilateral: smooth spatial falloff times how close each chroma sample's luma (sampled at its
+        // own position) is to this pixel's luma.
         float2 sum = 0.0;
         float total = 0.0;
         float2 fallback = 0.0;
@@ -1014,8 +1009,8 @@ static float readLuma(texture2d<float> plane, int2 q) {
     return plane.read(uint2(clamp(q, int2(0), limit))).r;
 }
 
-/// How far an 8x8 block edge between p0 and q0 is smoothed: only small steps with flat
-/// sides, i.e. blocking rather than picture edges (as H.264's normal-strength filter decides).
+/// Smooths an 8x8 block edge only for small steps with flat sides (blocking, not picture edges), as H.264's
+/// normal filter does.
 static float edgeDelta(float p1, float p0, float q0, float q1, float threshold, float limit) {
     if (abs(p0 - q0) >= threshold || abs(p1 - p0) >= 0.5 * threshold || abs(q1 - q0) >= 0.5 * threshold) {
         return 0.0;
@@ -1045,8 +1040,8 @@ static float deblockLuma(texture2d<float> plane, int2 p, float threshold, float 
     return y;
 }
 
-/// Converts decoded planes to an R'G'B' signal texture at luma resolution (PQ for
-/// Dolby Vision): debanding and chroma upscaling first, then the matrix.
+/// Decoded planes to an R'G'B' signal texture at luma resolution (PQ for Dolby Vision): debanding and chroma
+/// upscaling first, then the matrix.
 kernel void convertPlanes(
     texture2d<float> plane0 [[texture(0)]],
     texture2d<float> plane1 [[texture(1)]],

@@ -4,11 +4,9 @@ import Foundation
 @preconcurrency import Metal
 import os
 
-/// Renders processed pictures with burned-in subtitles into SDR BGRA sample buffers for
-/// Picture in Picture only (inline playback never touches this actor). PiP cannot apply
-/// HDR/Dolby Vision, VideoToolbox pre-queue enhancements, smooth-motion blending or temporal
-/// deinterlacing (spatial only, decided from cadence history); on failure the caller falls back to the raw or
-/// native-prepared sample so playback never blanks.
+/// Renders processed pictures with subtitles into SDR BGRA samples for PiP only (inline never touches this actor).
+/// PiP cannot apply HDR/Dolby Vision, VideoToolbox enhancements, smooth motion or temporal deinterlacing; on
+/// failure the caller falls back so playback never blanks.
 actor PictureInPictureCompositor {
     private struct OverlayCache {
         let frames: [SubtitleFrame?]
@@ -29,8 +27,7 @@ actor PictureInPictureCompositor {
         self.cropAspect = cropAspect
     }
 
-    /// Frees renderer caches and the output pool when PiP closes; the next activation recreates
-    /// them. A release arriving while a frame renders waits for it to finish.
+    /// Frees renderer caches and the output pool when PiP closes; a release during a render waits for it to finish.
     func releaseResources() {
         if inFlight > 0 {
             releasePending = true
@@ -71,8 +68,7 @@ actor PictureInPictureCompositor {
         guard let engine = makeEngine(),
               let output = makeOutputBuffer(size: snapshot.outputSize) else { return nil }
         let colorSpace = outputColorSpace(for: snapshot)
-        // PictureInPicturePresentation.deinterlaced(_:snapshot:) already decided deinterlacing
-        // from the stream's cadence history.
+        // PictureInPicturePresentation.deinterlaced(_:snapshot:) already decided deinterlacing from cadence history.
         guard let command = engine.renderPictureInPicture(
             frame, into: output, size: snapshot.outputSize, geometry: snapshot.geometry,
             hints: snapshot.hints, picture: snapshot.picture, colorSpace: colorSpace,
@@ -192,8 +188,8 @@ actor PictureInPictureCompositor {
 }
 
 extension RenderingEngine {
-    /// Encodes a processed picture into an IOSurface-backed BGRA output for sample-buffer PiP;
-    /// the caller commits the command buffer.
+    /// Encodes a processed picture into an IOSurface-backed BGRA buffer for sample-buffer PiP; the caller
+    /// commits the command buffer.
     func renderPictureInPicture(
         _ frame: VideoFrame, into output: CVPixelBuffer, size: SIMD2<Int>,
         geometry: VideoDisplayGeometry, hints: VideoColorHints, picture: VideoPictureAdjustments,

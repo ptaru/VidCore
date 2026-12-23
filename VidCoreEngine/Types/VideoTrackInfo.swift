@@ -38,7 +38,7 @@ public struct VideoTrackInfo: Sendable, Equatable, Identifiable {
         return "\(title) (\(format))"
     }
 
-    /// Profile 5 keeps its reshaping metadata when explicitly presented through Metal.
+    /// Profile 5 keeps reshaping metadata when presented through Metal.
     var metalPresentationName: String? {
         doviProfile == 5 ? "Reshape only" : baseLayerName
     }

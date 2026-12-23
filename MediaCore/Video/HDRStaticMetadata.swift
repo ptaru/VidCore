@@ -1,8 +1,7 @@
 import Foundation
 
-/// SMPTE ST 2086 mastering display colour volume. Chromaticities are in 0.00002 units and
-/// luminance in 0.0001 cd/m², as in SEI type 137, ISO `mdcv`, and Core Media
-/// `MasteringDisplayColorVolume`, which carry the primaries in green, blue, red order.
+/// SMPTE ST 2086 mastering display (SEI 137 / `mdcv` / `MasteringDisplayColorVolume`): chromaticities
+/// ×0.00002, luminance ×0.0001 cd/m², primaries in green, blue, red order.
 public struct MasteringDisplayColorVolume: Equatable, Hashable, Sendable {
     public struct Chromaticity: Equatable, Hashable, Sendable {
         public var x: UInt16
@@ -12,7 +11,7 @@ public struct MasteringDisplayColorVolume: Equatable, Hashable, Sendable {
             self.y = y
         }
 
-        /// From CIE 1931 coordinates, as Matroska stores them.
+        /// From CIE 1931 coordinates (as Matroska stores them).
         public init(cieX x: Double, cieY y: Double) {
             self.init(x: Self.units(x), y: Self.units(y))
         }
@@ -41,7 +40,7 @@ public struct MasteringDisplayColorVolume: Equatable, Hashable, Sendable {
         self.minLuminance = minLuminance
     }
 
-    /// From luminance in cd/m², as Matroska stores it.
+    /// From luminance in cd/m² (as Matroska stores it).
     public init(
         red: Chromaticity, green: Chromaticity, blue: Chromaticity, whitePoint: Chromaticity,
         maxLuminanceNits: Double, minLuminanceNits: Double
@@ -52,8 +51,8 @@ public struct MasteringDisplayColorVolume: Equatable, Hashable, Sendable {
             maxLuminance: units(maxLuminanceNits), minLuminance: units(minLuminanceNits))
     }
 
-    /// Parses the 24-byte SEI/`mdcv` payload. The SEI only recommends green, blue, red order,
-    /// so primaries are assigned by coordinates: red has the largest x, green the largest y.
+    /// Parses 24-byte SEI/`mdcv`; primaries assigned by coordinates (red max x, green max y) since order is
+    /// only recommended.
     public init?(payload: Data) {
         let bytes = [UInt8](payload)
         guard bytes.count >= 24 else { return nil }
@@ -73,7 +72,7 @@ public struct MasteringDisplayColorVolume: Equatable, Hashable, Sendable {
         minLuminance = u32(20)
     }
 
-    /// The 24-byte big-endian payload in green, blue, red order.
+    /// 24-byte big-endian payload, green/blue/red order.
     public var payload: Data {
         var data = Data(capacity: 24)
         for c in [green, blue, red, whitePoint] {
@@ -86,7 +85,7 @@ public struct MasteringDisplayColorVolume: Equatable, Hashable, Sendable {
     }
 }
 
-/// CTA-861.3 content light level: MaxCLL and MaxFALL in cd/m².
+/// CTA-861.3 content light level (MaxCLL/MaxFALL in cd/m²).
 public struct ContentLightLevel: Equatable, Hashable, Sendable {
     public var maxCLL: UInt16
     public var maxFALL: UInt16
@@ -96,7 +95,7 @@ public struct ContentLightLevel: Equatable, Hashable, Sendable {
         self.maxFALL = maxFALL
     }
 
-    /// Parses the 4-byte SEI (payload type 144) or `clli` payload.
+    /// Parses 4-byte SEI (type 144) or `clli` payload.
     public init?(payload: Data) {
         let bytes = [UInt8](payload)
         guard bytes.count >= 4 else { return nil }

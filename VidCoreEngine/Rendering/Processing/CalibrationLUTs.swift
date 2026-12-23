@@ -1,5 +1,4 @@
-// 3D LUTs in .cube format from the LUTs folder, sampled before output encoding: the SDR
-// LUT on gamma-encoded R'G'B' in source primaries, the HDR LUT on PQ BT.2020.
+// .cube LUTs sampled before output encoding: SDR on gamma-encoded R'G'B' in source primaries, HDR on PQ BT.2020.
 
 import Foundation
 @preconcurrency import Metal
@@ -12,7 +11,6 @@ public enum CalibrationLUTLibrary {
         SupportDirectory.root.appendingPathComponent("LUTs", isDirectory: true)
     }
 
-    /// Creates the LUT folder and installs the bundled format reference.
     public static func prepareDirectory(in directory: URL = directory) {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -24,7 +22,6 @@ public enum CalibrationLUTLibrary {
         }
     }
 
-    /// The .cube files in the folder, sorted by name.
     public static func availableLUTs() -> [String] {
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: nil)) ?? []
@@ -94,7 +91,6 @@ public enum CalibrationLUTLibrary {
         return Cube(size: size, values: values)
     }
 
-    /// Reads and parses `name`, returning the LUT or the reason it can't be used.
     static func load(_ url: URL) -> Result<Cube, Error> {
         Result {
             try parse(String(contentsOf: url, encoding: .utf8))
@@ -102,9 +98,8 @@ public enum CalibrationLUTLibrary {
     }
 }
 
-/// Loaded LUT textures for one rendering engine; parses in the background and serves only
-/// ready LUTs so the draw never waits on a file. Sendable: loaded/loading LUTs live in
-/// `state`; parsing runs off the render thread.
+/// Parses in the background and serves only ready LUTs so draws never wait on a file.
+/// Sendable: loaded/loading LUTs live in `state`; parsing runs off the render thread.
 final class CalibrationLUTCache: @unchecked Sendable {
     struct LUT {
         let texture: MTLTexture
@@ -142,7 +137,7 @@ final class CalibrationLUTCache: @unchecked Sendable {
         state.withLock { $0.loadHandler = handler }
     }
 
-    /// The LUT named `name` if it is loaded; starts loading it if it is new or changed.
+    /// Returns a ready LUT, starting a background load if new or changed.
     func lut(named name: String?) -> LUT? {
         guard let name, !name.isEmpty else { return nil }
         let url = directory.appendingPathComponent(name)
@@ -168,8 +163,7 @@ final class CalibrationLUTCache: @unchecked Sendable {
         return ready
     }
 
-    /// Loads `name` and waits, for offline rendering which can't draw without it. Returns
-    /// why it can't be used, or nil when ready.
+    /// Waits for offline rendering; returns why it can't be used, or nil when ready.
     func prepare(named name: String) async -> String? {
         let url = directory.appendingPathComponent(name)
         let modified = Self.modificationDate(of: url)

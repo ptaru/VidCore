@@ -1,7 +1,7 @@
 import Foundation
 
-// Exact video keyframe index: Cues merged with every keyframe read, filled in by header-only scans
-// where a seek finds a gap. Runs on the session's serial caller, like every other read.
+// Video keyframe index: Cues merged with observed keyframes, header-only scans fill seek gaps; runs on the
+// serial caller.
 extension MKVDemuxSession {
     /// A seek scans for a closer keyframe when the nearest known one is further back than this.
     static let keyframeScanThreshold: Int64 = 1_000_000_000
@@ -42,8 +42,6 @@ extension MKVDemuxSession {
         return merged
     }
 
-    /// Records a keyframe read at `time` in the Cluster at `cluster`, noting whether the
-    /// track's Cues list it.
     func recordKeyframe(track: Int, time: Int64, cluster: Int64) {
         var list = observedKeyframes[track] ?? []
         if !isIndexedByScan, cuesListEveryKeyframe[track] != false, let cues = cueStore?[track] {
@@ -82,8 +80,8 @@ extension MKVDemuxSession {
         }
     }
 
-    /// Without Cues, finds the latest keyframe at/before `target` from cache or by bisecting a little before it,
-    /// scanning headers forward with widening spans. nil if none found.
+    /// Cue-less latest keyframe at/before `target`: cache or bisect earlier, then scan headers forward with
+    /// widening spans.
     func keyframeByBisection(track: Int, toward target: Int64) throws -> (time: Int64, cluster: Int64)? {
         if let known = Self.latest(in: observedKeyframes[track] ?? [], atOrBefore: target),
            target - known.time <= Self.keyframeScanThreshold {
@@ -103,8 +101,8 @@ extension MKVDemuxSession {
     /// How far before a target a cue-less seek starts scanning, widening until a keyframe is found.
     static let bisectionScanSpans: [Int64] = [2, 10, 30, 120].map { $0 * 1_000_000_000 }
 
-    /// Latest keyframe at/before `target`, starting from `landing`: already-read keyframes may be closer, and a gap
-    /// over one second scans headers (no payloads) to the target. Caller must reset the read position.
+    /// Latest keyframe ≤ `target` from `landing` or observed cache; gaps >1 s scan headers (no payloads);
+    /// caller resets read position.
     func refinedKeyframe(track: Int, from landing: (time: Int64, cluster: Int64), toward target: Int64)
         throws -> (time: Int64, cluster: Int64) {
         var best = landing

@@ -1,5 +1,4 @@
-// Clean-room DVD disc access: folder, UDF (libudfread) and ISO-9660 images, following
-// DVDVideo.mm's patterns. See docs/clean-room-dvd-navigation.md.
+// Clean-room DVD disc access (folder, UDF, ISO-9660), per docs/clean-room-dvd-navigation.md.
 #pragma once
 
 #import <Foundation/Foundation.h>
@@ -54,4 +53,4 @@ private:
   std::unique_ptr<Impl> impl_;
 };
 
-} // namespace vidcore::dvdmenu
+}

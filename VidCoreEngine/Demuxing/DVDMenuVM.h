@@ -1,5 +1,4 @@
-// Clean-room DVD VM registers and command interpreter from published DVD-Video documentation;
-// see docs/clean-room-dvd-navigation.md.
+// Clean-room DVD VM registers/command interpreter; see docs/clean-room-dvd-navigation.md.
 #pragma once
 
 #import "DVDMenuFormat.h"
@@ -65,8 +64,7 @@ public:
   uint16_t sprm[24] = {};
   // Monotonic seconds source for counter-mode GPRMs; defaults to steady_clock.
   std::function<double()> nowSeconds;
-  // Incremented by every SetNVTMR, so the engine can tell a (re)armed timer
-  // from its own countdown writes to SPRM 9.
+  // Incremented per SetNVTMR so engine distinguishes armed timers from SPRM 9 countdown writes.
   uint32_t navTimerGeneration = 0;
 
   Vm();
@@ -74,8 +72,7 @@ public:
   VmOutcome executeList(const std::vector<NavCommand> &commands, const VmContext &ctx);
   VmOutcome executeOne(const NavCommand &command, const VmContext &ctx);
 
-  // Reads a GPRM (0x00-0x0F) or SPRM (0x80-0x97) by code; false for invalid codes without
-  // changing `value`.
+  // Reads GPRM (0x00-0x0F) or SPRM (0x80-0x97); false on invalid code without changing `value`.
   bool readRegister(uint8_t code, uint16_t &value) const;
   int highlightedButton() const { return sprm[8] >> 10; }
   void setHighlightedButton(int number);
@@ -104,4 +101,4 @@ private:
   uint16_t randomUpTo(uint16_t maxValue);
 };
 
-} // namespace vidcore::dvdmenu
+}

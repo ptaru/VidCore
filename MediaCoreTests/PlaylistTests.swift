@@ -57,6 +57,15 @@ final class PlaylistTests: XCTestCase {
         XCTAssertEqual(back.entries[1].title, "F")
     }
 
+    func testFileNamesThatLookLikeCommentsSurviveARoundTrip() {
+        let names = ["#1 song.mp3", "~/b.mp3", "c.mp3"]
+        let doc = PlaylistDocument(entries: names.map {
+            PlaylistEntry(location: URL(fileURLWithPath: "/Volumes/Media/Shows/" + $0))
+        })
+        let back = parse(doc.m3u8(fileURL: playlistURL), .m3u)
+        XCTAssertEqual(back.entries.map(\.location), doc.entries.map(\.location))
+    }
+
     func testHLSDetection() {
         XCTAssertTrue(PlaylistDocument.isHLS(Data("#EXTM3U\n#EXT-X-TARGETDURATION:6\nseg0.ts\n".utf8)))
         XCTAssertTrue(PlaylistDocument.isHLS(Data("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n".utf8)))

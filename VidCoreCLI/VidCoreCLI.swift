@@ -24,9 +24,8 @@ func printJSON(_ value: some Encodable) throws {
     FileHandle.standardOutput.write(try encoder.encode(value) + Data("\n".utf8))
 }
 
-/// `vidcore-cli`: the engine's probing and exporting without the app's windows. Bundled
-/// shaders and models live in `VidCoreEngine.framework`; user assets and Settings come
-/// from the app's container.
+/// `vidcore-cli`: engine probing/exporting without the app's windows; bundled assets in
+/// VidCoreEngine.framework, user assets/Settings from the app's container.
 @main
 enum VidCoreCLI {
     static let usage = """
@@ -35,6 +34,7 @@ enum VidCoreCLI {
         Commands
           probe <file>                  Describe a file's streams, colour and HDR metadata.
           export <file> -o <output>     Export, as the app's Export sheet does.
+          stems <file> -o <folder>      Separate the audio into stems with a separation model.
           processing-template           Print default processing settings as JSON, for --processing.
           help [command]                Show help.
 
@@ -75,6 +75,10 @@ enum VidCoreCLI {
             var arguments = Arguments(commandLine, flags: ExportCommand.flags)
             try useSupportDirectory(&arguments, forExport: true)
             return try await ExportCommand.run(&arguments)
+        case "stems":
+            var arguments = Arguments(commandLine, flags: StemsCommand.flags)
+            try useSupportDirectory(&arguments, forExport: false)
+            return try await StemsCommand.run(&arguments)
         case "processing-template":
             try printJSON(VideoProcessingSettings())
             return 0
@@ -82,6 +86,7 @@ enum VidCoreCLI {
             switch commandLine.first {
             case "probe": print(ProbeCommand.usage)
             case "export": print(ExportCommand.usage)
+            case "stems": print(StemsCommand.usage)
             default: print(usage)
             }
             return 0
@@ -90,8 +95,7 @@ enum VidCoreCLI {
         }
     }
 
-    /// Points the engine at the user's models, shaders and LUTs before loading; only
-    /// exports warn when they may be missing.
+    /// Points the engine at the user's models, shaders and LUTs before loading; only exports warn when missing.
     private static func useSupportDirectory(_ arguments: inout Arguments, forExport: Bool) throws {
         if let path = try arguments.value("support-dir") {
             var isDirectory: ObjCBool = false

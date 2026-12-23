@@ -76,7 +76,7 @@ extension PlaybackWorker {
     }
 }
 
-/// Worker-owned source batches for PCM recovery, including encoder input; keep 0.5 s before the clock for TrueHD major sync and DTS history.
+/// Worker-owned source batches for PCM recovery; keep 0.5 s before the clock for TrueHD major sync and DTS history.
 struct SpatialSourceHistory {
     private var batches: [(packets: [FFmpegDemuxerPacket], bytes: Int64)] = []
     private var bytes: Int64 = 0

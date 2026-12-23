@@ -38,7 +38,6 @@ actor AirPlayHLSRendition {
     private var segmentCache: [Int: Data] = [:]
     private var cacheOrder: [Int] = []
     private var cachedBytes = 0
-    /// Requests waiting for a segment, by segment index.
     private var waiters: [Int: [Waiter]] = [:]
     private var generatorTask: Task<Void, Never>?
     private var sequentialNextIndex: Int?
@@ -52,14 +51,12 @@ actor AirPlayHLSRendition {
     private var cacheMisses = 0
     private var seekCount = 0
     private var requests = 0
-    /// Segments being built outside the generation loop.
     private var buildsInFlight = 0
     /// Continuations waiting for in-flight on-demand segment builds to finish during `stop()`.
     private var buildDrainWaiters: [CheckedContinuation<Void, Never>] = []
     /// When the client last asked for anything, for idle shutdown.
     private var lastRequest = ContinuousClock.now
     private var isStopped = false
-    /// Streams holding this rendition.
     private var owners = 1
 
     private struct Waiter {
@@ -80,7 +77,6 @@ actor AirPlayHLSRendition {
         self.makeGenerator = makeGenerator
     }
 
-    /// Hands over a generator built ahead of the first request, with a segment it built.
     func adopt(_ generator: sending any AirPlaySegmentGenerator, segment: (index: Int, data: Data)? = nil) {
         guard self.generator == nil, !isStopped else {
             generator.stop()

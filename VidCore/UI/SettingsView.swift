@@ -1,9 +1,6 @@
-// The app's Settings window. Picture and subtitle choices are defaults for new windows;
-// changes made from a player window apply only to that window.
+// Picture and subtitle choices are defaults for new windows; changes from a player window apply only to that window.
 
-import CoreMedia
 import SwiftUI
-import VideoToolbox
 import VidCoreEngine
 
 struct SettingsView: View {
@@ -50,7 +47,7 @@ struct SettingsView: View {
             tab(.video) { VideoSettingsView() }
             tab(.processing) { ProcessingSettingsView() }
             tab(.addOns) { AddOnsSettingsView() }
-            tab(.audio) { AudioSettingsView() }
+            tab(.audio) { AudioSettingsView(openAddOns: { pane = .addOns }) }
             tab(.subtitles) { SubtitleSettingsView() }
             tab(.screenshots) { ScreenshotSettingsView() }
             tab(.airPlay) { AirPlaySettingsView() }
@@ -72,8 +69,7 @@ struct SettingsView: View {
     }
 }
 
-/// Presents a sheet over the Settings window. A `.sheet` attached inside a Settings
-/// tab is never shown, so tab content presents through this action instead.
+/// Settings tab `.sheet` is never shown, so tab content presents through this action over the Settings window.
 struct PresentSettingsSheetAction {
     fileprivate let present: @MainActor (AnyView) -> Void
 
@@ -94,7 +90,6 @@ private struct SettingsSheet: Identifiable {
 }
 
 struct RestoreDefaultsSection: View {
-    /// Full scope of the reset, shown as the button's tooltip.
     let detail: String
     /// What is kept, shown beside the button when worth stating; nil when reset scope is self-evident.
     var kept: String? = nil
@@ -117,7 +112,7 @@ struct RestoreDefaultsSection: View {
 }
 
 private struct GeneralSettingsView: View {
-    @AppStorage(Preferences.Key.resumePlayback) private var resumePlayback = true
+    @AppStorage(Preferences.Key.resumePlayback) private var resumePlayback = ResumePlayback.standard
     @AppStorage(Preferences.Key.rememberVolume) private var rememberVolume = true
     @AppStorage(Preferences.Key.doubleClickToFullScreen) private var doubleClickToFullScreen = true
     @AppStorage(Preferences.Key.singleClickToPause) private var singleClickToPause = false
@@ -129,22 +124,25 @@ private struct GeneralSettingsView: View {
     @AppStorage(Preferences.Key.playlistEndAction) private var playlistEndAction = PlaylistEndAction.playNextInFolder
     @AppStorage(Preferences.Key.showUpNext) private var showUpNext = true
     @AppStorage(Preferences.Key.openFilesAsPlaylist) private var openFilesAsPlaylist = true
-    @AppStorage(Preferences.Key.playlistNavigationButtons) private var playlistNavigationButtons = PlaylistNavigationButtons.hidden
 
     var body: some View {
         Form {
             Section("Playback") {
-                Toggle("Resume playback", isOn: $resumePlayback)
+                Picker("Resume playback", selection: $resumePlayback) {
+                    ForEach(ResumePlayback.allCases) { Text($0.title).tag($0) }
+                }
+                .help("Start files from where you left off.")
                 Toggle("Remember volume", isOn: $rememberVolume)
                 Toggle("Double-click to toggle full screen", isOn: $doubleClickToFullScreen)
                 Toggle("Click to play or pause", isOn: $singleClickToPause)
                 Picker("Pinch to zoom", selection: $pinchAction) {
                     ForEach(PinchAction.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
-                .help("Choose what pinching with two fingers on the trackpad does in the player.")
+                .help("Action for a two-finger trackpad pinch.")
                 Toggle("Timeline previews", isOn: $showTimelinePreviews)
-                    .help("Show video previews when hovering over the timeline. Turn off to avoid decoding extra video frames for previews.")
+                    .help("Turn off to avoid decoding extra frames while hovering.")
             }
+            TransportSettingsSection()
             Section("Playlists") {
                 Picker("When a file ends", selection: $playlistEndAction) {
                     ForEach(PlaylistEndAction.allCases) { Text($0.title).tag($0) }
@@ -155,10 +153,6 @@ private struct GeneralSettingsView: View {
                     Text("One playlist").tag(true)
                     Text("Separate windows").tag(false)
                 }
-                Picker("Previous and Next buttons", selection: $playlistNavigationButtons) {
-                    ForEach(PlaylistNavigationButtons.allCases) { Text($0.title).tag($0) }
-                }
-                .help("Choose whether Previous and Next buttons appear in the playback controls during a playlist, or replace the 5-second skip buttons. Single files always show skip buttons, and the arrow keys still skip.")
             }
             Section("Windows") {
                 Picker("New windows open at", selection: $newWindowSize) {
@@ -178,7 +172,7 @@ private struct GeneralSettingsView: View {
                     Button("Clear") { PlaybackHistoryManager.shared.clearResumePositions() }
                 }
             }
-            RestoreDefaultsSection(detail: "Playback and window options. History is kept.", kept: "History is kept.") {
+            RestoreDefaultsSection(detail: "Playback and window options.", kept: "History is kept.") {
                 Preferences.reset(Preferences.Key.general)
             }
         }
@@ -186,82 +180,16 @@ private struct GeneralSettingsView: View {
 }
 
 private struct VideoSettingsView: View {
-    @AppStorage(Preferences.Key.hardwareDecodeH264) private var decodePlaybackH264 = true
-    @AppStorage(Preferences.Key.hardwareDecodeHEVC) private var decodePlaybackHEVC = true
-    @AppStorage(Preferences.Key.hardwareDecodeVP9) private var decodePlaybackVP9 = true
-    @AppStorage(Preferences.Key.hardwareDecodeAV1) private var decodePlaybackAV1 = true
-    @AppStorage(Preferences.Key.hardwareDecodeProRes) private var decodePlaybackProRes = true
-    @AppStorage(Preferences.Key.hardwareDecodeMPEG2) private var decodePlaybackMPEG2 = false
-    @AppStorage(Preferences.Key.hardwareDecodeExportH264) private var decodeExportH264 = true
-    @AppStorage(Preferences.Key.hardwareDecodeExportHEVC) private var decodeExportHEVC = true
-    @AppStorage(Preferences.Key.hardwareDecodeExportVP9) private var decodeExportVP9 = false
-    @AppStorage(Preferences.Key.hardwareDecodeExportAV1) private var decodeExportAV1 = true
-    @AppStorage(Preferences.Key.hardwareDecodeExportProRes) private var decodeExportProRes = true
-    @AppStorage(Preferences.Key.hardwareDecodeExportMPEG2) private var decodeExportMPEG2 = false
-    @AppStorage(Preferences.Key.hardwareEncodeH264) private var hardwareEncodeH264 = true
-    @AppStorage(Preferences.Key.hardwareEncodeHEVC) private var hardwareEncodeHEVC = true
-    @AppStorage(Preferences.Key.hardwareEncodeProRes) private var hardwareEncodeProRes = true
     @AppStorage(Preferences.Key.deinterlaceMode) private var mode = VideoDeinterlaceMode.automatic
     @AppStorage(Preferences.Key.deinterlaceRate) private var rate = VideoDeinterlaceRate.field
     @AppStorage(Preferences.Key.deinterlaceInterpolation) private var interpolation = VideoDeinterlaceInterpolation.sharp
     @AppStorage(Preferences.Key.deinterlaceDominance) private var dominance = VideoFieldDominance.automatic
     @AppStorage(Preferences.Key.nativeMatroskaDemuxing) private var nativeMatroskaDemuxing = true
-
-    private static let supportsHardwareAV1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
-
-    @ViewBuilder
-    private func decodeRow(_ name: String, playback: Binding<Bool>, export: Binding<Bool>) -> some View {
-        HStack {
-            Text(name)
-            Spacer()
-            Toggle("", isOn: playback)
-                .labelsHidden()
-                .frame(width: 64)
-            Toggle("", isOn: export)
-                .labelsHidden()
-                .frame(width: 64)
-        }
-    }
+    @AppStorage(Preferences.Key.nativeISOBMFFDemuxing) private var nativeISOBMFFDemuxing = true
 
     var body: some View {
         Form {
-            Section {
-                HStack {
-                    Text("Codec")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("Playback")
-                        .foregroundStyle(.secondary)
-                        .frame(width: 64)
-                    Text("Export")
-                        .foregroundStyle(.secondary)
-                        .frame(width: 64)
-                }
-                .font(.caption)
-                decodeRow("H.264", playback: $decodePlaybackH264, export: $decodeExportH264)
-                decodeRow("HEVC", playback: $decodePlaybackHEVC, export: $decodeExportHEVC)
-                decodeRow("VP9", playback: $decodePlaybackVP9, export: $decodeExportVP9)
-                if Self.supportsHardwareAV1 {
-                    decodeRow("AV1", playback: $decodePlaybackAV1, export: $decodeExportAV1)
-                }
-                decodeRow("ProRes", playback: $decodePlaybackProRes, export: $decodeExportProRes)
-                decodeRow("MPEG-2", playback: $decodePlaybackMPEG2, export: $decodeExportMPEG2)
-            } header: {
-                Text("System Decoding")
-            } footer: {
-                Text("System decoders generally use hardware acceleration, improving performance and reducing power consumption. VP9 software decoding may be faster but uses more power. The system MPEG-2 decoder is software-based and performs worse than FFmpeg, so it is disabled by default. Playback changes apply to newly opened windows.")
-                    .foregroundStyle(.secondary)
-            }
-            Section {
-                Toggle("H.264", isOn: $hardwareEncodeH264)
-                Toggle("HEVC", isOn: $hardwareEncodeHEVC)
-                Toggle("ProRes", isOn: $hardwareEncodeProRes)
-            } header: {
-                Text("Hardware Encoding")
-            } footer: {
-                Text("Hardware encoding is generally faster and uses less power, but may produce larger files at the same quality. Disabling hardware encoding uses the system's software encoders instead.")
-                    .foregroundStyle(.secondary)
-            }
+            CodecSettingsSections(playbackNote: "Playback changes apply to newly opened windows.")
             Section {
                 VideoDeinterlaceControls(settings: Binding(
                     get: {
@@ -290,11 +218,14 @@ private struct VideoSettingsView: View {
                     .help("Applies to MKV and WebM files in newly opened windows. Files it can't read, and AirPlay, use FFmpeg as before.")
             } header: {
                 Text("Matroska")
-            } footer: {
-                Text("Turn off to open every Matroska file with FFmpeg.")
-                    .foregroundStyle(.secondary)
             }
-            RestoreDefaultsSection(detail: "System decoding and encoding, deinterlacing and the Matroska reader.") {
+            Section {
+                Toggle("Use VidCore's reader", isOn: $nativeISOBMFFDemuxing)
+                    .help("Applies to MP4 and QuickTime files in newly opened windows. Files it can't read, and AirPlay, use FFmpeg as before.")
+            } header: {
+                Text("MP4 and QuickTime")
+            }
+            RestoreDefaultsSection(detail: "System decoding and encoding, deinterlacing and the native demuxers.") {
                 Preferences.reset(Preferences.Key.video)
             }
         }
@@ -312,7 +243,7 @@ private struct ProcessingSettingsView: View {
                 settings: $processing,
                 shaderFooter: "Run in name order. Applies where no profile matches; open windows follow it unless changed there."
             )
-            RestoreDefaultsSection(detail: "Scaling, filters, HDR, shaders and the neural model. Profiles and display calibration are kept.", kept: "Profiles and display calibration are kept.") {
+            RestoreDefaultsSection(detail: "Scaling, filters, HDR, shaders and the neural model.", kept: "Profiles and display calibration are kept.") {
                 processing = VideoProcessingSettings()
             }
         }
@@ -422,6 +353,8 @@ private struct DisplayCalibrationSection: View {
 }
 
 private struct AudioSettingsView: View {
+    let openAddOns: () -> Void
+    @AppStorage(LyricsSettingsSection.key) private var lyricsEnabled = false
     @AppStorage("TrueHDNormalisesDialogue") private var normalisesTrueHDDialogue = false
     @AppStorage(TrueHDLayout.preferenceKey) private var spatialLayout = TrueHDLayout.seven.rawValue
     @AppStorage(BitstreamAudioOutput.preferenceKey) private var bitstreamToReceiver = false
@@ -429,6 +362,8 @@ private struct AudioSettingsView: View {
 
     var body: some View {
         Form {
+            LyricsSettingsSection(enabled: $lyricsEnabled, openAddOns: openAddOns)
+            NowPlayingButtonsSection()
             Section {
                 Picker("Device", selection: Binding(
                     get: { outputDevices.selectedUID },
@@ -469,6 +404,7 @@ private struct AudioSettingsView: View {
             }
             RestoreDefaultsSection(detail: "System default output, 7.1.4 spatial audio, no bitstreaming.") {
                 spatialLayout = TrueHDLayout.seven.rawValue
+                lyricsEnabled = false
                 normalisesTrueHDDialogue = false
                 outputDevices.select(nil)
                 bitstreamToReceiver = false
@@ -480,46 +416,10 @@ private struct AudioSettingsView: View {
 private struct SubtitleSettingsView: View {
     @State private var primary = Preferences.subtitleAppearance(secondary: false)
     @State private var secondary = Preferences.subtitleAppearance(secondary: true)
-    @State private var previewSecondary = false
-    @State private var ocrCache = SubtitleOCRCache.summary()
-    @AppStorage(Preferences.Key.subtitleOCRAccuracy) private var ocrAccuracy = SubtitleOCRAccuracy.fast
 
     var body: some View {
         Form {
-            Section {
-                ZStack {
-                    LinearGradient(
-                        colors: [Color(white: 0.14), Color(white: 0.24), Color(white: 0.10)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    SubtitleView(
-                        subtitle: SubtitleFrame(
-                            content: .text("The quick brown fox\njumps over the lazy dog."),
-                            startTime: 0, endTime: 1
-                        ),
-                        appearance: primary
-                    )
-                    if previewSecondary {
-                        SubtitleView(
-                            subtitle: SubtitleFrame(
-                                content: .text("Secondary subtitle preview"),
-                                startTime: 0, endTime: 1
-                            ),
-                            appearance: secondary
-                        )
-                    }
-                }
-                .frame(height: 150)
-                .clipShape(.rect(cornerRadius: 8))
-                .clipped()
-                Toggle("Show secondary subtitle", isOn: $previewSecondary)
-            } header: {
-                Text("Preview")
-            } footer: {
-                Text("Plain-text subtitles (SRT, WebVTT) use all controls; ASS/SSA only scale, position and font.")
-                    .foregroundStyle(.secondary)
-            }
+            SubtitlePreviewSection(primary: primary, secondary: secondary)
             Section("Primary Subtitles") {
                 SubtitleAppearanceControls(appearance: $primary)
             }
@@ -531,51 +431,17 @@ private struct SubtitleSettingsView: View {
                 Text("Open windows follow these unless changed there.")
                     .foregroundStyle(.secondary)
             }
-            Section {
-                Picker("Recognition accuracy", selection: $ocrAccuracy) {
-                    Text("Fast").tag(SubtitleOCRAccuracy.fast)
-                    Text("Accurate").tag(SubtitleOCRAccuracy.accurate)
-                }
-                LabeledContent("Recognised subtitle cache") {
-                    HStack(spacing: 12) {
-                        Text(ocrCacheDescription)
-                            .foregroundStyle(.secondary)
-                        Button("Clear") {
-                            SubtitleOCRCache.clear()
-                            ocrCache = SubtitleOCRCache.summary()
-                        }
-                        .disabled(ocrCache.entryCount == 0)
-                    }
-                }
-            } header: {
-                Text("Search")
-            } footer: {
-                Text("Bitmap subtitles (PGS, VobSub) are recognised on this device. Fast is quicker; Accurate is slower but recognises more text and languages. Results are cached on disk for each option so future searches open straight away.")
-                    .foregroundStyle(.secondary)
-            }
+            SubtitleRecognitionSection()
             SpeechSubtitleSettingsSection()
             RestoreDefaultsSection(detail: "Subtitle appearance, recognition accuracy and generation.") {
                 Preferences.reset(SpeechSubtitleSettings.Key.all + [Preferences.Key.subtitleOCRAccuracy])
                 Preferences.reset(Preferences.Key.subtitles(secondary: false) + Preferences.Key.subtitles(secondary: true))
-                ocrAccuracy = .fast
                 primary = Preferences.subtitleAppearance(secondary: false)
                 secondary = Preferences.subtitleAppearance(secondary: true)
             }
         }
-        .onAppear {
-            ocrCache = SubtitleOCRCache.summary()
-        }
         .onChange(of: primary) { Preferences.setSubtitleAppearance(primary, secondary: false) }
         .onChange(of: secondary) { Preferences.setSubtitleAppearance(secondary, secondary: true) }
-    }
-
-    private var ocrCacheDescription: String { cacheDescription(ocrCache) }
-
-    private func cacheDescription(_ cache: SubtitleOCRCache.Summary) -> String {
-        guard cache.entryCount > 0 else { return "Empty" }
-        let tracks = cache.entryCount == 1 ? "1 track" : "\(cache.entryCount) tracks"
-        let size = cache.totalBytes.formatted(.byteCount(style: .file))
-        return "\(tracks) · \(size)"
     }
 }
 
@@ -587,8 +453,8 @@ private struct ScreenshotSettingsView: View {
     var body: some View {
         Form {
             Section("Format") {
-                formatPicker("SDR Video", isHDR: false, selection: $sdrFormat)
-                formatPicker("HDR Video", isHDR: true, selection: $hdrFormat)
+                ScreenshotFormatPicker(title: "SDR video", isHDR: false, selection: $sdrFormat)
+                ScreenshotFormatPicker(title: "HDR video", isHDR: true, selection: $hdrFormat)
                 Toggle("Include subtitles", isOn: $includeSubtitles)
             }
             RestoreDefaultsSection(detail: "Formats and subtitles.") {
@@ -600,13 +466,5 @@ private struct ScreenshotSettingsView: View {
         }
         .onChange(of: sdrFormat) { sdrFormat.saveAsPreferred(forHDR: false) }
         .onChange(of: hdrFormat) { hdrFormat.saveAsPreferred(forHDR: true) }
-    }
-
-    private func formatPicker(_ title: String, isHDR: Bool, selection: Binding<ScreenshotFormat>) -> some View {
-        Picker(title, selection: selection) {
-            ForEach(ScreenshotFormat.formats(forHDR: isHDR), id: \.self) { format in
-                Text(format.displayLabel(forHDR: isHDR)).tag(format)
-            }
-        }
     }
 }

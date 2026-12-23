@@ -1,6 +1,6 @@
 import Foundation
 
-/// An audio stream from a separate file, listed after the container's audio tracks.
+/// Audio from a separate file, listed after the container's audio tracks.
 struct ExternalAudioTrack: Sendable {
     var info: AudioTrackInfo
     var url: URL { info.sourceURL! }
@@ -94,6 +94,9 @@ extension MediaPlayer {
             NSLog("MediaPlayer: could not open external audio %@: %@",
                   track.url.lastPathComponent, error.localizedDescription)
         }
+        refreshStemSeparation(restartingAudio: true)
+        await stemMixUpdate?.value
+        guard scrubGeneration == generation, self.decoder === decoder else { return }
         scrubTarget = position
         await completeScrub()
     }
@@ -103,7 +106,6 @@ extension MediaPlayer {
         selectedExternalAudioTrack?.offset
     }
 
-    /// Changes the selected external track's offset and realigns it with the video.
     public func setExternalAudioOffset(_ offset: Double) {
         let externalIndex = selectedAudioTrackIndex - (videoInfo?.audioTracks.count ?? 0)
         guard externalAudioTracks.indices.contains(externalIndex) else { return }

@@ -1,6 +1,5 @@
 import Foundation
 
-/// One video variant of an HLS stream, as advertised in the multivariant playlist.
 public struct AirPlayHLSVideoVariant: Sendable, Equatable {
     /// The variant's path component, such as `v0`.
     public let id: String
@@ -11,7 +10,6 @@ public struct AirPlayHLSVideoVariant: Sendable, Equatable {
     public let bandwidth: Int
     /// Average bit rate of the video alone, bits per second.
     public let averageBandwidth: Int
-    /// The video's `CODECS` entry.
     public let codec: String
     /// `SUPPLEMENTAL-CODECS`, for Dolby Vision over a backward-compatible base layer.
     public let supplementalCodecs: String?
@@ -109,7 +107,7 @@ public struct AirPlayHLSStreamInfo: Sendable, Equatable {
     public let videoVariants: [AirPlayHLSVideoVariant]
     /// Richest first; empty without audio.
     public let audioRenditions: [AirPlayHLSAudioRendition]
-    /// Text subtitle tracks as WebVTT; empty without any.
+    /// WebVTT subtitle renditions.
     public let subtitleRenditions: [AirPlayHLSSubtitleRendition]
 
     public init(
@@ -143,7 +141,6 @@ public struct AirPlayDiagnostics: Sendable {
     public let segments: AirPlaySegmentDiagnostics?
     /// Every HLS rendition the client has asked for, in playlist order.
     public var renditions: [AirPlayRenditionDiagnostics] = []
-    /// The HLS video variant the client last asked for.
     public var activeVideoID: String?
     /// The HLS audio rendition the client last asked a media segment of.
     public var activeAudioID: String?
@@ -156,7 +153,7 @@ public struct AirPlayRenditionDiagnostics: Sendable {
 
     public let id: String
     public let kind: Kind
-    /// Segments and init segments requested.
+    /// Request count including init segments.
     public let requests: Int
     /// Whether its generator is running; idle renditions are shut down.
     public let isActive: Bool

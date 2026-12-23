@@ -15,7 +15,7 @@ bool repeatsFirstField(bool repeatFirstField, bool progressiveSequence, bool pro
   return progressiveSequence || progressiveFrame;
 }
 
-} // namespace
+}
 
 MPEG2SequenceInfo MPEG2ParseSequenceInfo(const uint8_t *data, size_t size) {
   MPEG2SequenceInfo info = {0, YES, NO};

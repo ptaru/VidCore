@@ -5,7 +5,6 @@ import Foundation
 import QuartzCore
 import Observation
 
-/// Turns horizontal trackpad/touch input into surface scrub requests and a timeline position.
 @MainActor
 @Observable
 public final class TrackpadScrubber {
@@ -70,7 +69,7 @@ public final class TrackpadScrubber {
         let link = DisplayLink { [weak self, weak player] in
             guard let self else { return }
             guard let player, player.scrubGeneration == generation, player.isScrubbing,
-                !player.isSliderScrub, let position else {
+                let position else {
                 clear()
                 return
             }
@@ -81,12 +80,11 @@ public final class TrackpadScrubber {
             }
             let elapsed = now - previous
             previous = now
-            let offset = fling.advance(by: elapsed, limit: speedLimit(for: player))
+            let offset = fling.advance(by: elapsed, limit: Self.speedLimit)
             self.fling = fling
             if catchDeadline == nil { lastTimestamp = now }
-            let waiting = move(by: offset, elapsed: elapsed, to: player)
-            // Keep gliding while the decoder holds the position back.
-            if fling.isFinished || (self.position == position && !waiting) {
+            move(by: offset, elapsed: elapsed, to: player)
+            if fling.isFinished || self.position == position {
                 // A finger already down keeps the scrub; it commits on lift.
                 if catchDeadline != nil { takeOverFling() } else { finish(for: player, didCommit: didCommit) }
             }
@@ -98,7 +96,6 @@ public final class TrackpadScrubber {
 
     public init() {}
 
-    /// Starts a horizontal scrub at the player's current position; returns whether tracking began.
     @discardableResult
     public func begin(
         for player: MediaPlayer,
@@ -114,8 +111,16 @@ public final class TrackpadScrubber {
         else { return false }
 
         willBegin()
-        player.startScrub(prefersBufferedVideo: true)
-        position = player.surfaceScrub?.window.target ?? player.currentTime
+        // Controls refresh up to 100 ms, so clock can lag picture; start inside visible frame so equal moves
+        // cross as many frames.
+        var origin = player.currentTime
+        if player.state == .playing, let visible = player.renderer?.thumbnailFrame {
+            let fps = player.videoInfo?.frameRate ?? 0
+            let step = fps.isFinite && fps > 0 ? 1 / fps : 0
+            origin = player.clampedScrubTime(visible.presentationTime + step / 2) ?? origin
+        }
+        player.startScrub()
+        position = origin
         isTracking = true
         lastTimestamp = timestamp
         pointerSpeed = 0
@@ -207,75 +212,54 @@ public final class TrackpadScrubber {
     }
     #endif
 
-    // 100 pt/s drives normal playback; limit flicks/momentum to `speedLimit` (decoder rate),
-    // and `SurfaceScrub.reachable` holds the position to what is decoded.
+    /// Film seconds per second that drags, flicks and momentum are limited to.
+    static let speedLimit = 4.0
+
+    // 100 pt/s drives normal playback.
     static func displacement(points: Double, elapsed: TimeInterval, limit: Double) -> Double {
         let limit = limit * min(max(elapsed, 1.0 / 240), 1.0 / 20)
         return min(max(points / 100, -limit), limit)
     }
 
-    /// Touch acceleration: 100 pt per film second at low speed, more above 150 pt/s.
-    /// macOS scroll deltas are already accelerated.
+    /// Touch acceleration: 100 pt/film-s low speed, more above 150 pt/s; macOS deltas already accelerated.
     static func gain(pointsPerSecond speed: Double) -> Double {
         1 + max(0, abs(speed) - 150) / 450
     }
 
-    func speedLimit(for player: MediaPlayer) -> Double {
-        guard player.isScrubbing, !player.isSliderScrub, let surface = player.surfaceScrub else {
-            return SurfaceScrub.defaultSpeedLimit
-        }
-        return surface.speedLimit
-    }
-
-    /// Returns whether decoding held the position back.
-    @discardableResult
     private func apply(
         delta: Double, timestamp: TimeInterval, to player: MediaPlayer, accelerated: Bool = false
-    ) -> Bool {
-        guard position != nil, delta != 0 else { return false }
+    ) {
+        guard position != nil, delta != 0 else { return }
         let elapsed = lastTimestamp.map { timestamp - $0 } ?? 1.0 / 60
         lastTimestamp = timestamp
         let dt = min(max(elapsed, 1.0 / 240), 0.1)
         let speed = delta / dt
-        // A reversal or a pause starts the estimate again.
+        // A reversal or pause restarts the estimate.
         let weight = pointerSpeed * speed <= 0 || elapsed > 0.07 ? 1 : 1 - exp(-dt / 0.032)
         pointerSpeed += weight * (speed - pointerSpeed)
         let points = accelerated ? delta * Self.gain(pointsPerSecond: pointerSpeed) : delta
-        let offset = Self.displacement(points: points, elapsed: elapsed, limit: speedLimit(for: player))
-        return move(by: offset, elapsed: elapsed, to: player)
+        let offset = Self.displacement(points: points, elapsed: elapsed, limit: Self.speedLimit)
+        move(by: offset, elapsed: elapsed, to: player)
     }
 
-    /// Returns whether decoding held the position back.
-    @discardableResult
-    private func move(by offset: Double, elapsed: TimeInterval, to player: MediaPlayer) -> Bool {
-        guard let position, offset != 0 else { return false }
+    private func move(by offset: Double, elapsed: TimeInterval, to player: MediaPlayer) {
+        guard let position, offset != 0 else { return }
         let range = player.playbackRange
-        let requested = min(max(range.lowerBound, position + offset), range.upperBound)
-        // Never move ahead of the decoded pictures, so the picture never skips.
-        var target = requested
-        if player.isScrubbing, !player.isSliderScrub, let surface = player.surfaceScrub {
-            surface.noteRequestedSpeed(offset / max(elapsed, 1.0 / 240))
-            target = surface.reachable(requested, from: position)
-        }
+        let target = min(max(range.lowerBound, position + offset), range.upperBound)
         self.position = target
-        player.scrubSurface(to: target)
-        publishStatistics(speed: (target - position) / max(elapsed, 1.0 / 240), held: target != requested, for: player)
-        return target != requested
+        player.scrub(to: target)
+        publishStatistics(speed: (target - position) / max(elapsed, 1.0 / 240), for: player)
     }
 
-    private func publishStatistics(speed: Double, held: Bool, for player: MediaPlayer) {
+    private func publishStatistics(speed: Double, for player: MediaPlayer) {
         guard player.isDebugOverlayVisible else { return }
         statisticsSpeed += 0.15 * (speed - statisticsSpeed)
         let now = ProcessInfo.processInfo.systemUptime
         guard now - statisticsUpdated >= 0.1 else { return }
         statisticsUpdated = now
-        let glide = fling?.remaining
-        player.debugStats.surfaceScrub = SurfaceScrubStatistics(
-            speed: statisticsSpeed, limit: speedLimit(for: player), held: held, glide: glide
-        )
+        player.debugStats.surfaceScrub = SurfaceScrubStatistics(speed: statisticsSpeed, glide: fling?.remaining)
     }
 
-    /// Commits an active gesture when its host loses focus.
     public func finish(for player: MediaPlayer, didCommit: @escaping @MainActor () -> Void = {}) {
         ownsMomentum = false
         guard isTracking else { return }
@@ -284,7 +268,7 @@ public final class TrackpadScrubber {
         scheduleCommit(for: player, delay: .zero, didCommit: didCommit)
     }
 
-    /// Lets a slider drag take over the engine's scrub session.
+    /// Lets a slider drag take over the scrub session.
     public func clear() {
         commitTask?.cancel()
         commitTask = nil
@@ -319,9 +303,8 @@ public final class TrackpadScrubber {
     }
 }
 
-/// Momentum glide as film distance left to travel. Same-way flicks add up to a cap;
-/// it moves at the speed limit while far, then decays exponentially. Exact integration
-/// makes 60 and 120 Hz displays travel the same distance.
+/// Momentum glide as film distance left; same-way flicks add to a cap, cruise at speed limit then decay exponentially;
+/// exact integration makes 60 and 120 Hz displays travel the same distance.
 struct SurfaceFling {
     /// Signed film seconds still to travel.
     private(set) var remaining: Double
@@ -333,8 +316,7 @@ struct SurfaceFling {
     /// - Parameter rate: signed film seconds per second at release.
     init?(rate: Double, carrying carried: Double = 0) {
         guard rate.isFinite, abs(rate) >= 0.2 else { return nil }
-        // A flick the same way adds to the glide, up to the cap, so a further
-        // flick never slows it and a large one simply renews it.
+        // A flick the same way adds to the glide, up to the cap, so a further flick never slows it.
         let distance = rate * Self.reach + (carried * rate > 0 ? carried : 0)
         remaining = min(max(distance, -Self.maximum), Self.maximum)
     }

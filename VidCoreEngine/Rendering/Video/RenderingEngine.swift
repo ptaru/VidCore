@@ -42,10 +42,9 @@ public struct RenderTarget {
     public var framing = VideoViewFraming.fit
     /// Seconds available per drawn frame, for adaptive processing quality.
     var frameBudget: Double?
-    /// Replaces the encoding `OutputMode(target:)` infers from colour space and pixel format,
-    /// e.g. SDR written unquantised into a float texture for export.
+    /// Overrides the encoding `OutputMode(target:)` infers from colour space and pixel format, e.g.
+    /// unquantised SDR in a float texture.
     var outputMode: OutputMode?
-    /// The primaries tone-mapped HDR is written in.
     var gamut = OutputGamut.displayP3
 
     public init(
@@ -99,21 +98,18 @@ enum OutputGamut: Sendable {
     }
 }
 
-/// A reconstructed picture whose GPU work is encoded but not committed; pixels are valid
-/// once the command buffer completes.
+/// A reconstructed picture whose GPU work is encoded but not committed; pixels are valid once the command
+/// buffer completes.
 struct EncodedPicture {
     let pixelBuffer: CVPixelBuffer
     let commandBuffer: MTLCommandBuffer
 }
 
-/// Samples decoded pixel buffers in place through `CVMetalTextureCache` and converts them in one
-/// fragment pass specialised per layout, signal and output; optional processing (chroma
-/// upscaling, scaling, debanding, user shaders, peak detection) runs ahead via ``PictureProcessor``.
-/// Native formats are biplanar 4:2:0/4:2:2/4:4:4 at 8/10/16 bits (video or full range) and triplanar
-/// 8-bit I420; anything else goes through Core Image. SDR writes R'G'B' into a layer tagged with the
-/// content's colour space; HDR writes native 10-bit PQ/HLG with presenter EDR metadata, or Metal
-/// Dolby Vision Profile 5 reshaping and trims before PQ; HDR screenshots use extended-linear
-/// Display P3 float16 (1.0 = 100 nits) plus a BT.2390 SDR render. Not thread-safe: one rendering thread.
+/// Samples decoded pixel buffers in place via `CVMetalTextureCache` and converts them in one fragment pass
+/// per layout/signal/output; optional processing runs ahead via ``PictureProcessor``.
+/// Native formats are biplanar 4:2:0/4:2:2/4:4:4 at 8/10/16 bits and triplanar 8-bit I420, else Core Image
+/// fallback. HDR uses native 10-bit PQ/HLG, Dolby Vision P5 reshaping, or extended-linear Display P3 for
+/// screenshots. Not thread-safe: one rendering thread.
 public final class RenderingEngine {
     // MARK: - Properties
 
@@ -170,7 +166,6 @@ public final class RenderingEngine {
     /// Alternates the FEL dither pattern between frames.
     var felDitherPhase: UInt32 = 0
 
-    /// Description of the most recent render path, for diagnostics.
     var renderMode = "Idle"
 
     /// The processing chain's state. Safe to read from any thread.
@@ -244,9 +239,8 @@ public final class RenderingEngine {
 
     // MARK: - Rendering
 
-    /// Encodes `frame`, aspect-fit and letterboxed in black, into `target`. Invalid geometry
-    /// aspect uses the buffer size; `hints` supply colour tags for untagged buffers; `upcoming`
-    /// frames let a neural upscaler start ahead of time. Returns the caller-committed command buffer.
+    /// Encodes `frame` aspect-fit and letterboxed into `target`, returning the caller-committed command
+    /// buffer; invalid aspect uses the buffer size. `upcoming` lets a neural upscaler start ahead of time.
     public func render(
         _ frame: VideoFrame, to target: RenderTarget, geometry: VideoDisplayGeometry,
         hints: VideoColorHints, picture: VideoPictureAdjustments = .init()
@@ -306,8 +300,7 @@ public final class RenderingEngine {
                 frame, to: target, geometry: geometry, hints: hints, picture: picture,
                 into: existing, updatesAnalysis: updatesAnalysis, allowsErrorDiffusion: blend == nil)
             else { return nil }
-            // Smooth motion: draw the next frame over this one, weighted by how much of
-            // the refresh it covers.
+            // Smooth motion: draw the next frame over this one, weighted by the share of the refresh it covers.
             if let next = blend {
                 let mode = renderMode
                 if encode(next.frame, to: target, geometry: geometry, hints: hints, picture: picture,
@@ -321,8 +314,6 @@ public final class RenderingEngine {
         }
     }
 
-    /// Encodes one frame's draw. `loadsExisting` draws over existing content in `commandBuffer`;
-    /// `blendWeight` mixes in at that weight.
     func encode(
         _ frame: VideoFrame, to target: RenderTarget, geometry: VideoDisplayGeometry,
         hints: VideoColorHints, picture: VideoPictureAdjustments,
@@ -331,8 +322,8 @@ public final class RenderingEngine {
         allowsErrorDiffusion: Bool = true,
         scissorXRange: Range<Int>? = nil
     ) -> MTLCommandBuffer? {
-        // Neural input expects a standard pixel buffer; plane hooks scale low-aligned planes on
-        // the GPU (see encodePlaneHooks), while ordinary draws sample them directly.
+        // Neural input expects standard pixel buffers; plane hooks scale low-aligned planes on the GPU, while
+        // ordinary draws sample them directly.
         let processing = picture.processing
         let standard = processing.neuralModel != nil
         let frame = standard ? frame.withStandardPlanes : frame
@@ -422,8 +413,8 @@ public final class RenderingEngine {
         uniforms.frameIndex = drawIndex
         uniforms.gamutCompression = processing.gamutCompression ? 1 : 0
 
-        // Black bars: Level 5 active area when chosen and present, else measured on luma;
-        // cropped by the quad's source rect and masked in the fragment.
+        // Black bars: Level 5 active area when chosen and present, else measured on luma; cropped by the
+        // source rect and masked in the fragment.
         var bars: BlackBarDetector.Crop?
         let transform = geometry.vertexTransform
         let wantsBars = processing.cropBlackBars || processing.maskBlackBars
@@ -461,8 +452,7 @@ public final class RenderingEngine {
         var textures = planes.map { CVMetalTextureGetTexture($0)! }
         var layout = planeFormat.layout.rawValue
         var drawSignal = signal.rawValue
-        // A measured peak sets the tone-mapping input or, with native PQ output, the layer's
-        // EDR metadata (see MetalVideoPresenter).
+        // A measured peak sets the tone-mapping input or, with native PQ output, the layer's EDR metadata.
         let usesPeak = outputMode == .pq
             || (outputMode != .hlg && uniforms.outputPeakNits < uniforms.inputPeakNits)
         let processed = processPicture ? processor.encode(
@@ -629,8 +619,8 @@ public final class RenderingEngine {
         return commandBuffer
     }
 
-    /// Encodes a bwdif pass rebuilding the field `field` drops into a pooled buffer of the frame's
-    /// format; `nil` for unsupported layouts, which draw as decoded.
+    /// Encodes a bwdif pass rebuilding the field `field` drops into a pooled buffer of the frame's format;
+    /// `nil` for unsupported layouts.
     func encodeDeinterlace(
         _ frame: VideoFrame, field: DeinterlaceField,
         interpolation: VideoDeinterlaceInterpolation, format: PlaneFormat,
@@ -710,8 +700,8 @@ public final class RenderingEngine {
         return commandBuffer
     }
 
-    /// Starts the neural upscaler on decoded frames queued after the one just drawn.
-    /// Deinterlaced frames are left out: their planes are written at draw time.
+    /// Starts the neural upscaler on queued frames after the one just drawn; deinterlaced frames are skipped
+    /// (planes written at draw time).
     func prefetchNeural(_ upcoming: [(frame: VideoFrame, deadline: Double)]) {
         guard processor.prefetchesNeural else { return }
         for (frame, deadline) in upcoming where frame.deinterlace == nil && frame.reconstruction == nil {
@@ -725,16 +715,16 @@ public final class RenderingEngine {
         }
     }
 
-    /// Samples GPU memory and, when pressure has risen since the last draw, releases cached
-    /// textures once (keeping the black-bar crop) so stages rebuild at reduced settings.
+    /// Samples GPU memory and, on rising pressure, releases cached textures once (keeping the black-bar crop)
+    /// so stages rebuild at reduced settings.
     func applyResourceBudget() {
         let budget = GPUResourceBudget.shared
         budget.sample()
         let generation = budget.trimGeneration
         guard generation != trimGeneration else { return }
         trimGeneration = generation
-        // Offline rendering keeps its settings under pressure (see `PictureProcessor.offline`),
-        // and a flush would reset a stateful neural model mid-export.
+        // Offline rendering keeps its settings under pressure, and a flush would reset a stateful neural
+        // model mid-export.
         guard !processor.offline else { return }
         CVMetalTextureCacheFlush(textureCache, 0)
         fallbackTexture = nil
@@ -742,7 +732,6 @@ public final class RenderingEngine {
         errorDiffusionTexture = nil
     }
 
-    /// Releases cached textures, e.g. when playback is closed.
     func flush() {
         CVMetalTextureCacheFlush(textureCache, 0)
         fallbackTexture = nil
@@ -751,8 +740,8 @@ public final class RenderingEngine {
         errorDiffusionTexture = nil
     }
 
-    /// Drops measurement history across a seek (peak/fade detection and neural timeline) while
-    /// keeping size-matched GPU resources and the confirmed black-bar crop.
+    /// Drops measurement history across a seek (peak/fade detection and neural timeline) while keeping
+    /// size-matched GPU resources and the confirmed black-bar crop.
     func resetPictureAnalysis() {
         processor.resetMeasurements()
     }

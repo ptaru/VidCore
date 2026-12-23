@@ -67,8 +67,8 @@ typedef struct {
 
 /// Per-draw parameters. 176 bytes.
 typedef struct {
-  /// Normalized texture samples to R'G'B' (raw IPT for Dolby Vision), with range expansion;
-  /// constant luminance expands ranges only, before the shader's nonlinear conversion.
+  /// Normalized texture samples to R'G'B' (raw IPT for Dolby Vision), with range expansion; constant
+  /// luminance expands ranges only before nonlinear conversion.
   simd_float3x3 yuvToRgb;
   /// Linear source primaries to linear Display P3 for extended-linear output.
   simd_float3x3 toDisplayP3;
@@ -139,8 +139,8 @@ typedef struct {
   float debandGrain;
   unsigned int debandIterations;
   unsigned int frameIndex;
-  /// Deblock: largest step across an 8x8 block edge treated as blocking, and the
-  /// most a boundary sample moves, in normalized code values.
+  /// Deblock: largest step across an 8x8 block edge treated as blocking, and the most a boundary sample
+  /// moves, in normalized code values.
   float deblockThreshold;
   float deblockLimit;
   /// Converts low-aligned texture samples to normalised plane values.

@@ -293,8 +293,7 @@ static int64_t clipPacketForTime(NSData *data, uint8_t clockID, int pid, uint32_
       return nil;
 
     NSString *quotedPath = [path stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"];
-    // Leave time to decode the GOP containing the playlist's first picture; the packet
-    // offset restores the original edit point on the title timeline.
+    // Leave time to decode GOP containing playlist's first picture; packet offset restores edit point.
     uint32_t decodeStart = inTime - std::min<uint32_t>(inTime, 2 * ticksPerSecond);
     uint64_t prerollUS = microseconds(inTime) - microseconds(decodeStart);
     uint64_t durationUS = microseconds(total + outTime - inTime) - microseconds(total);

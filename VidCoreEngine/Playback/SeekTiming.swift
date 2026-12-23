@@ -11,11 +11,11 @@ public struct SeekTiming: Sendable, Equatable, Encodable {
 
     public var target: Double
     public var path: Path
-    /// Waiting for an earlier seek, scrub preparation or reverse playback to finish.
+    /// Waiting for earlier seek, scrub preparation or reverse playback to finish.
     public var waitMilliseconds: Double = 0
     /// Quiescing the worker and resetting queues; clock pause and audio flush run beside the decoder seek.
     public var quiesceMilliseconds: Double = 0
-    /// The decoder's seek as a whole: the stages below plus their overhead.
+    /// The decoder's seek as a whole: stages below plus overhead.
     public var decoderMilliseconds: Double = 0
     /// Subtitle cue recovery before the keyframe.
     public var subtitlePrerollMilliseconds: Double?
@@ -33,7 +33,6 @@ public struct SeekTiming: Sendable, Equatable, Encodable {
     public var subtitleRebuildMilliseconds: Double = 0
     /// After the target picture is up, waiting for the parallel audio stop before moving the clock.
     public var audioStopWaitMilliseconds: Double?
-    /// Putting the target picture on screen.
     public var displayMilliseconds: Double = 0
     /// Request until the target picture is on screen.
     public var firstFrameMilliseconds: Double = 0

@@ -2,8 +2,7 @@
 
 import CoreVideo
 
-/// How one output picture is rebuilt from a frame's fields and neighbouring frames;
-/// bwdif falls back to spatial interpolation if either neighbour is missing (seek, reverse).
+/// How a picture is rebuilt from fields and neighbours; a missing neighbour falls back to spatial.
 /// Sendable: references decoded frames, which are immutable.
 struct DeinterlaceField: @unchecked Sendable {
     /// Row parity of the field kept from the frame: 0 for the top field.
@@ -11,19 +10,15 @@ struct DeinterlaceField: @unchecked Sendable {
     let topFieldFirst: Bool
     var previous: CVPixelBuffer?
     var next: CVPixelBuffer?
-    /// The other rows come unchanged from `previous`: a field match that rebuilds a
-    /// telecined film frame, instead of interpolation.
+    /// Missing rows come unchanged from `previous`: a field match rebuilding telecined film.
     var weavesPrevious = false
 
     var isSpatialOnly: Bool { previous == nil || next == nil }
 
-    /// Whether the kept field is the frame's first. Its missing rows then come from
-    /// the previous and current frames' other field, otherwise from the current and
-    /// next frames' kept field.
+    /// Whether the kept field is the frame's first (rows from previous/current, else current/next).
     var keepsFirstField: Bool { (keptField == 0) == topFieldFirst }
 }
 
-/// What automatic deinterlacing does with a frame.
 enum DeinterlaceTreatment: Equatable {
     case progressive
     /// Woven with the previous frame's other field (inverse telecine).
@@ -32,39 +27,31 @@ enum DeinterlaceTreatment: Equatable {
     case deinterlace
 }
 
-/// What the deinterlacer last decided about a frame, for diagnostics.
 struct DeinterlaceStatus: Sendable {
     var fieldOrder = VideoFieldOrder.progressive
-    /// Whether the stream is treated as interlaced, including video behind
-    /// progressive flags that showed combing.
+    /// Whether treated interlaced, including progressive-flagged video that showed combing.
     var isInterlaced = false
     var softTelecine = false
     /// Whether a field match recently rebuilt telecined film frames.
     var hardTelecine = false
-    /// Combed fraction smoothed over recent measured frames, so the readout does
-    /// not jump at frame rate. Frames without a measurement keep the last value.
+    /// Smoothed combing fraction over recent frames; frames without a measurement keep the last value.
     var combingAverage: Float?
 }
 
-/// Decides how each decoded frame is shown and links each queued picture to its neighbours.
-/// Not thread-safe; the presenter calls it under its state lock. Automatic mode: combed
-/// frames whose fields match the previous frame are woven, other combed frames deinterlaced,
-/// clean frames shown as-is. Progressive flags need stronger combing; interlace flags hold
-/// deinterlacing through still moments and decide alone when unmeasured. Soft-telecined film
-/// is shown as decoded (its frames are progressive, so combing is picture detail).
+/// Decides frame treatment and links pictures to neighbours; not thread-safe, the presenter
+/// calls it under its state lock. Automatic mode weaves matching combed frames, deinterlaces
+/// others, passes clean/soft-telecine frames; progressive flags need stronger combing.
 struct DeinterlaceSequencer {
     var settings = VideoDeinterlaceSettings() {
         didSet { if settings != oldValue { resetStream() } }
     }
     private var last: VideoFrame?
-    /// Frames since one flagged to repeat a field, or since combing that needed
-    /// bwdif. Both saturate.
+    /// Frames since a repeat flag or combing needing bwdif; both saturate.
     private var framesSinceRepeat = Int.max
     private var framesSinceCombed = Int.max
-    /// Frames since a field match rebuilt a telecined film frame. Saturates.
+    /// Frames since a field match rebuilt telecined film; saturates.
     private var framesSinceFieldMatch = Int.max
-    /// Frames since one flagged progressive showed combing that field matching could
-    /// not explain: interlaced video behind wrong flags. Saturates.
+    /// Frames since progressive-flagged combing no field match explained; saturates.
     private var framesSinceUnflaggedCombing = Int.max
     private(set) var lastTreatment = DeinterlaceTreatment.progressive
     private(set) var status = DeinterlaceStatus()
@@ -74,17 +61,14 @@ struct DeinterlaceSequencer {
     private static let telecineMemory = 30
     /// How long flagged interlaced video stays deinterlaced without visible combing.
     private static let combingHold = 60
-    /// How long a stream that showed interlacing behind progressive flags is treated
-    /// as flagged, so slight motion does not toggle deinterlacing on and off.
+    /// Frames a stream stays flagged after unflagged combing, preventing toggling.
     private static let unflaggedInterlaceMemory = 300
 
-    /// Forgets the previous frame, so the next one starts a new sequence. Cadence
-    /// knowledge carries over, so a seek within a film stays a film.
+    /// Forgets the previous frame only; cadence knowledge carries over so seeks within a film stay film.
     mutating func reset() {
         last = nil
     }
 
-    /// Forgets everything, for a new stream or new settings.
     mutating func resetStream() {
         last = nil
         framesSinceRepeat = .max
@@ -98,23 +82,18 @@ struct DeinterlaceSequencer {
 
     var producesFields: Bool { lastTreatment == .deinterlace && settings.picturesPerFrame == 2 }
 
-    /// Weight of each new combing measurement in the diagnostic average.
     private static let combingSmoothing: Float = 0.1
 
     private var isSoftTelecine: Bool { framesSinceRepeat < Self.telecineMemory }
 
-    /// Whether a clean weave with the previous frame is taken as telecine rather than
-    /// chance: only once the stream has gone `combingHold` frames without combing that no
-    /// weave explained. Playback and stills share it, so stepping reconstructs as playback.
+    /// Whether a clean weave counts as telecine: only after `combingHold` frames without
+    /// unexplained combing. Playback and stills share it, so stepping matches playback.
     private var trustsFieldMatch: Bool { framesSinceCombed >= Self.combingHold }
 
-    /// Whether the stream is interleaving fields from different film frames, as
-    /// hard-telecined material does. A match shows on two frames in every five, so
-    /// the stream stays classified between them.
+    /// Whether fields from different film frames interleave (hard telecine); matches show 2 in 5 frames.
     private var isHardTelecine: Bool { framesSinceFieldMatch < Self.telecineMemory }
 
-    /// Whether `frame` is treated as interlaced: flagged so, or in a stream that has
-    /// recently shown interlacing despite its flags.
+    /// Treated interlaced: flagged so, or recently showed combing behind progressive flags.
     private func isFlagged(_ frame: VideoFrame) -> Bool {
         frame.fieldOrder != .progressive || framesSinceUnflaggedCombing < Self.unflaggedInterlaceMemory
     }
@@ -125,8 +104,7 @@ struct DeinterlaceSequencer {
         framesSinceCombed = Self.advance(framesSinceCombed)
         framesSinceUnflaggedCombing = Self.advance(framesSinceUnflaggedCombing)
         framesSinceFieldMatch = Self.advance(framesSinceFieldMatch)
-        // Also true for interlaced video behind progressive flags, which keeps the
-        // diagnostics visible while the stream shows interlacing.
+        // Also true for unflagged interlacing, keeping diagnostics visible while it shows.
         let flagged = isFlagged(frame)
         let decision: DeinterlaceTreatment
         switch settings.mode {
@@ -140,17 +118,15 @@ struct DeinterlaceSequencer {
             } else {
                 if let combing = frame.combing {
                     if combing.isCombed(flagged: flagged) {
-                        // A clean weave is also chance on interlaced video, whose fields are all
-                        // a field apart; only trust it once the stream has stopped showing
-                        // combing no weave explains, or the picture rate would flip to field rate.
+                        // A clean weave is also chance on interlaced video (fields all a field apart);
+                        // trust it only after unexplained combing stops, or picture rate would flip.
                         let kept = hasPrevious ? combing.matchedField : nil
                         if let kept, trustsFieldMatch {
                             framesSinceFieldMatch = 0
                             decision = .fieldMatch(keptField: kept)
                         } else {
-                            // Only combing a weave could have explained but did not is evidence
-                            // of video; the first frame or an untrusted match is not, or telecine
-                            // would never get past the hold.
+                            // Only combing a weave could have explained but did not counts as video;
+                            // first frames and untrusted matches don't, or telecine never passes the hold.
                             if hasPrevious && kept == nil {
                                 framesSinceCombed = 0
                                 if frame.fieldOrder == .progressive { framesSinceUnflaggedCombing = 0 }
@@ -177,9 +153,8 @@ struct DeinterlaceSequencer {
         return decision
     }
 
-    /// The pictures to queue for `frame`, in presentation order. When the previous
-    /// frame is its neighbour, `previous` names it: its queued pictures should take
-    /// `frame` as their next frame (see ``link(_:previous:next:)``).
+    /// Pictures to queue for `frame`, in presentation order; `previous` is the neighbour
+    /// frame whose queued pictures should take `frame` as their next (see ``link(_:previous:next:)``).
     mutating func pictures(
         for frame: VideoFrame, frameRate: Double
     ) -> (pictures: [VideoFrame], previous: CVPixelBuffer?) {
@@ -188,7 +163,7 @@ struct DeinterlaceSequencer {
             let gap = frame.presentationTime - last.presentationTime
             return gap > 0 && gap <= duration * 2.5 ? last : nil
         }
-        // Every frame is history for the next, whatever is done with it.
+        // Every frame is history for the next, whatever its treatment.
         last = frame
         lastTreatment = treatment(for: frame, hasPrevious: neighbour != nil)
         hasHistory = true
@@ -219,9 +194,8 @@ struct DeinterlaceSequencer {
         }
     }
 
-    /// One picture of `frame` for Picture in Picture, whose compositor has no temporal
-    /// neighbours: the cadence history decides as in playback, so a mixed stream keeps one
-    /// treatment across frames instead of following each frame's flags. Deinterlacing is spatial.
+    /// One PiP picture (compositor has no temporal neighbours); cadence history decides as
+    /// in playback so mixed streams keep one treatment, and deinterlacing is spatial.
     mutating func spatialPicture(for frame: VideoFrame, frameRate: Double) -> VideoFrame {
         let first = pictures(for: frame, frameRate: frameRate).pictures.first ?? frame
         var picture = frame
@@ -233,9 +207,8 @@ struct DeinterlaceSequencer {
         return picture
     }
 
-    /// A single picture of `frame` for stills, steps and reverse playback, leaving cadence
-    /// history alone. Measured frames decide from their own combing (field-matched with
-    /// `previous` when it completes the frame); unmeasured ones follow the last treatment.
+    /// One picture for stills/steps/reverse without touching cadence history: measured frames
+    /// decide from their combing (weaving `previous` if it completes it); unmeasured follow last.
     func still(_ frame: VideoFrame, previous: CVPixelBuffer? = nil) -> VideoFrame {
         guard settings.mode == .automatic else { return Self.still(frame, settings: settings) }
         if let combing = frame.combing {
@@ -244,8 +217,7 @@ struct DeinterlaceSequencer {
             if isSoftTelecine {
                 picture.deinterlace = nil
             } else if !combing.isCombed(flagged: flagged) {
-                // As in playback: a clean frame of interlaced material shortly after combing
-                // that needed interpolation keeps it, so stepping matches what played.
+                // As in playback: a clean frame shortly after combing keeps deinterlacing so stepping matches.
                 picture.deinterlace = flagged && framesSinceCombed < Self.combingHold
                     ? Self.spatialField(for: frame, settings: settings) : nil
             } else if let previous, trustsFieldMatch, let kept = combing.matchedField {
@@ -264,8 +236,7 @@ struct DeinterlaceSequencer {
         return picture
     }
 
-    /// A single picture of `frame` that needs no neighbours, from its flags alone, for
-    /// pictures from outside the presenter such as thumbnails.
+    /// One picture needing no neighbours, from flags alone, for thumbnails and other outsiders.
     static func still(_ frame: VideoFrame, settings: VideoDeinterlaceSettings) -> VideoFrame {
         var picture = frame
         let combed = frame.combing.map { $0.isCombed(flagged: frame.fieldOrder != .progressive) }

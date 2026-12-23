@@ -16,7 +16,6 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly, nullable) NSData *enhancementParameters;
 /// Source minimum luminance as a PQ value [0, 1].
 @property(nonatomic, readonly) float sourceMinPQ;
-/// Source maximum luminance as a PQ value [0, 1].
 @property(nonatomic, readonly) float sourceMaxPQ;
 /// Level 1 scene maximum luminance as a PQ value, or -1 without L1 metadata.
 @property(nonatomic, readonly) float sceneMaxPQ;

@@ -1,5 +1,4 @@
-// CoreML / ANE neural upscaler loader and runner; discovers bundled `.mlmodelc` models and
-// user drop-in models in `Application Support/VidCore/Models/`.
+// CoreML / ANE neural upscaler loader and runner for bundled and user models in Application Support.
 
 import Accelerate
 @preconcurrency import CoreML
@@ -9,25 +8,19 @@ import Foundation
 import os
 import QuartzCore
 
-/// Runs a CoreML FP16 luma/RGB upscaler off the render thread (input `[1, H, W]` or `[3, H, W]`;
-/// output `[4, H, W]` before depth-to-space, or direct scaled). Predictions write into
-/// IOSurface outputs; the draw encodes depth-to-space in its own buffer and waits only on the
-/// prediction, never alternating with fallback frames. `prefetch` starts the next frame queued.
-/// A secondary GPU instance takes waiting predictions while the first is busy (`wantsSecondary`
-/// once its time nears the frame duration); stale predictions are dropped only while draws leave
-/// GPU room (`recordRender`), otherwise the first instance keeps every frame.
-/// Sendable: jobs, pending queue, governor counters, `generation`, model state and `offline` are
-/// under `lock`; `result` and pipelines belong to the render thread (`doubledLuma`, `flush`).
+/// CoreML FP16 luma/RGB upscaler (input `[1,H,W]`/`[3,H,W]`; output `[4,H,W]` depth-to-space
+/// or direct scaled) off the render thread; draws encode in their buffer and wait only on the
+/// prediction, dropping stale ones only while draws leave GPU room. Sendable: jobs, pending,
+/// governor, `generation`, model state and `offline` are under `lock`; `result`/pipelines are render-thread.
 final class NeuralModelRunner: @unchecked Sendable {
     static let logger = Logger(subsystem: "VidCore", category: "NeuralModels")
-    /// The frame being drawn, the three queued next, and one a submitted draw still reads.
+    /// Drawn frame, three queued ahead, and one a submitted draw still reads.
     private static let jobLimit = 5
-    /// Offline, draws in flight (export keeps several) and the frames read ahead each hold one.
+    /// Offline: draws in flight and frames read ahead each hold one.
     private static let offlineJobLimit = 9
-    /// The longest an offline draw waits for one prediction before failing.
+    /// Seconds an offline draw waits for one prediction before failing.
     private static let offlineWaitLimit: Double = 120
-    /// The draws' share of each frame interval above which the GPU instance stops taking
-    /// predictions, and below which it may again.
+    /// Draw share of frame interval above which the GPU instance pauses, and below which it resumes.
     private static let secondaryOffShare = 0.6
     private static let secondaryOnShare = 0.4
     /// How long a draw waits for its prediction before drawing without it.
@@ -67,9 +60,8 @@ final class NeuralModelRunner: @unchecked Sendable {
 
     fileprivate enum State { case idle, running, ready, failed }
 
-    /// IOSurface-backed input and output for one prediction, reused across frames.
-    /// Sendable: the mutable fields (state, holds, source, sequence, lastUse, done) are
-    /// read and written under the runner's `lock`; the arrays and textures are fixed.
+    /// IOSurface-backed input/output for one prediction, reused across frames. Sendable: mutable
+    /// fields are under the runner's `lock`; arrays and textures are fixed.
     final class Job: @unchecked Sendable {
         fileprivate let shape: Shape
         fileprivate let inputArray: MLMultiArray
@@ -130,24 +122,20 @@ final class NeuralModelRunner: @unchecked Sendable {
     private var firstInstanceTime = 0.0
     private var firstInstanceSamples = 0
     private var engineTimes = [0.0, 0.0]
-    /// Model instances and sizes that have predicted at least once; a cold first prediction
-    /// (e.g. an un-warmed enumerated size) is left out of `engineTimes` and the governor timings.
+    /// Model/size keys that predicted at least once; cold first predictions stay out of timings.
     private var warmPredictions: Set<String> = []
-    /// How long before a frame is due its prediction has to start, with a margin for the
-    /// input copy and scheduling.
+    /// Time before a frame is due that its prediction must start, with copy/scheduling margin.
     private var predictionLatency: Double { engineTimes.max()! + 0.002 }
     private var uses: UInt64 = 0
     private var lastError: (modelKey: String, message: String)?
     /// Per-model CoreML state for stateful video models (macOS 15+), reset on `flush` or model change.
     private var modelStateKey = ""
     private var modelState: AnyObject?
-    /// Bumped by `flush` at every timeline discontinuity. Earlier predictions are never drawn,
-    /// never run once dequeued and never touch a later generation's model state, so stateful
-    /// models only see one continuous run of frames in start order.
+    /// Bumped by `flush` at discontinuities; earlier predictions never draw, never run once
+    /// dequeued, or touch a later generation's state, so stateful models see one continuous run.
     private var generation: UInt64 = 0
     private var modelStateGeneration: UInt64 = 0
-    /// Offline rendering (export): draws wait for every prediction (cancellably) rather than
-    /// drawing without it after `waitLimit`.
+    /// Offline rendering: draws wait cancellably for every prediction instead of drawing without it.
     var offline: Bool {
         get { locked { isOffline } }
         set { locked { isOffline = newValue } }
@@ -225,8 +213,8 @@ final class NeuralModelRunner: @unchecked Sendable {
         }
     }
 
-    /// Why the runner can't drive `model`, or nil: it needs one multi-array input (luma
-    /// `[1?, H, W]` or planar RGB `[3, H, W]`) and one matching multi-array output.
+    /// Why the runner can't drive `model` (nil if it can): one multi-array luma/RGB input and a
+    /// matching multi-array output are required.
     static func incompatibility(of model: MLModel) -> String? {
         let description = model.modelDescription
         let inEntry = description.inputDescriptionsByName["input"].map { ("input", $0) }
@@ -290,8 +278,7 @@ final class NeuralModelRunner: @unchecked Sendable {
         return nil
     }
 
-    /// Infers channel layout, spatial scale factor (`1` for filters, `2...4` for upscalers),
-    /// and whether the model declares persistent CoreML `MLState` buffers.
+    /// Infers channel layout, scale (1 filters, 2...4 upscalers) and CoreML `MLState` persistence.
     static func spec(for model: MLModel) -> Spec {
         let s = shape(for: model, size: SIMD2(256, 256))
         let stateful: Bool
@@ -303,10 +290,8 @@ final class NeuralModelRunner: @unchecked Sendable {
         return Spec(isRGB: s?.channels == .rgb, scale: s?.scale ?? 2, isStateful: stateful)
     }
 
-    /// Starts upscaling `source` so a later draw finds it ready; `luma` is the decoded plane,
-    /// `keepAlive` holds its backing until the GPU reads it, `secondary` is an optional GPU
-    /// instance. Frames due at host time `deadline` sooner than a prediction takes are skipped:
-    /// the presenter skips them too when behind, and the frames drawn instead need the time.
+    /// Starts upscaling `source` so a later draw finds it ready; `keepAlive` holds its backing
+    /// until the GPU reads it. Skips frames due at `deadline` sooner than a prediction takes.
     func prefetch(
         source: CVPixelBuffer, luma: MTLTexture, keepAlive: AnyObject?,
         model: MLModel, secondary: MLModel?, modelKey: String,
@@ -316,12 +301,10 @@ final class NeuralModelRunner: @unchecked Sendable {
         _ = start(source: source, luma: luma, keepAlive: keepAlive, models: [model] + [secondary].compactMap { $0 }, modelKey: modelKey, prepareInput: prepareInput)
     }
 
-    /// Whether a GPU instance could help with frames `frameDuration` apart: the first takes too
-    /// long or frames come fast enough that it might. Stays wanted until `flush` (no reload).
+    /// Whether a GPU instance could help at `frameDuration` apart; stays wanted until `flush`.
     func wantsSecondary(frameDuration: Double) -> Bool {
         locked {
-            // Above 45 fps, load it straight away: it takes a moment to load, and it only
-            // takes predictions while the first instance is busy, so it costs nothing idle.
+            // Above 45 fps load it straight away: loading takes a moment and it is idle until first is busy.
             let measuredSlow = firstInstanceSamples >= 4 && firstInstanceTime > 0.85 * frameDuration
             if !secondaryWanted, frameDuration > 0, measuredSlow || frameDuration < 1.0 / 45 {
                 secondaryWanted = true
@@ -345,8 +328,7 @@ final class NeuralModelRunner: @unchecked Sendable {
         }
     }
 
-    /// The upscaled luma of `source` as an `r16Float` texture for a draw encoded into
-    /// `commandBuffer`, or `nil` to draw without it.
+    /// Upscaled `r16Float` luma for `commandBuffer`, or nil to draw without it.
     func doubledLuma(
         source: CVPixelBuffer, luma: MTLTexture, keepAlive: AnyObject?,
         model: MLModel, secondary: MLModel?, modelKey: String, into commandBuffer: MTLCommandBuffer
@@ -368,9 +350,8 @@ final class NeuralModelRunner: @unchecked Sendable {
         }
     }
 
-    /// Upscales `rgb` (`rgba16Float`) with a 3-channel model into `commandBuffer`, or nil on
-    /// failure. `prepareInput` is encoded on the internal copy buffer before reading `rgb` so an
-    /// upstream conversion completes before prediction.
+    /// Upscales `rgb` (`rgba16Float`) into `commandBuffer`; `prepareInput` is encoded on the
+    /// internal copy buffer before reading `rgb` so an upstream conversion completes first.
     func upscaledRGB(
         source: CVPixelBuffer, rgb: MTLTexture, keepAlive: AnyObject?,
         model: MLModel, secondary: MLModel?, modelKey: String,
@@ -465,8 +446,7 @@ final class NeuralModelRunner: @unchecked Sendable {
     func flush() {
         locked {
             generation &+= 1
-            // Waiting predictions belong to the old timeline: fail them now rather than let
-            // them advance the next generation's state.
+            // Waiting predictions are from the old timeline: fail them now, not against next state.
             for entry in pending {
                 entry.job.state = .failed
                 entry.group.leave()
@@ -480,8 +460,7 @@ final class NeuralModelRunner: @unchecked Sendable {
 
     // MARK: - Predictions
 
-    /// Called with the lock held: drops predictions still waiting for frames older than
-    /// `job`'s, which the presenter skipped.
+    /// Called with the lock held: fails pending predictions older than `job` (skipped frames).
     private func cancelPending(before job: Job) {
         let stale = pending.filter { $0.job.sequence < job.sequence }
         guard !stale.isEmpty else { return }
@@ -492,7 +471,6 @@ final class NeuralModelRunner: @unchecked Sendable {
         }
     }
 
-    /// The job for `source`, starting a prediction for it unless one is running or done.
     private func start(
         source: CVPixelBuffer, luma: MTLTexture, keepAlive: AnyObject?, models: [MLModel], modelKey: String,
         prepareInput: ((MTLCommandBuffer) -> Void)? = nil
@@ -581,8 +559,7 @@ final class NeuralModelRunner: @unchecked Sendable {
         return job
     }
 
-    /// Hands waiting inputs to free instances: the first whenever it is free, the GPU one
-    /// only while the first is busy and the governor allows it.
+    /// Hands waiting inputs to free instances: first whenever free, GPU one only while first busy and allowed.
     private func schedule() {
         let starts = locked { () -> [(Int, Job, DispatchGroup, MLModel)] in
             var starts: [(Int, Job, DispatchGroup, MLModel)] = []
@@ -648,8 +625,7 @@ final class NeuralModelRunner: @unchecked Sendable {
                     options.outputBackings = [job.shape.outputName: job.outputArray]
                 }
                 if #available(macOS 15.0, *), !model.modelDescription.stateDescriptionsByName.isEmpty {
-                    // The state of the job's own generation; a job from before a flush
-                    // must not create or advance the new generation's state.
+                    // A pre-flush job must not create or advance the new generation's state.
                     let state: MLState? = locked {
                         guard job.generation == generation else { return nil }
                         if modelStateKey == job.modelKey, modelStateGeneration == generation,
@@ -832,7 +808,7 @@ final class NeuralModelRunner: @unchecked Sendable {
         guard destinationShape.last == width else { throw CocoaError(.coderInvalidValue) }
         let sourceStrides = source.strides.map(\.intValue)
         let destinationStrides = destination.strides.map(\.intValue)
-        // Element offset of row `row` (all but the last dimension, row-major) in an array.
+        // Element offset of `row` in a row-major array (all but last dimension).
         func offset(_ row: Int, shape: [Int], strides: [Int]) -> Int {
             var remainder = row
             var result = 0

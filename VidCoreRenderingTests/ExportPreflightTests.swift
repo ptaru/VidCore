@@ -4,8 +4,6 @@ import os
 import XCTest
 @testable import VidCoreEngine
 
-/// What an export readies before writing, how it reports progress and errors, and whether it
-/// applies the requested processing to every picture as playback would draw it.
 final class ExportPreflightTests: XCTestCase {
     private static var clipURL: URL?
     private var outputs: [URL] = []
@@ -44,7 +42,6 @@ final class ExportPreflightTests: XCTestCase {
         return settings
     }
 
-    /// Runs an export expected to fail, returning its error and whether it wrote the output.
     private func failure(_ settings: ExportSettings) async throws -> (Error, wroteOutput: Bool) {
         let output = output()
         do {
@@ -157,7 +154,6 @@ final class ExportPreflightTests: XCTestCase {
 
     // MARK: - Playback parity
 
-    /// Export draws a picture as playback does: same stages and, within rounding, same pixels.
     func testExportDrawsLikePlayback() async throws {
         UserShaderLibrary.prepareDirectory()
         var sharpened = VideoProcessingSettings()

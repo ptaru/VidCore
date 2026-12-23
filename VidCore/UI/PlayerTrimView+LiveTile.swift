@@ -154,7 +154,7 @@ final class TrimLiveTileView: TrimLiveTilePlatformView, CAMetalDisplayLinkDelega
         if let info = player.videoInfo {
             configureSurface(for: info, picture: player.pictureAdjustments)
         }
-        // Give the main surface a refresh to publish a paused seek or scrub's final frame.
+        // Refresh the main surface to publish a paused seek or scrub's final frame.
         idleRefreshes = 2
         refreshLink?.isPaused = false
     }

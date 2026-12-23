@@ -15,7 +15,14 @@
       "target": {
         "containerPath": "container:VidCore.xcodeproj",
         "identifier": "AABFDE39B65CB1D55BC07F5E",
-        "name": "MKVReaderTests"
+        "name": "ReaderTests"
+      }
+    },
+    {
+      "target": {
+        "containerPath": "container:VidCore.xcodeproj",
+        "identifier": "5D6E7F8091A2B3C4D5E6F708",
+        "name": "ISOBMFFTests"
       }
     },
     {

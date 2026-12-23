@@ -83,7 +83,7 @@ private struct VideoProcessingProfileEditor: View {
             Form {
                 Section {
                     TextField("Name", text: $profile.name)
-                    Toggle("Apply automatically when rule matches", isOn: $profile.isEnabled)
+                    Toggle("Apply automatically", isOn: $profile.isEnabled)
                 }
 
                 if profile.isEnabled {

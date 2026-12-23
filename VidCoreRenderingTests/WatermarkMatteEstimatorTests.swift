@@ -5,8 +5,8 @@ import XCTest
 @testable import VidCoreEngine
 
 final class WatermarkMatteEstimatorTests: XCTestCase {
-    // Synthetic ground truth: a 32x12 white-ish rectangle in a 64x32 ROI, blended in a known gamma
-    // over 24 frames of moving, brightening background, optionally with seeded noise.
+    // Synthetic ground truth: 32x12 white-ish mark in 64x32 ROI, gamma blend over 24 frames of moving,
+    // brightening background.
     private struct Scene {
         var opacity: Float = 0.2
         var color: Float = 0.95
@@ -101,9 +101,7 @@ final class WatermarkMatteEstimatorTests: XCTestCase {
                        residualRatio: sqrt(removedSq / count) / sqrt(leftSq / count))
     }
 
-    /// Recovers a known blend across opacity, gamma, noise and contrast. Tolerances follow from
-    /// inverting the blend and the fit's trade-offs: removal residual <= 0.25, opacity within 50%,
-    /// colour ±0.25, gamma ±0.35, mask agreement >= 95%, exterior mean < 0.01 and max < 0.1.
+    /// Tolerances allow for fit trade-offs when inverting the blend.
     func testSyntheticWatermarkRecoveryAgainstGroundTruth() throws {
         let scenes = [Scene(), Scene(opacity: 0.12), Scene(opacity: 0.35, gamma: 1.8),
                       Scene(opacity: 0.25, gamma: 2.4, noise: 0.015), Scene(opacity: 0.22, noise: 0.01, contrast: 0.35)]
@@ -122,7 +120,6 @@ final class WatermarkMatteEstimatorTests: XCTestCase {
         }
     }
 
-    /// Moving pictures with no mark, and a static opaque scene feature, are not watermarks.
     func testNoMatteWithoutATranslucentMark() {
         XCTAssertNil(estimate(Scene(opacity: 0, noise: 0.01).frames().observed), "matte found with no watermark")
         XCTAssertNil(estimate(Scene(noise: 0.01, opaqueFeature: true).frames().observed),
@@ -137,8 +134,7 @@ final class WatermarkMatteEstimatorTests: XCTestCase {
     /// The overlay's mark, in normalised coordinates (see Scripts/generate-watermark-fixture.sh).
     private let overlayROI = CGRect(x: 450.0 / 640.0, y: 150.0 / 360.0, width: 150.0 / 640.0, height: 50.0 / 360.0)
 
-    /// Cancelling an estimation already decoding frames ends promptly with `CancellationError`,
-    /// rather than finishing the file or returning a matte.
+    /// Cancelling mid-decode ends promptly with `CancellationError`, not a matte.
     func testEstimationCancelledMidDecodeEndsPromptly() async throws {
         let url = try overlayFixture()
         let started = expectation(description: "decoding reached the first sampled frame")
@@ -167,11 +163,10 @@ final class WatermarkMatteEstimatorTests: XCTestCase {
         XCTAssertLessThan(reached, 0.85, "estimation ran to the end of sampling despite cancellation")
     }
 
-    /// Estimation B supersedes A mid-decode; A's cancellation and late cleanup must not clear
-    /// B's task, progress or result, and B's matte is applied.
+    /// A superseded estimation's cancellation and cleanup must not clear its successor's task, progress or result.
     @MainActor
     func testSupersededEstimationCannotOverwriteItsSuccessor() async throws {
-        let player = MediaPlayer()
+        let player = MediaPlayer.muted()
         try await player.load(url: try overlayFixture())
         defer { Task { await player.close() } }
 

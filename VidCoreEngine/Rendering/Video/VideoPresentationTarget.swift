@@ -6,10 +6,9 @@ import OSLog
 import Observation
 import QuartzCore
 
-/// Routes eligible frames to system presentation, with Metal for everything the system layer
-/// cannot show. One path draws at a time: while the system layer shows the video, Metal follows
-/// the same frames for capture, seek previews and hand-back without drawing; when source
-/// orientation or forced deinterlacing needs Metal, the system layer is not fed.
+/// Routes eligible frames to system presentation and uses Metal for everything the system layer cannot show.
+/// One path draws at a time: while the system layer shows video, Metal follows frames for capture, seek
+/// previews and hand-back; when orientation or forced deinterlacing needs Metal, the system layer is not fed.
 @Observable
 @MainActor
 public final class VideoPresentationTarget: VideoRendererTarget {
@@ -83,18 +82,17 @@ public final class VideoPresentationTarget: VideoRendererTarget {
     var standbyHasFrame = false  // See `standbyWantsFrame`.
     var bounds = CGRect.zero
 
-    /// Frames on their way to the system layer, in presentation order; their reconstruction
-    /// runs on the GPU while later frames decode.
+    /// Frames on their way to the system layer, in presentation order; reconstruction runs on the GPU while
+    /// later frames decode.
     @ObservationIgnored private(set) var nativeQueue: [NativeSample] = []
     @ObservationIgnored private var refillingNativeQueue = false
     @ObservationIgnored private var nativeDrain: Task<Void, Never>?
     @ObservationIgnored var readinessRequestToken = 0
     @ObservationIgnored private var nativeSpaceWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
-    /// Source pictures paired with accepted samples, including the picture held across a
-    /// missing sample; keep the last due picture and pending samples.
+    /// Source pictures paired with accepted samples, including the picture held across a missing sample;
+    /// keeps the last due picture and pending samples.
     @ObservationIgnored private var nativePictures: [VideoFrame] = []
     @ObservationIgnored private var heldNativePicture: VideoFrame?
-    /// Presentation time of the last frame queued for the system layer.
     @ObservationIgnored private var lastNativeTime = -Double.infinity
 
     /// The benchmark matches the displayed IOSurface to its source timestamp.
@@ -169,8 +167,8 @@ public final class VideoPresentationTarget: VideoRendererTarget {
     }
 
     public func switchPresentation(for info: VideoInfo, frameQueueCapacity: Int, usesBaseLayer: Bool) {
-        // Metal follows the current frame even while covered; a visible native layer stays
-        // up until Metal has drawn that frame in its place.
+        // Metal follows the current frame even while covered; a visible native layer stays up until Metal has
+        // drawn in its place.
         metal.flush()
         resetNative(removingImage: true)
         configureOutput(for: info, frameQueueCapacity: frameQueueCapacity, usesBaseLayer: usesBaseLayer)
@@ -229,8 +227,8 @@ public final class VideoPresentationTarget: VideoRendererTarget {
         }
         guard let videoTimebase else { return }
 
-        // Run at the audio clock's rate through pauses and seeks; positive delay advances
-        // video relative to audio, as in the Metal presenter.
+        // Run at the audio clock's rate through pauses and seeks; positive delay advances video relative to
+        // audio, as in MetalVideoPresenter.
         let offset = CMTime(seconds: audioDelay, preferredTimescale: 600_000)
         guard CMTimebaseSetRateAndAnchorTime(
             videoTimebase, rate: 1, anchorTime: offset, immediateSourceTime: .zero
@@ -497,14 +495,14 @@ public final class VideoPresentationTarget: VideoRendererTarget {
 
     // MARK: - Native Queue
 
-    /// Queues `frame` for the system layer and starts any reconstruction it needs.
-    /// A frame at or before the last one queued is already on its way.
+    /// Queues `frame` for the system layer and starts any reconstruction it needs; frames at or before the
+    /// last queued one are skipped.
     func submitNative(_ decoded: VideoFrame, immediately: Bool) {
         // The system layer has no bar detection; it masks to the Level 5 active area.
         let frame = decoded.maskingActiveArea(picture.processing.maskBlackBars)
         let pip = pictureInPictureSnapshot(for: frame)
-        // A system Dolby Vision layer only takes pictures of its profile; a picture without
-        // that metadata would be refused silently and freeze the layer.
+        // A system Dolby Vision layer only takes pictures of its profile; missing metadata would be refused
+        // silently and freeze the layer.
         if pip == nil, showsDolbyVision, compatibilityID != nil, !nativeFailed, !isScrubbingPresentation,
            settingsAllowNative, frame.doviProfile != profile {
             fallBackToMetal(reason: .missingFrames)
@@ -600,8 +598,8 @@ public final class VideoPresentationTarget: VideoRendererTarget {
                 backpressure = NativeRendererBackpressure()
                 return .skip
             case .wait:
-                // Wake when the renderer has room, or after at most a frame interval, so
-                // lateness, skips and fallback are still judged in time.
+                // Wake when the renderer has room, or after at most a frame interval, so lateness, skips and
+                // fallback are judged in time.
                 let interval = frameDuration.isFinite && frameDuration > 0 ? frameDuration : 1 / 24
                 var watchesReadiness = true
                 #if DEBUG
@@ -635,8 +633,8 @@ public final class VideoPresentationTarget: VideoRendererTarget {
         waiters.forEach { $0.resume() }
     }
 
-    /// Feeds the system layer again from the frame on screen and Metal's queued frames;
-    /// decoded frames already among them are not queued twice.
+    /// Feeds the system layer again from the frame on screen and Metal's queued frames; decoded frames
+    /// already among them are not queued twice.
     func resumeNative() {
         if let current = metal.pendingFrames.current {
             submitNative(current, immediately: true)
@@ -753,8 +751,8 @@ public final class VideoPresentationTarget: VideoRendererTarget {
         }
     }
 
-    /// Stops Metal drawing under a system layer with a picture on screen. Before macOS 14.4
-    /// readiness is unknown, so Metal keeps drawing.
+    /// Stops Metal drawing under a system layer with a picture on screen; before macOS 14.4 readiness is
+    /// unknown, so Metal keeps drawing.
     private func coverMetal() {
         guard #available(macOS 14.4, *), !metalIsCovered else { return }
         metalIsCovered = true
@@ -777,8 +775,7 @@ public final class VideoPresentationTarget: VideoRendererTarget {
             self.drainMetalCurrentWaiters()
         }
         metal.setCovered(false, onDrawn: caughtUp)
-        // Never leave a stale system picture up if no drawable reports presentation
-        // (e.g. while occluded).
+        // Never leave a stale system picture up if no drawable reports presentation (e.g. while occluded).
         Task {
             try? await Task.sleep(for: .milliseconds(500))
             caughtUp()
@@ -825,8 +822,8 @@ public final class VideoPresentationTarget: VideoRendererTarget {
         guard !nativeFailed || feedsPictureInPictureStandby else { return }
         if profile == 7, !standbyTakesRawFrames, source.enhancement == nil,
            DolbyVisionSample.payload(from: source) == nil {
-            // Hold the last reconstructed picture across an isolated missing frame; flushing
-            // for every miss visibly alternates HDR presentations.
+            // Hold the last reconstructed picture across an isolated missing frame; flushing for every miss
+            // visibly alternates HDR presentations.
             consecutiveMissingNativeFrames += 1
             if hasNativeFrame && (immediately || consecutiveMissingNativeFrames >= 4) {
                 resetNative(removingImage: true)
@@ -874,7 +871,6 @@ public final class VideoPresentationTarget: VideoRendererTarget {
         nativeFrameIsReconstructedFEL = profile == 7 && output.reconstructedSignal
         nativeFrameIsReconstructedP5 = profile == 5 && output.reconstructedSignal
         if immediately {
-            if isSystemScrub { metal.noteSystemScrubSubmission(source.presentationTime) }
             nativePictures.removeAll()
             heldNativePicture = source
         } else if let videoTimebase {

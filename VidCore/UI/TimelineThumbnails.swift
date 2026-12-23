@@ -3,7 +3,6 @@ import Foundation
 import VidCoreEngine
 
 enum TimelineThumbnails {
-    /// Opens a separate thumbnail decoder and passes it with a thumbnail-sized capture function.
     nonisolated static func withThumbnailDecoder(
         url: URL, streamIndex: Int, titleID: String?, allowHDR: Bool = false,
         _ body: (MediaDecoder, (VideoFrame) -> CGImage?) async -> Void
@@ -32,9 +31,8 @@ enum TimelineThumbnails {
         }
     }
 
-    /// Tries the quick preview seek first (350 ms, 96 packets), which runs out on long
-    /// GOPs in large remuxes, so a miss falls back to a full seek. A preview seek shows
-    /// the keyframe at or before `time`; `accurate` decodes up to `time` itself.
+    /// Preview seek (350 ms, 96 packets) can miss on long GOPs; falls back to full seek, while `accurate`
+    /// decodes to `time`.
     nonisolated static func thumbnailFrame(
         _ decoder: MediaDecoder, at time: Double, accurate: Bool = false
     ) async -> VideoFrame? {

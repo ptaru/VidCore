@@ -48,8 +48,7 @@ extern "C" {
 @implementation FFmpegDemuxerVideoInfo
 
 - (BOOL)isHDR {
-  // AVCOL_TRC_SMPTE2084 = 16 (PQ/HDR10)
-  // AVCOL_TRC_ARIB_STD_B67 = 18 (HLG)
+  // AVCOL_TRC_SMPTE2084 (16, PQ/HDR10), AVCOL_TRC_ARIB_STD_B67 (18, HLG).
   return _colorTransfer == 16 || _colorTransfer == 18;
 }
 
@@ -295,7 +294,19 @@ static void ReleasePacketBackedBlockMemory(
   dst->pts = self.pts;
   dst->dts = self.dts;
   dst->duration = self.duration;
-  dst->flags = self.isKeyframe ? AV_PKT_FLAG_KEY : 0;
+  dst->flags = (self.isKeyframe ? AV_PKT_FLAG_KEY : 0) | (self.isDiscarded ? AV_PKT_FLAG_DISCARD : 0);
+  // Audio is trimmed by sample count; a discard flag would drop partly audible frames.
+  if (self.isAudio && (self.leadingTrimSamples > 0 || self.trailingTrimSamples > 0)) {
+    dst->flags &= ~AV_PKT_FLAG_DISCARD;
+    uint8_t *skip = av_packet_new_side_data(dst, AV_PKT_DATA_SKIP_SAMPLES, 10);
+    if (!skip) {
+      av_packet_unref(dst);
+      return NO;
+    }
+    memset(skip, 0, 10);
+    AV_WL32(skip, FFMAX(0, self.leadingTrimSamples));
+    AV_WL32(skip + 4, FFMAX(0, self.trailingTrimSamples));
+  }
   return YES;
 }
 @end
@@ -385,9 +396,7 @@ static int64_t bluraySeekPacket(void *opaque, int64_t offset, int whence) {
 
 #pragma mark - Network volume I/O
 
-// Files on a network volume (SMB, NFS, WebDAV) use this instead of the file protocol:
-// each request is a round trip, so larger reads keep seeks/scrubbing from paying for many
-// 32 KiB ones. Owned by one demuxer and used only on its reading thread.
+// SMB/NFS/WebDAV: round trips make 32 KiB reads slow, so 1 MiB reads speed seeking; demuxer-owned, read-thread-only.
 struct NetworkFileIO {
   int descriptor = -1;
   int64_t size = 0;
@@ -427,15 +436,13 @@ static int64_t networkFileSeek(void *opaque, int64_t offset, int whence) {
   return offset;
 }
 
-/// Whether `url` is on a volume that is not attached to this Mac.
 static BOOL isOnNetworkVolume(NSURL *url) {
   NSNumber *isLocal = nil;
   [url getResourceValue:&isLocal forKey:NSURLVolumeIsLocalKey error:nil];
   return isLocal && !isLocal.boolValue;
 }
 
-/// Measured over SMB on unread files: scrubbing ran at median 8 fps with 32 KiB reads,
-/// 16-18 fps with 256 KiB or 1 MiB; 1 MiB had fewer slow runs.
+// Measured over SMB: 32 KiB reads gave median 8 fps scrubbing, 256 KiB/1 MiB gave 16-18 fps (1 MiB fewer slow runs).
 static const int kNetworkIOBufferSize = 1 << 20;
 
 #pragma mark - Implementation
@@ -448,10 +455,9 @@ static bool isDTSHDMasterAudio(const AVCodecParameters *parameters) {
 }
 
 @implementation FFmpegDemuxer {
-  /// Subtitle streams whose every block the container index lists; entries FFmpeg adds
-  /// while reading cover only what was read, so only these are trusted.
+  /// Only streams whose every block is container-indexed; FFmpeg entries added while reading are partial.
   NSMutableIndexSet *_cueIndexedSubtitleStreams;
-  /// Whether the first seek, which loads Matroska's deferred cues, has been checked.
+  /// Whether first seek (loads Matroska cues) was checked.
   BOOL _subtitleCuesChecked;
   atomic_bool _abortRequested;
   atomic_int_fast64_t _seekDeadline;
@@ -543,8 +549,7 @@ static BOOL isVideoTrack(const AVStream *stream) {
          !(stream->disposition & AV_DISPOSITION_ATTACHED_PIC);
 }
 
-// The MicroDVD probe needs several cues; recognise short .sub files by frame-number fields
-// without forcing other formats sharing the extension.
+// MicroDVD probe needs several cues; detect short .sub by frame-number fields without claiming other .sub formats.
 static const AVInputFormat *sidecarInputFormat(NSURL *url) {
   if ([url.pathExtension.lowercaseString isEqualToString:@"sup"])
     return av_find_input_format("sup");
@@ -777,8 +782,7 @@ static const AVInputFormat *sidecarInputFormat(NSURL *url) {
         av_dict_set(&stream->metadata, "language", language.UTF8String, 0);
     }
   }
-  // MP4 builds each track's index from sample tables on open; Matroska loads cues on the
-  // first seek (see -seekToTime:).
+  // MP4 builds index on open; Matroska loads cues on first seek (see -seekToTime:).
   _cueIndexedSubtitleStreams = [NSMutableIndexSet indexSet];
   BOOL indexedAtOpen = _formatContext->iformat && strstr(_formatContext->iformat->name, "mp4");
   for (unsigned int i = 0; indexedAtOpen && i < _formatContext->nb_streams; i++) {
@@ -1034,7 +1038,7 @@ static const AVDOVIDecoderConfigurationRecord *doviConfigForStream(const AVStrea
   if (!needsExtradata)
     return;
 
-  // Use hevc_mp4toannexb to ensure we have standard Annex B start codes
+  // Convert length-prefixed HEVC to Annex B start codes to scan parameter sets.
   const AVBitStreamFilter *filter = av_bsf_get_by_name("hevc_mp4toannexb");
   if (!filter) {
     return;
@@ -1071,8 +1075,7 @@ static const AVDOVIDecoderConfigurationRecord *doviConfigForStream(const AVStrea
   __block NSMutableData *spsData = nil;
   __block NSMutableData *ppsData = nil;
 
-  // Start at packets already buffered by stream discovery, then replay selected packets so
-  // probing also works without a rewind.
+  // Start with packets buffered by stream discovery, then replay selected packets; no rewind needed.
   _startupPackets = [NSMutableArray array];
   NSUInteger bytesRead = 0;
   BOOL foundAll = NO;
@@ -1782,8 +1785,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   return YES;
 }
 
-// Use a separate MPEG-TS demuxer for the indexed clip and resume the regular title
-// demuxer at the following edit; stream indices remain those of the title.
+// Separate MPEG-TS demuxer for indexed clip, resuming title after edit; stream indices stay title's.
 - (int)readTitlePacket:(AVPacket *)packet {
   if (_indexedEndOfTitle)
     return AVERROR_EOF;
@@ -2096,8 +2098,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   int64_t elapsed = av_rescale_q_rnd((int64_t)floor(seconds * AV_TIME_BASE),
                                      AV_TIME_BASE_Q, timeBase, AV_ROUND_DOWN);
   int64_t target = av_sat_add64(origin, elapsed);
-  // Matroska reads cues on the first seek: a subtitle stream whose index grows then is listed
-  // by the cues; one that does not has only entries for blocks already read.
+  // First Matroska seek loads cues; streams whose index grows are cue-indexed, others have partial entries.
   BOOL checksCues = !_subtitleCuesChecked && _formatContext->iformat &&
                     strstr(_formatContext->iformat->name, "matroska");
   std::vector<int> entriesBefore;
@@ -2152,9 +2153,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   return isfinite(time) && time > seconds ? time : NAN;
 }
 
-/// Where a subtitle preroll scan for `seconds` starts from the cue index: just before the
-/// latest two blocks at/before `seconds`, so overlapping cues are kept. -INFINITY when no
-/// block falls in the lookback, NAN when the stream has no index.
+/// Preroll scan start from cue index: before latest two blocks at/before seconds; -INFINITY if none, NAN if unindexed.
 - (double)subtitleIndexedScanStartForStream:(int)index time:(double)seconds lookback:(double)lookback {
   if (index < 0 || !_formatContext || index >= (int)_formatContext->nb_streams || _discTitle ||
       _blurayISOSession || _dvdSession || _indexedClip) {
@@ -2198,15 +2197,13 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   return !isnan([self subtitleIndexedScanStartForStream:streamIndex time:0 lookback:0]);
 }
 
-/// Subtitle packets from `start - lookback` (or the index's scan start) beginning by `end`;
-/// stops once the reference stream passes `end` or `byteLimit` bytes are read.
+/// Subtitle packets from start - lookback (or cue scan start) beginning by end; stop past end or byteLimit.
 - (NSArray<FFmpegDemuxerPacket *> *)subtitlePacketsFrom:(double)seconds
                                                      to:(double)end
                                                lookback:(double)lookback
                                               byteLimit:(int64_t)byteLimit {
   if (!_formatContext || (_subtitleStreamIndex < 0 && _secondarySubtitleStreamIndex < 0)) return @[];
-  // Indexed subtitle tracks locate their blocks, so scan starts at cues that can still be
-  // showing rather than reading the whole video lookback.
+  // Indexed tracks scan from cues still showing rather than the whole video lookback.
   double scanStart = seconds - lookback;
   // The scan seeks anyway; seeking first loads Matroska's cues, so the index can be used.
   BOOL cuesPending = !_subtitleCuesChecked && _formatContext->iformat &&
@@ -2224,8 +2221,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
     if (isfinite(start)) earliest = fmin(earliest, start);
   }
   if (indexed) {
-    // No indexed block in the lookback on any track: nothing can still be showing at
-    // `seconds`, so only blocks after it (for a range) are wanted.
+    // No indexed block in lookback: only blocks after seconds are wanted (for a range).
     if (!isfinite(earliest)) {
       if (end <= seconds) return @[];
       earliest = seconds - 0.5;
@@ -2604,7 +2600,6 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
                        freeWhenDone:NO];
     packet.size = packetRef->size;
   } else if (pkt->data && pkt->size > 0) {
-    // Fallback path if packet ref could not be retained.
     packet.data = [NSData dataWithBytes:pkt->data length:pkt->size];
     packet.size = pkt->size;
   } else {

@@ -2,18 +2,30 @@ import SwiftUI
 import UIKit
 import VidCoreEngine
 
-/// Non-interactive on-picture diagnostics for the phone player, in `DebugSection.allCases`
-/// order; AirPlay is hidden unless its session is streaming.
+extension PlayerDebugSnapshot {
+    @MainActor
+    init(session: PhoneSession) {
+        let player = session.player
+        let airPlayActive = session.airPlay.isActive
+        self.init(
+            player: player,
+            airPlay: session.airPlay.debugMetrics,
+            currentTime: airPlayActive ? session.airPlay.currentTime : player.currentTime
+        )
+    }
+}
+
+/// On-picture diagnostics in `DebugSection.allCases` order; AirPlay hidden unless streaming.
 struct PhoneDebugOverlay: View {
     let player: MediaPlayer
     let sections: [DebugSection]
     var airPlayController: PhoneAirPlayController?
     var airPlay: AirPlayDebugMetrics?
     var currentTime: Double?
-    var topInset: CGFloat = 54
+    var topInset: CGFloat = PlayerControlsMetrics.topOverlayInset
 
     @MainActor
-    init(session: PhoneSession, sections: Set<DebugSection>, topInset: CGFloat = 54) {
+    init(session: PhoneSession, sections: Set<DebugSection>, topInset: CGFloat = PlayerControlsMetrics.topOverlayInset) {
         player = session.player
         self.sections = DebugSection.allCases.filter { sections.contains($0) }
         airPlayController = session.airPlay
@@ -27,7 +39,7 @@ struct PhoneDebugOverlay: View {
         sections: [DebugSection],
         currentTime: Double? = nil,
         airPlay: AirPlayDebugMetrics? = nil,
-        topInset: CGFloat = 54
+        topInset: CGFloat = PlayerControlsMetrics.topOverlayInset
     ) {
         self.player = player
         self.sections = sections
@@ -72,35 +84,28 @@ struct PhoneDebugOverlay: View {
     }
 }
 
-/// The Mac Debug Info panel on the phone.
 struct PhoneDebugPanel: View {
     let session: PhoneSession
     /// Called when the panel leaves the screen, whether by Done or an interactive dismissal.
     var onClose: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
-    @State private var copiedAll = false
-    @State private var shareItem: PhoneDebugShareItem?
 
     init(session: PhoneSession, onClose: (() -> Void)? = nil) {
         self.session = session
         self.onClose = onClose
     }
 
-    /// Names the file so debug reports from several files can be told apart.
-    static func title(for url: URL?) -> String {
-        guard let url else { return "Statistics" }
-        return "Statistics — \(url.lastPathComponent)"
-    }
-
     var body: some View {
         let player = session.player
         let airPlay = session.airPlay
         let airPlayActive = airPlay.isActive
-        let sections = PhoneDebugReport.sections(airPlayActive: airPlayActive)
+        let sections = PlayerDebugReport.sections(airPlayActive: airPlayActive)
         let metrics = airPlay.debugMetrics
         let frame = player.currentFrame ?? player.renderer?.thumbnailFrame
         let displayedTime = airPlayActive ? airPlay.currentTime : player.currentTime
+        let report = PlayerDebugReport.reportText(
+            for: sections, snapshot: PlayerDebugSnapshot(session: session))
 
         NavigationStack {
             ZStack {
@@ -115,12 +120,12 @@ struct PhoneDebugPanel: View {
                         playbackRate: player.playbackRate,
                         currentTime: displayedTime,
                         onCopySection: { section in
-                            let snapshot = PhoneDebugSnapshot(
+                            let snapshot = PlayerDebugSnapshot(
                                 player: player,
                                 airPlay: airPlay.debugMetrics,
                                 currentTime: airPlay.isActive ? airPlay.currentTime : player.currentTime
                             )
-                            UIPasteboard.general.string = PhoneDebugReport.reportText(
+                            UIPasteboard.general.string = PlayerDebugReport.reportText(
                                 for: section, snapshot: snapshot)
                         },
                         sections: sections,
@@ -128,27 +133,20 @@ struct PhoneDebugPanel: View {
                         airPlay: metrics
                     )
                 } else {
-                    Text("No frame")
-                        .font(.system(size: 11, design: .monospaced))
+                    PlayerDebugNoFrameView()
                         .foregroundStyle(.white)
-                        .padding(12)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
-            .navigationTitle(Self.title(for: player.sourceURL))
+            .navigationTitle(PlayerDebugReport.panelTitle(for: player.sourceURL))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
-                    Button {
-                        copyAll(sections: sections)
-                    } label: {
-                        Image(systemName: copiedAll ? "checkmark" : "doc.on.doc")
+                    CopyButton(copiedTitle: "Copied All") {
+                        PlayerDebugReport.reportText(
+                            for: sections, snapshot: PlayerDebugSnapshot(session: session))
                     }
-                    .accessibilityLabel(copiedAll ? "Copied All" : "Copy All")
 
-                    Button {
-                        shareAll(sections: sections)
-                    } label: {
+                    ShareLink(item: report) {
                         Image(systemName: "square.and.arrow.up")
                     }
                     .accessibilityLabel("Share")
@@ -167,9 +165,6 @@ struct PhoneDebugPanel: View {
             }
         }
         .onDisappear { onClose?() }
-        .sheet(item: $shareItem) { item in
-            PhoneDebugActivityView(text: item.text)
-        }
     }
 
     @MainActor
@@ -186,35 +181,4 @@ struct PhoneDebugPanel: View {
             await player.refreshDebugStats()
         }
     }
-
-    private func copyAll(sections: [DebugSection]) {
-        let snapshot = PhoneDebugSnapshot(session: session)
-        UIPasteboard.general.string = PhoneDebugReport.reportText(for: sections, snapshot: snapshot)
-        copiedAll = true
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1))
-            if copiedAll { copiedAll = false }
-        }
-    }
-
-    private func shareAll(sections: [DebugSection]) {
-        let snapshot = PhoneDebugSnapshot(session: session)
-        shareItem = PhoneDebugShareItem(
-            text: PhoneDebugReport.reportText(for: sections, snapshot: snapshot))
-    }
-}
-
-private struct PhoneDebugShareItem: Identifiable {
-    let id = UUID()
-    let text: String
-}
-
-private struct PhoneDebugActivityView: UIViewControllerRepresentable {
-    let text: String
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [text], applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

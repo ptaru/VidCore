@@ -1,13 +1,11 @@
 import Foundation
 
-/// Reads big-endian bit fields. A single cursor is shared by two styles: `readBit`,
-/// `readBits`, `read`, `readUE` and `readSE` return nil past the end; `consume` returns 0
-/// and sets `overrun`, for parsers that check once at the end.
+/// Reads big-endian bit fields; `read*` return nil past end, while `consume`/`skip` return 0 and set `overrun`.
 public struct BitReader {
     private let bytes: [UInt8]
     private var bitIndex: Int
 
-    /// Whether a `consume` or `skip` reached past the end of the input.
+    /// Set when `consume`/`skip` reaches past the end.
     public private(set) var overrun = false
 
     public init(bytes: [UInt8], bitOffset: Int = 0) {
@@ -20,7 +18,7 @@ public struct BitReader {
         self.init(bytes: [UInt8](data), bitOffset: bitOffset)
     }
 
-    /// Position in bits from the start, clamped to the input.
+    /// Bit position from start, clamped to input.
     public var bitOffset: Int {
         get { bitIndex }
         set { bitIndex = min(max(0, newValue), bytes.count * 8) }
@@ -83,7 +81,7 @@ public struct BitReader {
         return ueVal & 1 == 0 ? -magnitude : magnitude + 1
     }
 
-    /// Reads up to 32 bits, returning 0 and setting `overrun` past the end.
+    /// Reads up to 32 bits; returns 0 and sets `overrun` past end.
     public mutating func consume(_ count: Int) -> Int {
         guard let value = read(count) else {
             overrun = true
@@ -93,7 +91,7 @@ public struct BitReader {
         return value
     }
 
-    /// Advances by `count` bits, setting `overrun` past the end.
+    /// Advances `count` bits; sets `overrun` past end.
     public mutating func skip(_ count: Int) {
         guard count > 0 else { return }
         if count > remainingBits {
@@ -104,7 +102,7 @@ public struct BitReader {
         }
     }
 
-    /// Unsigned Exp-Golomb code, returning 0 and setting `overrun` when it is malformed or truncated.
+    /// Unsigned Exp-Golomb; returns 0 and sets `overrun` if malformed/truncated.
     public mutating func consumeUE() -> Int {
         guard let value = readUE() else {
             overrun = true
@@ -114,7 +112,7 @@ public struct BitReader {
         return Int(value)
     }
 
-    /// Signed Exp-Golomb code, returning 0 and setting `overrun` when it is malformed or truncated.
+    /// Signed Exp-Golomb; returns 0 and sets `overrun` if malformed/truncated.
     public mutating func consumeSE() -> Int {
         guard let value = readSE() else {
             overrun = true

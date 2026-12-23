@@ -1,5 +1,4 @@
-// Opt-in refresh-rate matching for external displays and HDMI TVs; saves the original
-// display mode and restores it on pause, window close or app exit.
+// Opt-in refresh-rate matching for external displays/HDMI TVs; restores original mode on pause, close or exit.
 
 import AppKit
 import CoreGraphics
@@ -31,7 +30,7 @@ final class DisplayRefreshRateMatcher {
         }
     }
 
-    /// Updates a player's request. The most recent request controls a shared display.
+    /// Updates player's request; most recent request controls shared display.
     func update(for owner: ObjectIdentifier, frameRate: Double?, on screen: NSScreen?) {
         let next: Request?
         if let frameRate, (15...120).contains(frameRate),
@@ -76,7 +75,7 @@ final class DisplayRefreshRateMatcher {
                 && Self.isIntegerMultiple(mode.refreshRate, of: frameRate)
         }
 
-        // Prefer the smallest integer multiple >= 1x (e.g. 23.976 Hz or 47.952 Hz over 120 Hz).
+        // Smallest integer multiple ≥ 1× (e.g. 23.976 Hz or 47.952 Hz over 120 Hz).
         guard let best = candidates.min(by: { $0.refreshRate < $1.refreshRate }) else { return }
 
         let result = CGDisplaySetDisplayMode(display, best, nil)

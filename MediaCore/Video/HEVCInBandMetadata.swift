@@ -1,10 +1,10 @@
 import Foundation
 
-/// Per-frame HDR10+ (SMPTE ST 2094-40) luminance summary for window 0.
+/// Per-frame HDR10+ (ST 2094-40) luminance summary for window 0.
 public struct HDR10PlusMetadata: Equatable, Sendable {
-    /// Clamped peak luminance in cd/m² (100–10,000 nits).
+    /// Clamped peak luminance: 100–10,000 nits.
     public let peakNits: Double
-    /// Clamped average MaxRGB luminance in cd/m² (0–peakNits).
+    /// Clamped average MaxRGB luminance: 0–peakNits.
     public let averageNits: Double
 
     public init(peakNits: Double, averageNits: Double) {
@@ -14,9 +14,9 @@ public struct HDR10PlusMetadata: Equatable, Sendable {
 }
 
 public struct HEVCInBandMetadata: Equatable, Sendable {
-    /// Raw Dolby Vision RPU payload without the 2-byte HEVC NAL header (starts with `0x19`).
+    /// Raw Dolby Vision RPU without 2-byte NAL header (starts with `0x19`).
     public let dolbyVisionRPU: Data?
-    /// Parsed HDR10+ (ST 2094-40) window-0 metadata, if present in a PREFIX/SUFFIX SEI NAL.
+    /// Parsed HDR10+ window-0 metadata from PREFIX/SUFFIX SEI, if present.
     public let hdr10Plus: HDR10PlusMetadata?
 
     public init(dolbyVisionRPU: Data? = nil, hdr10Plus: HDR10PlusMetadata? = nil) {
@@ -28,7 +28,7 @@ public struct HEVCInBandMetadata: Equatable, Sendable {
         dolbyVisionRPU == nil && hdr10Plus == nil
     }
 
-    /// Extracts Dolby Vision RPU and HDR10+ SEI metadata from a length-prefixed (`hvcC`) HEVC access unit.
+    /// Extracts Dolby Vision RPU and HDR10+ from a length-prefixed (`hvcC`) HEVC access unit.
     public static func extract(from accessUnit: Data, lengthSize: Int) -> HEVCInBandMetadata {
         let units = NALUnits.lengthPrefixed(accessUnit, lengthSize: lengthSize) { header in
             let nalType = NALCodec.hevc.type(of: header)
@@ -57,7 +57,7 @@ public struct HEVCInBandMetadata: Equatable, Sendable {
         return HEVCInBandMetadata(dolbyVisionRPU: rpu, hdr10Plus: hdr10Plus)
     }
 
-    /// Walks SEI messages in an unescaped RBSP and parses the first ST 2094-40 (HDR10+) payload.
+    /// Parses first ST 2094-40 (HDR10+) payload from unescaped SEI RBSP.
     private static func parseHDR10PlusFromSEIRBSP(_ rbsp: Data) -> HDR10PlusMetadata? {
         rbsp.withUnsafeBytes { raw -> HDR10PlusMetadata? in
             let bytes = raw.bindMemory(to: UInt8.self)
@@ -81,8 +81,8 @@ public struct HEVCInBandMetadata: Equatable, Sendable {
         var reader = BitCursor(payload)
         guard let numWindows = reader.readBits(2), numWindows >= 1 else { return nil }
 
-        // Skip explicit window geometry for additional windows (w = 1..<numWindows):
-        // 4 x 16-bit corners + 2 x 16-bit ellipse center + 8-bit rotation_angle + 3 x 16-bit axes + 1-bit overlap_process_option = 153 bits.
+        // Skip geometry for windows 1..<numWindows: 4 corners + ellipse centre + rotation + 3 axes + overlap
+        // = 153 bits.
         if numWindows > 1 {
             for _ in 1..<numWindows {
                 guard reader.skipBits(16 * 4 + 16 + 16 + 8 + 16 * 3 + 1) else { return nil }
@@ -161,7 +161,6 @@ public final class MCHEVCInBandMetadata: NSObject, Sendable {
         self.hdr10PlusAverageNits = metadata.hdr10Plus?.averageNits ?? 0
     }
 
-    /// Returns `nil` when the access unit carries neither Dolby Vision RPU nor HDR10+ SEI.
     @objc(extractFromAccessUnit:lengthSize:)
     public static func extract(fromAccessUnit data: Data, lengthSize: Int) -> MCHEVCInBandMetadata? {
         let metadata = HEVCInBandMetadata.extract(from: data, lengthSize: lengthSize)

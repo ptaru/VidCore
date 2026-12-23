@@ -1,8 +1,7 @@
 import AVFoundation
 import Foundation
 
-// Sendable conformances for Obj-C++ engine types Swift passes between actors. Value-like
-// objects are filled in the .mm files before being returned and never mutated afterwards.
+// Sendable conformances for engine Obj-C++ types filled before return and never mutated afterwards.
 
 extension FFmpegFrame: @unchecked Sendable {}
 /// Pixel buffers are IOSurface-backed and not written after decode.
@@ -23,17 +22,14 @@ extension FFmpegSpdifBurst: @unchecked Sendable {}
 /// A demuxed packet owns its data and is not mutated after demuxing.
 extension FFmpegDemuxerPacket: @unchecked Sendable {}
 
-/// A decoder configuration crossing actors: a property list of NSNumber, NSString and
-/// NSData values from the demuxer. Adjust `values` before wrapping; nothing mutates them later.
+/// Property-list decoder config; adjust `values` before wrapping, never mutated afterwards.
 struct DecoderConfiguration: @unchecked Sendable {
     let values: [String: Any]
 
     init(_ values: [String: Any]) { self.values = values }
 }
 
-/// After setup reads its metadata, the demuxer is used only through `DemuxerActor`
-/// (and `ExternalAudioSource`'s own actor).
+/// After setup metadata reads, used only via `DemuxerActor` (and `ExternalAudioSource`'s actor).
 extension FFmpegDemuxer: @unchecked Sendable {}
-/// After setup reads its video info, a decoder is used only through its `DecoderActor` or
-/// `SubtitleTrackDecoder`.
+/// After setup video-info read, used only via `DecoderActor` or `SubtitleTrackDecoder`.
 extension FFmpegDecoder: @unchecked Sendable {}

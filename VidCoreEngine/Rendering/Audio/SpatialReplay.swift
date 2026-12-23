@@ -1,7 +1,6 @@
 import AVFoundation
 
-/// Bounded APAC history. Retain independently decodable packets before the
-/// playhead too, so a flush never resumes in the middle of a dependency chain.
+/// Bounded APAC history retaining independent packets before the playhead so flushes resume at a chain start.
 struct SpatialReplay {
     private var history: [SpatialPacket] = []
     private var bytes = 0
@@ -28,8 +27,7 @@ struct SpatialReplay {
     }
 }
 
-/// The actor owns the registration. Each new timeline gets a fresh observer
-/// so a notification waiting for actor access cannot revive a discarded track.
+/// Actor owns registration; a fresh observer per timeline prevents notifications reviving discarded tracks.
 final class SpatialFlushObservation {
     private let token: NSObjectProtocol
 

@@ -1,6 +1,4 @@
-// Clean-room DVD menu shadow-VM engine: disc access, IFO lookup, and the domain/PGC/cell
-// state machine driving DVDNavigation. Format and VM-command details come from published
-// DVD-Video documentation; see docs/clean-room-dvd-navigation.md.
+// Clean-room DVD menu shadow-VM engine driving DVDNavigation; see docs/clean-room-dvd-navigation.md.
 #pragma once
 
 #import <Foundation/Foundation.h>
@@ -54,24 +52,24 @@ enum class EventKind {
 
 struct Event {
   EventKind kind = EventKind::Stopped;
-  std::array<uint8_t, 2048> block{}; // Block.
-  PciPacket pci{};                   // NavPacket (this VOBU's raw PCI).
-  DsiPacket dsi{};                   // NavPacket.
-  Domain domain = Domain::FirstPlay; // PgcEntered.
+  std::array<uint8_t, 2048> block{};
+  PciPacket pci{};
+  DsiPacket dsi{};
+  Domain domain = Domain::FirstPlay;
   int vts = 0;
   int pgcn = 0;
   std::array<uint32_t, 16> clut{};
   VideoFormat videoFormat{};
-  int globalTitle = 0; // TitleEntered.
+  int globalTitle = 0;
   int vtsTitle = 0;
   int program = 0;
   int cell = 0;
   uint64_t elapsed90k = 0;
-  bool isResume = false;   // TitleEntered: RSM back to a saved position.
-  double stillSeconds = 0; // Still.
+  bool isResume = false;   // TitleEntered: RSM back to saved position.
+  double stillSeconds = 0;
   bool infiniteStill = false;
-  int highlightNumber = 0; // HighlightChanged.
-  std::string message;     // Failed.
+  int highlightNumber = 0;
+  std::string message;
 };
 
 class Engine {
@@ -82,7 +80,6 @@ public:
   Engine(const Engine &) = delete;
   Engine &operator=(const Engine &) = delete;
 
-  // Queues the First Play entry transfer.
   void start();
   Event next();
 
@@ -105,38 +102,32 @@ public:
   int audioPid() const { return audioPid_; }
   int subtitlePid() const { return subtitlePid_; }
   int activeSubpictureStream() const { return activeSubp_; }
-  // Finite cell still time (seconds) for the cell being played, else 0.
+  // Finite cell still seconds, else 0.
   int currentCellStillSeconds() const;
 
-  // Menu calls honour the PGC and VOBU user-operation prohibitions unless
-  // `honourProhibitions` is false (internal First Play skipping).
+  // Menu calls honour PGC/VOBU user-op prohibitions unless honourProhibitions is false.
   bool menuCallTitle(bool honourProhibitions = true);
   bool menuCallRoot(bool honourProhibitions = true);
   bool isUserOpProhibited(UserOp op) const;
-  // Menu call by menu type: 2 = VMGM title menu; 3..7 = VTSM root,
-  // sub-picture, audio, angle and chapter menus.
+  // Menu type: 2 = VMGM title; 3..7 = VTSM root, sub-picture, audio, angle, chapter.
   bool canMenuCall(int menuType) const;
   bool menuCall(int menuType, bool honourProhibitions = true);
-  // RSM from a menu back to the title that called it.
+  // RSM from a menu back to the calling title.
   bool canResume() const;
   bool resumeFromMenu();
-  // User Go Up: the current PGC's GoUp link.
   bool canGoUp() const;
   bool goUp();
-  // Numeric button entry: selects and activates the nth numerically selectable button.
+  // Numeric entry selects and activates the nth selectable button.
   bool selectButtonNumber(int number);
-  // Chapter (PTT) search within the current title.
   bool canPlayChapter(UserOp op) const;
   bool playChapter(int ptt, UserOp op);
-  // Record the viewer's stream choices in SPRM 1-3. -1 turns sub-pictures off.
+  // Record viewer choices in SPRM 1-3; -1 turns sub-pictures off.
   bool selectAudioPid(int pid);
   bool selectSubtitlePid(int pid);
   bool selectAngle(int angle);
-  // Title playback position (seconds into the title), reported by the
-  // player while in the title domain; used to resume at the exact point.
+  // Title position (seconds) while in title domain, for resume.
   void setTitlePosition(double seconds);
-  // Force-action (foac_btnn): resolved button number (0 = none), delay from selection end
-  // time, and whether it already fired for the current highlight group.
+  // Force action (foac_btnn): number (0 none), delay from selection end, fired flag.
   int forceActionNumber() const;
   double forceActionDelaySeconds() const;
   bool forceActionConsumed() const { return forceActionConsumed_; }
@@ -200,7 +191,7 @@ private:
   VideoFormat videoFormat_{};
 
   std::vector<int> effectiveCells_; // Raw cell numbers in playback order.
-  std::vector<int> rawToEffective_; // Raw cell number -> effective index.
+  std::vector<int> rawToEffective_;
   int cellPos_ = 0;
   int program_ = 1;
   bool cellCommandRun_ = false;
@@ -228,10 +219,10 @@ private:
   int subtitlePid_ = -1;
   int activeSubp_ = -1;
   double navTimerDeadline_ = -1;
-  uint32_t navTimerTracked_ = 0; // Last armed Vm::navTimerGeneration.
+  uint32_t navTimerTracked_ = 0;
   double titlePositionSeconds_ = 0;
 
-  // State machine steps. Each returns true when it may have queued work.
+  // State machine steps; true when it may have queued work.
   bool machineStep();
   void enterPending();
   void enterPgc(const PendingEnter &pending);
@@ -263,4 +254,4 @@ private:
   bool executeButtonCommand(const NavCommand &command);
 };
 
-} // namespace vidcore::dvdmenu
+}

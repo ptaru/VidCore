@@ -1,6 +1,4 @@
-// Audio from a separate file (alternate mix, dub, commentary) played in place of container
-// audio. Packets are offset onto the video timeline and fed to the same pipeline, so seeks
-// and rate changes follow the video.
+// Separate-file audio (alternate mix, dub, commentary) offset onto the video timeline and fed to the same pipeline.
 
 import Foundation
 
@@ -24,7 +22,7 @@ actor ExternalAudioSource {
     }
 
     static func audioTracks(in url: URL) throws -> [Track] {
-        let demuxer = try NativeMatroskaDemuxing.makeDemuxer(url: url)
+        let demuxer = try NativeDemuxing.makeDemuxer(url: url)
         defer { demuxer.close() }
         return (demuxer.getAudioTracks() ?? []).map {
             Track(
@@ -34,7 +32,7 @@ actor ExternalAudioSource {
     }
 
     init(url: URL, streamIndex: Int) throws {
-        let demuxer = try NativeMatroskaDemuxing.makeDemuxer(url: url)
+        let demuxer = try NativeDemuxing.makeDemuxer(url: url)
         guard demuxer.selectAudioStream(Int32(streamIndex)),
             var config = demuxer.getAudioDecoderConfig(forStream: Int32(streamIndex))
         else {
@@ -44,7 +42,6 @@ actor ExternalAudioSource {
                 userInfo: [NSLocalizedDescriptionKey: "The file has no playable audio stream."])
         }
         config["audioStreamIndex"] = NSNumber(value: Self.streamIndexBase + streamIndex)
-        // Only this stream is wanted from the file.
         _ = demuxer.selectSubtitleStream(-1)
         self.url = url
         self.streamIndex = streamIndex
@@ -66,8 +63,7 @@ actor ExternalAudioSource {
         }
     }
 
-    /// Reads up to `maxCount` packets shifted by `offset` seconds; packets at/after `end`
-    /// finish the stream. Empty means the end.
+    /// Up to `maxCount` packets shifted by `offset`; packets at/after `end` finish; empty means end.
     func nextPackets(maxCount: Int, offset: Double, end: Double) async throws -> [FFmpegDemuxerPacket] {
         var batch: [FFmpegDemuxerPacket] = []
         while !isFinished, batch.count < maxCount {
@@ -98,7 +94,7 @@ extension MediaDecoder {
         withLock { externalAudio != nil }
     }
 
-    /// Plays `source` in place of the container's audio. The caller seeks afterwards to align it.
+    /// Caller seeks afterwards to align it.
     func useExternalAudio(_ source: ExternalAudioSource, offset: Double) async -> Bool {
         guard !checkIsClosed() else { return false }
         let configuration = source.config
@@ -124,7 +120,7 @@ extension MediaDecoder {
         return true
     }
 
-    /// Changes the external audio's sync offset. The caller seeks afterwards to apply it.
+    /// Caller seeks afterwards to apply it.
     func setExternalAudioOffset(_ offset: Double) {
         performUnderLock { externalAudioOffset = offset }
     }

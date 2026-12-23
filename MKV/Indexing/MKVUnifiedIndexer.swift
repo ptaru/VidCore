@@ -1,4 +1,5 @@
 import Foundation
+import MediaReaderCore
 
 public struct MKVReusableIndexState {
     let ebmlState: EBMLReusableStructuralCueState
@@ -7,8 +8,8 @@ public struct MKVReusableIndexState {
         self.ebmlState = ebmlState
     }
 
-    /// Concurrent track probes may start from the same snapshot; retain independently recovered metadata
-    /// when the later result lacks it.
+    /// Concurrent probes may share a snapshot; retain earlier independently recovered metadata when the later
+    /// result lacks it.
     public func mergingMetadata(from previous: MKVReusableIndexState?) -> MKVReusableIndexState {
         guard let previous, previous.ebmlState.fileName == ebmlState.fileName,
               previous.ebmlState.fileLength == ebmlState.fileLength else { return self }

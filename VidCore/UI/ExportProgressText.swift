@@ -1,7 +1,6 @@
 import Foundation
 import VidCoreEngine
 
-/// Shared progress wording for the Mac and iOS export sheets.
 extension ExportProgress {
     var activityText: String {
         let percent = fraction.formatted(.percent.precision(.fractionLength(0)))

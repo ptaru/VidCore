@@ -1,15 +1,13 @@
 import Foundation
 
-/// Codecs VideoToolbox decodes/encodes; the rest use software. Passed to decoders and
-/// exports instead of reading preferences (the command-line tool has none).
+/// VideoToolbox-supported codecs; passed to decoders/exports instead of reading preferences.
 public struct HardwareCodecs: Equatable, Sendable {
     public var decodeH264 = true
     public var decodeHEVC = true
     public var decodeVP9 = true
     public var decodeAV1 = true
     public var decodeProRes = true
-    /// VideoToolbox's MPEG-2 software decoder. Off by default: it is slower and uses more
-    /// CPU and memory than FFmpeg's decoder on Apple silicon.
+    /// VideoToolbox MPEG-2 software decoder; off by default (slower and heavier than FFmpeg on Apple silicon).
     public var decodeMPEG2 = false
     public var encodeH264 = true
     public var encodeHEVC = true

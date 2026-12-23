@@ -7,29 +7,27 @@ enum AirPlayStatsRecorder {
     static let sampleInterval = Duration.seconds(1)
 
     struct Sample: Encodable {
-        /// Seconds since the stream started playing.
+        /// Seconds since stream started playing.
         var elapsed: Double
-        /// Source time AVPlayer is at.
         var mediaTime: Double
         var status: String
         var bufferAhead: Double
         var stalls: Int
         var droppedFrames: Int
         var footprintMB: Double
-        /// malloc'd memory: the sender's buffers, without AVPlayer's media buffers.
+        /// malloc bytes (sender buffers), excluding AVPlayer media buffers.
         var heapMB: Double
         var cpuPercent: Double
         var generatingIndex: Int?
         var lastSegmentGenMs: Double?
         var cachedSegments: Int?
         var cachedMB: Double?
-        /// The HLS video variant the client last asked for.
+        /// HLS video variant client last requested.
         var activeVideo: String?
-        /// The HLS audio rendition the client last asked for.
+        /// HLS audio rendition client last requested.
         var activeAudio: String?
     }
 
-    /// What the client asked of one HLS rendition over the run.
     struct Rendition: Encodable {
         var id: String
         var kind: String
@@ -45,10 +43,10 @@ enum AirPlayStatsRecorder {
         var stream: String
         var requestedSeconds: Double
         var prepareSeconds: Double
-        /// From asking for the stream to AVPlayer playing, preparation included; nil if never started.
+        /// Request to AVPlayer playing (prep included); nil if never started.
         var firstPlaySeconds: Double?
         var wallSeconds: Double
-        /// Media time played: forward progress between samples, not counting seeks.
+        /// Forward media time progress between samples, excluding seeks.
         var playedSeconds: Double
         var stalls: Int
         var droppedFrames: Int
@@ -58,7 +56,7 @@ enum AirPlayStatsRecorder {
         var peakFootprintMB: Double
         var meanHeapMB: Double
         var peakHeapMB: Double
-        /// CPU time over wall time while playing, as a percentage of one core.
+        /// CPU over wall time while playing, % of one core.
         var cpuPercent: Double
         var segmentsMeasured: Int
         var medianSegmentGenMs: Double?
@@ -73,8 +71,7 @@ enum AirPlayStatsRecorder {
         var samples: [Sample]
     }
 
-    /// Runs the AirPlay preview of `viewModel`'s file for `seconds` (with `seekTestCount` seeks),
-    /// then writes the report to `output` and prints a summary line.
+    /// Runs local AirPlay preview for `seconds` with `seekTestCount` seeks, then writes report and summary.
     static func record(
         _ viewModel: PlayerViewModel, seconds: Double, seekTestCount: Int, reencode: Bool, output: URL?
     ) async {
@@ -192,7 +189,6 @@ enum AirPlayStatsRecorder {
         "HLS \(info.summary)"
     }
 
-    /// When `player` is first playing with its time moving, or nil after `timeout`.
     private static func waitForPlayback(of player: AVPlayer, timeout: Duration) async -> ContinuousClock.Instant? {
         let start = ContinuousClock.now
         while ContinuousClock.now - start < timeout {

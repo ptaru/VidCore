@@ -156,7 +156,7 @@ final class UpdateController: ObservableObject {
         pending = nil
         let alert = NSAlert()
         alert.messageText = "A new version of VidCore is available"
-        alert.informativeText = "VidCore \(update.version) (\(update.build)) is available. You have \(version) (\(installed))."
+        alert.informativeText = "Version \(update.version) (\(update.build)) — you have \(version) (\(installed))."
         if !update.notes.isEmpty {
             alert.informativeText += "\n\nWhat’s New"
             let notes = NSTextView.scrollableTextView()

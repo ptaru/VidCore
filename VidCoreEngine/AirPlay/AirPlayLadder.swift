@@ -3,10 +3,10 @@
 
 import Foundation
 
-/// One video variant to offer when the source allows it: the unchanged original or a re-encode.
 public struct AirPlayLadderRung: Codable, Sendable, Equatable, Hashable, Identifiable {
     public enum Codec: String, Codable, Sendable, CaseIterable {
-        /// Source video unchanged when AirPlay accepts it as is (other settings ignored); always list first, as receivers start there.
+        /// Source video unchanged when AirPlay accepts it (other settings ignored); list first, as receivers
+        /// start there.
         case original
         case hevc
         case h264

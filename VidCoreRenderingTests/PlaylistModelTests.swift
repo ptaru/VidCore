@@ -25,6 +25,33 @@ final class PlaylistModelTests: XCTestCase {
         XCTAssertEqual(loaded.last, urls[0])
     }
 
+    func testReplacingWithAFolderKeepsTheListWhenItsFirstFileOpens() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in ["E10.mkv", "E2.mkv", "notes.txt", "E1.mp4"] {
+            try Data().write(to: folder.appendingPathComponent(name))
+        }
+        let playlist = Playlist()
+        let expanded = await PlaylistLoader.expanding([folder])
+        let first = try XCTUnwrap(playlist.replace(with: expanded))
+        playlist.noteOpened(first.url)
+        XCTAssertEqual(playlist.items.map(\.url.lastPathComponent), ["E1.mp4", "E2.mkv", "E10.mkv"])
+        XCTAssertEqual(playlist.currentID, first.id)
+        XCTAssertEqual(playlist.name, folder.lastPathComponent)
+
+        // Continue Watching rebuilds the list at the last file played.
+        let last = folder.appendingPathComponent("E2.mkv")
+        playlist.replace(with: expanded, startingAt: last)
+        XCTAssertEqual(playlist.current?.url, last.standardizedFileURL)
+        XCTAssertEqual(playlist.nextItem?.url.lastPathComponent, "E10.mkv")
+
+        // iOS opens a folder that expands to itself as a disc.
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("BDMV"), withIntermediateDirectories: true)
+        let disc = await PlaylistLoader.expanding([folder])
+        XCTAssertEqual(disc.entries.map(\.location), [folder])
+    }
+
     func testPinnedDividerRefitsHeightInBothDirections() async throws {
         let defaults = UserDefaults.standard
         let key = Preferences.Key.lockAspectRatio
@@ -231,6 +258,131 @@ final class PlaylistModelTests: XCTestCase {
         XCTAssertEqual(playlist.items.count, 8, "Shuffle never reorders the visible list")
     }
 
+    func testShuffledRepeatAllPlaysEveryItemInEachPass() {
+        for _ in 0..<50 {
+            let (playlist, _) = makePlaylist(6)
+            playlist.restoreModes(repeat: .all, shuffled: true)
+            for pass in 0..<3 {
+                var seen = [playlist.currentID]
+                for _ in 1..<6 {
+                    XCTAssertTrue(playlist.advance(.finished))
+                    seen.append(playlist.currentID)
+                }
+                XCTAssertEqual(Set(seen).count, 6, "Pass \(pass) skipped an item")
+                let promised = playlist.nextItem?.id
+                XCTAssertNotEqual(promised, playlist.currentID)
+                XCTAssertTrue(playlist.advance(.finished))
+                XCTAssertEqual(playlist.currentID, promised, "Up Next names the item that plays")
+            }
+        }
+    }
+
+    func testPlayNextIsNextWhileShuffled() {
+        for _ in 0..<50 {
+            let (playlist, _) = makePlaylist(8)
+            playlist.setShuffled(true)
+            playlist.advance(.user)
+            let added = ["X", "Y"].map { Playlist.Item(url: URL(fileURLWithPath: "/tmp/playlist-tests/\($0).mkv")) }
+            playlist.playNext(added)
+            playlist.advance(.finished)
+            XCTAssertEqual(playlist.currentID, added[0].id)
+            playlist.advance(.finished)
+            XCTAssertEqual(playlist.currentID, added[1].id)
+        }
+    }
+
+    func testRemovingThePlayingItemContinuesFromItsPlace() {
+        let (playlist, urls) = makePlaylist(5)
+        playlist.play(playlist.items[2].id)
+        playlist.remove([playlist.items[2].id])
+        XCTAssertEqual(playlist.nextItem?.url, urls[3])
+        XCTAssertEqual(playlist.previousItem?.url, urls[1])
+        // Its neighbours going too still leaves the same place.
+        playlist.remove([playlist.items[1].id, playlist.items[2].id])
+        XCTAssertEqual(playlist.nextItem?.url, urls[4])
+        XCTAssertEqual(playlist.previousItem?.url, urls[0])
+        playlist.remove([playlist.items[1].id])
+        XCTAssertNil(playlist.nextItem, "Nothing followed it")
+        playlist.repeatMode = .all
+        XCTAssertFalse(playlist.loopsCurrentItem)
+        XCTAssertEqual(playlist.nextItem?.url, urls[0])
+    }
+
+    func testRemovingTheFirstItemWhilePlayingContinuesWithTheSecond() {
+        let (playlist, urls) = makePlaylist(3)
+        playlist.remove([playlist.items[0].id])
+        XCTAssertEqual(playlist.nextItem?.url, urls[1])
+        XCTAssertNil(playlist.previousItem)
+    }
+
+    func testAFileListedTwiceDoesNotSendTheListBack() {
+        let playlist = Playlist()
+        playlist.reset(["a", "b", "a", "c"].map { Playlist.Item(url: URL(fileURLWithPath: "/tmp/\($0).mkv")) })
+        // iOS reports each opened file by URL.
+        playlist.onSelect = { [weak playlist] in playlist?.noteOpened($0.url) }
+        var played = ["a"]
+        while playlist.advance(.finished), played.count < 10 { played.append(playlist.current?.title ?? "") }
+        XCTAssertEqual(played, ["a", "b", "a", "c"])
+    }
+
+    func testGrantingAFolderBringsBackSkippedItemsAndStarts() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("grant-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = ["1.mkv", "2.mkv"].map { folder.appendingPathComponent($0) }
+        for file in files { try Data([0]).write(to: file) }
+        let gone = folder.appendingPathComponent("gone.mkv")
+        let elsewhere = URL(fileURLWithPath: "/tmp/playlist-tests-elsewhere/3.mkv")
+        let playlist = Playlist()
+        playlist.reset(([gone] + files + [elsewhere]).map { Playlist.Item(url: $0) })
+        for item in playlist.items { playlist.update(item.id, isMissing: true) }
+        var played: [URL] = []
+        playlist.onSelect = { played.append($0.url) }
+        playlist.recoverMissing(in: folder)
+        XCTAssertEqual(playlist.items.map(\.isMissing), [true, false, false, true])
+        XCTAssertEqual(played.map(\.lastPathComponent), ["1.mkv"])
+        XCTAssertEqual(playlist.folderNeedingAccess?.lastPathComponent, "playlist-tests-elsewhere")
+    }
+
+    func testReplacingTheListDropsWhatBelongedToTheOldOne() {
+        let (playlist, urls) = makePlaylist(3)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        playlist.undoManager = undo
+        undo.beginUndoGrouping()
+        playlist.remove([playlist.items[2].id])
+        undo.endUndoGrouping()
+        XCTAssertTrue(undo.canUndo)
+        playlist.fileURL = URL(fileURLWithPath: "/tmp/old.m3u8")
+        playlist.folderNeedingAccess = URL(fileURLWithPath: "/tmp/old")
+        playlist.carriedTracks.audio = .init(language: "eng", title: nil)
+        playlist.reset([Playlist.Item(url: urls[0])])
+        if undo.canUndo { undo.undo() }
+        XCTAssertEqual(playlist.items.map(\.url), [urls[0]], "Undo must not bring the old list back")
+        XCTAssertNil(playlist.fileURL)
+        XCTAssertNil(playlist.folderNeedingAccess)
+        XCTAssertNil(playlist.carriedTracks.audio)
+    }
+
+    func testLeavingAHeldItemForgetsTheHold() {
+        let (playlist, _) = makePlaylist(3)
+        playlist.holdsAtEnd = playlist.currentID
+        playlist.advance(.user)
+        playlist.goBack()
+        XCTAssertTrue(playlist.advance(.finished))
+    }
+
+    func testKeepingEditsReturnsToTheOpenItem() {
+        let (playlist, urls) = makePlaylist(3)
+        playlist.noteOpened(urls[0])
+        // iOS asks about unsaved edits after the choice, possibly while a first question is up.
+        playlist.play(playlist.items[1].id)
+        playlist.play(playlist.items[2].id)
+        playlist.selectionCancelled()
+        XCTAssertEqual(playlist.current?.url, urls[0])
+        XCTAssertEqual(playlist.nextItem?.url, urls[1])
+    }
+
     func testEditsUndoAndRedo() {
         let (playlist, urls) = makePlaylist(3)
         let undo = UndoManager()
@@ -295,8 +447,8 @@ final class PlaylistModelTests: XCTestCase {
         let text = try String(contentsOf: saved, encoding: .utf8)
         XCTAssertTrue(text.hasPrefix("#EXTM3U"))
         XCTAssertTrue(text.contains("Media/Episode%201.mkv") || text.contains("Media/Episode 1.mkv"))
-        // No #VIDCORE-BOOKMARK lines here: the sandbox refuses document-scoped bookmarks to files
-        // in the app's own container, so this checks the relative-path fallback.
+        // No #VIDCORE-BOOKMARK lines: the sandbox refuses document-scoped bookmarks in the app container, so
+        // relative paths are used.
 
         let expanded = PlaylistLoader.expand([saved])
         XCTAssertEqual(expanded.name, "Weekend")

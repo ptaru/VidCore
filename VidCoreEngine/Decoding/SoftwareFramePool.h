@@ -17,8 +17,7 @@ struct AVFrame;
 // Whether installOn: replaced get_buffer2 (the codec supports direct rendering).
 @property(nonatomic, readonly) BOOL installed;
 - (CVPixelBufferRef)copyPicture:(struct AVFrame *)frame CF_RETURNS_RETAINED;
-// Explains copyPicture: returning NULL for a decoded software frame. Pure (frame + pool
-// configuration), so frame threading cannot misattribute it.
+// Explains copyPicture: returning NULL for a decoded software frame; pure so frame threading cannot misattribute.
 - (SoftwareFallbackReason)fallbackReasonForFrame:(const struct AVFrame *)frame;
 @end
 

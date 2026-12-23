@@ -4,7 +4,6 @@ import XCTest
 @testable import VidCore
 @testable import VidCoreEngine
 
-/// AirPlay's WebVTT subtitle renditions: playlists, text conversion and segments.
 final class AirPlaySubtitleTests: XCTestCase {
     private static let video = AirPlayHLSVideoVariant(
         id: "v0", width: 1920, height: 1080, frameRate: 24, bandwidth: 8_000_000, averageBandwidth: 6_000_000,
@@ -139,8 +138,7 @@ final class AirPlaySubtitleTests: XCTestCase {
         }
     }
 
-    /// AVPlayer shows each cue at its own time on the copied video's timeline: X-TIMESTAMP-MAP
-    /// lines WebVTT segments up with the fMP4 ones.
+    /// Cues show at their own time on the copied video timeline via X-TIMESTAMP-MAP.
     @MainActor
     func testAVPlayerShowsCuesOnTheVideoTimeline() async throws {
         let fixture = try XCTUnwrap(
@@ -182,13 +180,13 @@ final class AirPlaySubtitleTests: XCTestCase {
         }
     }
 
-    /// A subtitle track change switches the receiver's rendition on the same stream; a delay change
-    /// rebuilds the stream with the cues shifted.
+    /// Track change switches rendition on the same stream; delay change rebuilds it.
     @MainActor
     func testPlayerSubtitleChangesFollowLive() async throws {
         let fixture = try XCTUnwrap(
             Bundle(for: Self.self).url(forResource: "hevc-srt", withExtension: "mkv"), "missing fixture hevc-srt.mkv")
         let viewModel = PlayerViewModel(url: fixture)
+        viewModel.player.volume = 0
         defer { viewModel.cleanup() }
         await viewModel.loadVideo()
         viewModel.pause(manually: true)

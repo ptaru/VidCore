@@ -1,7 +1,6 @@
 import Foundation
 import os
 
-/// A discoverable CoreML neural model, optionally paired with a sidecar `.metal` shader.
 public struct NeuralModelInfo: Identifiable, Hashable, Sendable {
     /// Relative path from the models root (e.g. `"ArtCNN/ArtCNN_C4F32.mlmodelc"` or `"CuNNy/DS/CuNNy-4x32-DS.mlmodelc"`).
     public let name: String
@@ -19,7 +18,6 @@ public struct NeuralModelInfo: Identifiable, Hashable, Sendable {
     public var hasCompanionShader: Bool { companionShaderURL != nil }
 }
 
-/// Tree node mirroring the folder hierarchy of bundled and user models.
 public enum NeuralModelNode: Identifiable, Hashable, Sendable {
     case folder(name: String, path: String, children: [NeuralModelNode])
     case model(NeuralModelInfo)
@@ -36,7 +34,6 @@ public enum NeuralModelLibrary {
     private static let logger = Logger(subsystem: "VidCore", category: "NeuralModels")
     private static let supportedExtensions: Set<String> = ["mlmodelc", "mlpackage", "mlmodel"]
 
-    /// Folder for user-supplied CoreML models.
     public static var directory: URL {
         SupportDirectory.root.appendingPathComponent("Models", isDirectory: true)
     }
@@ -50,7 +47,6 @@ public enum NeuralModelLibrary {
         return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
     }
 
-    /// Recursively collects models under `root`, treating `.mlmodelc`/`.mlpackage` directories as leaves.
     private static func scan(root: URL, isBundled: Bool, into byName: inout [String: NeuralModelInfo]) {
         let fm = FileManager.default
         let resolvedRoot = root.resolvingSymlinksInPath()
@@ -64,6 +60,9 @@ public enum NeuralModelLibrary {
         for case let url as URL in enumerator {
             let ext = url.pathExtension.lowercased()
             if supportedExtensions.contains(ext) {
+                enumerator.skipDescendants()
+                // A separation model (manifest beside it) is listed by `StemModelLibrary` instead.
+                guard !StemModelLibrary.hasManifest(url) else { continue }
                 let fullPath = url.standardizedFileURL.path
                 let rel = fullPath.hasPrefix(rootPath + "/")
                     ? String(fullPath.dropFirst(rootPath.count + 1))
@@ -71,12 +70,10 @@ public enum NeuralModelLibrary {
                 byName[rel] = NeuralModelInfo(
                     name: rel, url: url, isBundled: isBundled,
                     companionShaderURL: companionShader(for: url))
-                enumerator.skipDescendants()
             }
         }
     }
 
-    /// Available models (flat list): bundled `.mlmodelc` models plus user models in `directory`.
     public static func availableModels(in directory: URL = directory) -> [NeuralModelInfo] {
         var byName: [String: NeuralModelInfo] = [:]
 

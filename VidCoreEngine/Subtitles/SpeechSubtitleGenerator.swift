@@ -12,7 +12,6 @@ extension Locale {
     }
 }
 
-/// How subtitles are generated from a file's speech.
 public struct SpeechSubtitleOptions: Sendable, Equatable {
     public enum Schedule: String, Sendable, CaseIterable {
         /// Read the whole file ahead of playback, starting at the playhead.
@@ -42,7 +41,6 @@ public struct SpeechSubtitleOptions: Sendable, Equatable {
         self.range = range
     }
 
-    /// `aroundPlayhead` for files on network volumes, otherwise `wholeFile`.
     public static func automaticSchedule(for url: URL) -> Schedule {
         let values = try? url.resourceValues(forKeys: [.volumeIsLocalKey])
         return values?.volumeIsLocal == false ? .aroundPlayhead : .wholeFile
@@ -55,7 +53,6 @@ public struct SpeechSubtitleOptions: Sendable, Equatable {
     }
 }
 
-/// Where subtitle generation has got to.
 public struct SpeechSubtitleProgress: Sendable, Equatable {
     public enum Phase: Sendable, Equatable {
         /// Downloading the language's speech model; the fraction when known.
@@ -70,11 +67,9 @@ public struct SpeechSubtitleProgress: Sendable, Equatable {
     public var duration: Double
     /// Language in use, as a display name.
     public var language: String
-    /// Reading only around the playhead: the work never ends while the file plays, so a progress notice means
-    /// little, and is shown only while the language downloads.
+    /// Around playhead: work never ends while playing, so notice shown only while language downloads.
     public var followsPlayhead = false
 
-    /// Whether a progress notice is worth showing.
     public var showsNotice: Bool {
         if case .preparingLanguage = phase { return true }
         return !followsPlayhead
@@ -97,14 +92,9 @@ public enum SpeechSubtitleError: LocalizedError, Equatable {
     }
 }
 
-/// Generates subtitles from a file's audio with the system speech model (`SpeechTranscriber`).
-///
-/// One reader decodes the audio track in order and cuts it into pieces at quiet moments; a pool of workers
-/// transcribes pieces in parallel, each with its own `SpeechAnalyzer`. Finished words go into a
-/// `GeneratedTranscript`, which is cached on disk and published as cues after every piece.
-///
-/// The reader starts at the playhead. `wholeFile` reads on to the end, then wraps round to fill in the start;
-/// `aroundPlayhead` stays within `lookahead` of the playhead and restarts where the viewer seeks to.
+/// Generates subtitles from audio with the system speech model: one reader cuts quiet-split pieces, workers transcribe
+/// in parallel into a cached `GeneratedTranscript`, published as cues. Reading starts at playhead; `wholeFile` wraps
+/// to fill the start, `aroundPlayhead` stays within `lookahead` and restarts on seeks.
 @available(macOS 26, iOS 26, *)
 actor SpeechSubtitleGenerator {
     struct Piece: Sendable {
@@ -223,7 +213,6 @@ actor SpeechSubtitleGenerator {
         await publish(builder.cues(from: transcript.words), progress(.finished))
     }
 
-    /// Whether everything asked for (the range, or the whole file) is transcribed.
     private var isDone: Bool { transcript.isComplete(over: options.range) }
 
     private func progress(_ phase: SpeechSubtitleProgress.Phase) -> SpeechSubtitleProgress {
@@ -277,7 +266,6 @@ actor SpeechSubtitleGenerator {
         return t < transcript.duration - 0.5 ? t : nil
     }
 
-    /// Start of the next done or claimed range after `time`.
     private func nextClaimedStart(after time: Double) -> Double? {
         (transcript.covered + claimed).map(\.lowerBound).filter { $0 > time }.min()
     }
@@ -288,7 +276,7 @@ actor SpeechSubtitleGenerator {
         /// Audio read but not yet cut, starting at `carryStart`.
         var carry: [Float] = []
         var carryStart = 0.0
-        /// Where the lane last (re)started.
+        /// Where the lane last (re)started; -1 when never.
         var restartedAt = -1.0
         var first = true
         var readHead: Double { carryStart + Double(carry.count) / SpeechAudioReader.sampleRate }
@@ -308,8 +296,7 @@ actor SpeechSubtitleGenerator {
         lanes[lane].first = true
     }
 
-    /// Splits what is still open into about `count` stretches, from the playhead to the end and then from the
-    /// start, so each lane reads its own part of the file.
+    /// Splits open stretches into about `count` parts from playhead to end then start, one per lane.
     private func planSegments(from playhead: Double, count: Int) -> [ClosedRange<Double>] {
         var open: [ClosedRange<Double>] = []
         var bounds = [(playhead, transcript.duration)]
@@ -360,7 +347,6 @@ actor SpeechSubtitleGenerator {
         }
     }
 
-    /// Whole file: each lane takes the next stretch and reads it into pieces until none is left.
     private func readSegments(lane: Int) async throws {
         defer { activeLanes -= 1 }
         while !segments.isEmpty {
@@ -383,7 +369,6 @@ actor SpeechSubtitleGenerator {
         }
     }
 
-    /// Around the playhead: one lane, kept within `lookahead` of the playhead and restarted on seeks.
     private func readAroundPlayhead(playhead: Playhead) async throws {
         guard let start = firstOpen(from: await playhead()) else { return }
         try await restart(0, at: start)
@@ -405,7 +390,6 @@ actor SpeechSubtitleGenerator {
                 try await Task.sleep(for: .milliseconds(250))
                 continue
             }
-            // Skip what is already done.
             if lanes[0].carry.isEmpty, let done = isClaimed(lanes[0].carryStart + 0.01) {
                 if let next = firstOpen(from: done.upperBound) {
                     try await restart(0, at: next)
@@ -423,8 +407,7 @@ actor SpeechSubtitleGenerator {
         }
     }
 
-    /// Reads and queues the lane's next piece, ending by `limit` and before anything already done or claimed.
-    /// False at the end of the audio, which marks the rest of the file done.
+    /// Reads/queues next piece ending by `limit` before done/claimed; false at end of audio (marks rest done).
     private func readPiece(lane: Int, until limit: Double) async throws -> Bool {
         let rate = SpeechAudioReader.sampleRate
         let carryStart = lanes[lane].carryStart
@@ -556,7 +539,7 @@ actor SpeechSubtitleGenerator {
         let transcriber = makeTranscriber(locale: locale)
         let analyzerOptions: SpeechAnalyzer.Options
         if #available(macOS 27, iOS 27, *) {
-            // Our own worker count is the limit; failures beyond what the hardware sustains are recovered by `work`.
+            // Our own worker count is the limit; failures beyond sustained hardware load are recovered by `work`.
             analyzerOptions = SpeechAnalyzer.Options(
                 priority: .utility, modelRetention: .processLifetime, ignoresResourceLimits: ignoreLimits)
         } else {

@@ -27,7 +27,6 @@ enum OpenFileHelper {
         return panel
     }
 
-    /// Lets an open panel choose M3U, PLS, XSPF and CUE playlists as well.
     @MainActor
     static func allowPlaylistFiles(in panel: NSOpenPanel) {
         let extra = ["m3u", "m3u8", "pls", "xspf", "cue"].compactMap { UTType(filenameExtension: $0) }

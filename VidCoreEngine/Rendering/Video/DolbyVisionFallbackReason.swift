@@ -1,6 +1,5 @@
 import Foundation
 
-/// Why system presentation handed a picture back to Metal.
 public enum DolbyVisionFallbackReason: Equatable {
     case geometry
     case deinterlacing
@@ -11,8 +10,7 @@ public enum DolbyVisionFallbackReason: Equatable {
     case missingFrames
     case reconstructionFailed
 
-    /// Set by the stream itself (its scan or pixel format), so a seek cannot change it;
-    /// the others may clear after a flush and are retried.
+    /// Stream-determined (scan or pixel format), so a seek cannot change it; the others may clear after a flush.
     var persistsAcrossSeeks: Bool {
         switch self {
         case .interlacedSource, .unsupportedProfile: true

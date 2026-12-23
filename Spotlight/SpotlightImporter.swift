@@ -3,9 +3,8 @@ import CoreServices
 import Foundation
 import VidCoreEngine
 
-/// Fills Spotlight attributes from a header-only probe, called by mdworker through the
-/// CFPlugIn glue in main.c one file at a time per instance. The probe keeps no state, so
-/// concurrent instances are safe. Never decodes or uses the network; deterministic.
+/// Fills Spotlight attributes from a header-only probe, called per file through the CFPlugIn glue in main.c.
+/// Keeps no state, so concurrent instances are safe; never decodes or uses the network; deterministic.
 @_cdecl("VidCoreSpotlightImport")
 func vidCoreSpotlightImport(
     _ attributes: CFMutableDictionary, _ contentTypeUTI: CFString, _ pathToFile: CFString
@@ -19,8 +18,7 @@ func vidCoreSpotlightImport(
         (attributes as NSMutableDictionary)[kMDItemTitle as String] = token
         return true
     }
-    // Subtitle text costs ~1 s for a long film on a cold SSD (Matroska only; Cues must
-    // locate the blocks or tracks are skipped).
+    // Subtitle text costs ~1 s for a long film on a cold SSD (Matroska only, and only with Cues).
     guard let probe = try? MediaMetadataProbe.probe(url: url, subtitleText: .init()) else { return false }
     let values = SpotlightAttributes.make(probe)
     let dictionary = attributes as NSMutableDictionary
@@ -78,8 +76,7 @@ enum SpotlightAttributes {
         return values
     }
 
-    /// Container tags: Matroska names (DIRECTOR, DATE_RELEASED…) and libavformat's
-    /// lower-case MP4/AVI keys, both upper-cased by the demuxers.
+    /// Container tag keys: Matroska names and libavformat's lower-case MP4/AVI keys, upper-cased by the demuxers.
     static func addTags(_ tags: [String: String], to values: inout [String: Any]) {
         func first(_ names: String...) -> String? {
             names.lazy.compactMap { tags[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }

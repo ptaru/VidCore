@@ -10,6 +10,17 @@ final class TrackBuilder {
     }
     private var reorderConfiguration: ReorderConfiguration?
     private var hasParsedReorderConfiguration = false
+    /// PCM/ALAC packet grid read from first cluster: track origin and frames per packet (0 when varying).
+    struct PacketLayout {
+        let origin: Double
+        let pcmFrames: Int
+    }
+    var packetLayout: PacketLayout?
+    var pcmFrameBytes: Int? {
+        guard model.codec.hasPrefix("A_PCM/"), let channels = model.channels, channels > 0,
+              let bits = model.audioBitDepth, bits > 0, bits % 8 == 0 else { return nil }
+        return Int(channels) * Int(bits / 8)
+    }
     subscript<T>(dynamicMember keyPath: WritableKeyPath<MKVTrackModel, T>) -> T {
         get { model[keyPath: keyPath] }
         _modify { yield &model[keyPath: keyPath] }
@@ -96,8 +107,10 @@ final class TrackBuilder {
     func structuralClone() -> TrackBuilder {
         var structural = model
         structural.samples = []
-        return TrackBuilder(model: structural, reorderConfiguration: reorderConfiguration,
+        let clone = TrackBuilder(model: structural, reorderConfiguration: reorderConfiguration,
             parsed: hasParsedReorderConfiguration)
+        clone.packetLayout = packetLayout
+        return clone
     }
 
 }
@@ -340,8 +353,8 @@ final class EBMLClusterMetadataCache: @unchecked Sendable {
         }
     }
 
-    /// A completed parse proves the cluster's extent for this fixed source; reuse only at the exact
-    /// element boundary. Descriptor ownership follows the bounded metadata cache.
+    /// Completed parse proves the extent for this fixed source (exact element boundary only); ownership
+    /// follows the metadata cache.
     func descriptor(fileName: String, fileLength: Int64, at offset: Int64) -> ClusterDescriptor? {
         lock.lock(); defer { lock.unlock() }
         let key = SourceOffset(fileName: fileName, fileLength: fileLength, offset: offset)
@@ -402,4 +415,5 @@ struct ParsedBlockPayload {
     let frameSizes: [Int]
     let firstFrameDataOffset: Int64
     var packetDurations: [Double?] = []
+    var flacFrames: [EBMLBlockParsingHelpers.FLACFrame?] = []
 }

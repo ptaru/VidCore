@@ -1092,7 +1092,7 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
   return true;
 }
 
-} // namespace
+}
 
 // MARK: - DVDVideoSession
 

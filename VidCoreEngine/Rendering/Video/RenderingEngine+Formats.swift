@@ -161,7 +161,6 @@ enum YCbCrMatrix {
     }
 }
 
-/// Plane layout and sample encoding of a supported pixel buffer format.
 struct PlaneFormat {
     /// Matches `VIDEO_LAYOUT_*` in VideoShaderTypes.h.
     enum Layout: UInt32 {

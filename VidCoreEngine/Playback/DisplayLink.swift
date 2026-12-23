@@ -45,7 +45,6 @@ public final class DisplayLink {
         self.onUpdate = onUpdate
     }
 
-    /// While running, restarts with the new source to sync with the correct display.
     public func setSource(_ source: DisplayLinkSource?) {
         self.source = source
         if isRunning {
@@ -97,14 +96,12 @@ public final class DisplayLink {
     private func applyPreferredFrameRate() {
         guard let displayLink = displayLink else { return }
         if #available(macOS 14.0, *) {
-            // Keep UI display-link frame rate unconstrained so ProMotion displays
-            // do not fight the video presenter's own display link cadence.
+            // Leave the UI display link unconstrained so ProMotion displays don't fight the video presenter's cadence.
             displayLink.preferredFrameRateRange = .default
         }
     }
 
     deinit {
-        // Ensure the CADisplayLink is invalidated to break the retain cycle.
         if Thread.isMainThread {
             MainActor.assumeIsolated {
                 stop()

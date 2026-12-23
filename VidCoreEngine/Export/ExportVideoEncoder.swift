@@ -15,8 +15,8 @@ struct EncodedVideoSample: Sendable {
     let isKeyframe: Bool
 }
 
-/// Not thread-safe apart from the output handler: the exporter's actor owns the session and
-/// calls `encode`/`finish`/`takeSamples`; VideoToolbox's handler only appends to lock-protected `output`.
+/// Not thread-safe: exporter actor calls `encode`/`finish`/`takeSamples`; VT handler only appends under
+/// `output`'s lock.
 final class ExportVideoEncoder {
     struct Configuration: Sendable {
         var codec: ExportVideoCodec
@@ -170,7 +170,6 @@ final class ExportVideoEncoder {
         try checkOutput()
     }
 
-    /// Flushes any in-flight frames and discards all buffered samples.
     func discardPending() {
         _ = VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
         output.withLock { output in
@@ -190,8 +189,7 @@ final class ExportVideoEncoder {
     /// The parameter-set record, once the first sample is out.
     var extradata: Data? { output.withLock { $0.extradata } }
 
-    /// The `hvcC`/`avcC` record `configuration` writes, probed from one blank picture;
-    /// `AutoLevel` picks the level, so this learns it before the real encoder runs.
+    /// Probes `hvcC`/`avcC` from a blank picture; `AutoLevel` resolves the level before the real encoder runs.
     static func probeExtradata(_ configuration: Configuration) throws -> Data? {
         let encoder = try ExportVideoEncoder(configuration)
         let plan = configuration.plan

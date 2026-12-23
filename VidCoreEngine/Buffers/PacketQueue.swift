@@ -36,7 +36,6 @@ public actor PacketQueue {
         }
     }
 
-    /// This method will wait if the queue is full (back-pressure).
     public func push(_ packet: FFmpegDemuxerPacket) async {
         guard !isClosed && !isSuspended else { return }
 
@@ -92,8 +91,15 @@ public actor PacketQueue {
         return []
     }
 
-    /// Pops the next packet from the queue, waiting if empty.
-    /// - Returns: The next packet, or `nil` if the queue is closed or suspended.
+    /// Single demux producer must finish the read before quiescing; suspension may exceed the limit
+    /// by one batch (at most 32 packets), kept by buffered seek and reset by decoder seek.
+    func pushDemuxBatch(_ batch: [FFmpegDemuxerPacket]) async {
+        let suffix = await pushBatch(batch)
+        guard !suffix.isEmpty, !isClosed, !Task.isCancelled else { return }
+        packets.append(contentsOf: suffix)
+    }
+
+    /// Returns `nil` if closed, suspended or cancelled.
     public func pop() async -> FFmpegDemuxerPacket? {
         if let packet = dequeuePacket() {
             wakeProducers()
@@ -114,7 +120,6 @@ public actor PacketQueue {
         }
     }
 
-    /// Pops up to `maxCount` packets from the queue, waiting for at least one if empty.
     public func popBatch(maxCount: Int) async -> [FFmpegDemuxerPacket] {
         guard maxCount > 0 else { return [] }
 
@@ -154,11 +159,9 @@ public actor PacketQueue {
         return batch
     }
 
-    /// Closes the queue, waking all waiters.
     public func close() {
         isClosed = true
         wakeConsumersAndProducers()
-        wakeResumers()
     }
 
     public func reset() {
@@ -203,12 +206,13 @@ public actor PacketQueue {
     }
 
     public func waitUntilResumed() async {
-        guard isSuspended && !isClosed else { return }
+        // EOF closes the producer. A paused consumer still needs to wait before draining.
+        guard isSuspended, !Task.isCancelled else { return }
 
         let waiterID = UUID()
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                if !isSuspended || isClosed {
+                if !isSuspended || Task.isCancelled {
                     continuation.resume()
                 } else {
                     waitingResumers.append((waiterID, continuation))

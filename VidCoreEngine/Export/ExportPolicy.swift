@@ -38,8 +38,7 @@ extension ExportSettings {
         return selection
     }
 
-    /// The settings as an export runs them: at `range`, and for copy without picture
-    /// adjustments (a copy can't apply them), but keeping rotation/flips for the display matrix.
+    /// Settings as run: at `range`; copy drops picture adjustments but keeps rotation/flips for the display matrix.
     public func effective(range: ClosedRange<Double>?) -> ExportSettings {
         var settings = self
         settings.range = range

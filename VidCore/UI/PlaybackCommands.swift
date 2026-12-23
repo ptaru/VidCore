@@ -1,13 +1,19 @@
 import SwiftUI
 import VidCoreEngine
 
-/// Menu bar commands laid out after QuickTime Player: media in File, orientation/trimming in
-/// Edit, display/track in View, sizing in Window, plus a Playback menu for transport controls.
+/// QuickTime-style menu layout; songs omit picture-only items and use lyrics in place of subtitles.
 struct PlaybackCommands: Commands {
-    private static let playbackRates = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0]
+    private static let playbackRates = PlaybackSpeed.all
 
     private var viewModel: PlayerViewModel? { PlayerWindows.shared.activeViewModel }
     @AppStorage(BitstreamAudioOutput.preferenceKey) private var bitstreamToReceiver = false
+    @SkipSeconds(.back, for: .video) private var videoSkipBack
+    @SkipSeconds(.forward, for: .video) private var videoSkipForward
+    @SkipSeconds(.back, for: .music) private var musicSkipBack
+    @SkipSeconds(.forward, for: .music) private var musicSkipForward
+    private var isMusic: Bool { viewModel?.isAudioOnly == true }
+    private var skipBack: Int { isMusic ? musicSkipBack : videoSkipBack }
+    private var skipForward: Int { isMusic ? musicSkipForward : videoSkipForward }
     private let outputDevices = AudioOutputDevices.shared
 
     private var defaultDeviceTitle: String {
@@ -29,46 +35,60 @@ struct PlaybackCommands: Commands {
 
     private var fileCommands: some Commands {
         CommandGroup(after: .importExport) {
-            Button("Add Audio File…") {
-                Task { await viewModel?.openExternalAudioFiles() }
-            }
-            .disabled(!canTogglePlayback)
-
-            if let viewModel {
-                ExternalSubtitleCommands(viewModel: viewModel)
-            }
-
-            Divider()
-
-            Button("Save…") { viewModel?.save(window: NSApp.mainWindow) }
-                .keyboardShortcut("s")
-                .disabled(viewModel?.canSave != true || viewModel?.isTrimming == true)
-
-            Menu("Export As") {
-                Button("Video…") { viewModel?.beginExport() }
-                    .keyboardShortcut("e")
-                    .disabled(!(viewModel?.canExport ?? false))
+            if isMusic {
+                Button("Open Lyrics File…") { viewModel?.lyrics.picking = true }
+                    .disabled(!canTogglePlayback)
 
                 Divider()
 
-                Button("Screenshot…") {
-                    Task { await viewModel?.saveScreenshot() }
+                if let viewModel {
+                    Menu("Export As") {
+                        StemExportButtons(model: viewModel)
+                    }
+                    .disabled(!canTogglePlayback)
                 }
-                .keyboardShortcut("s", modifiers: [.shift, .command])
-                .disabled(!hasFrame)
-
-                Button("Copy Screenshot") {
-                    Task { await viewModel?.copyScreenshot() }
+            } else {
+                Button("Add Audio File…") {
+                    Task { await viewModel?.openExternalAudioFiles() }
                 }
-                .keyboardShortcut("c", modifiers: [.option, .command])
-                .disabled(!hasFrame)
+                .disabled(!canTogglePlayback)
 
                 if let viewModel {
+                    ExternalSubtitleCommands(viewModel: viewModel)
+                }
+
+                Divider()
+
+                Button("Save…") { viewModel?.save(window: NSApp.mainWindow) }
+                    .keyboardShortcut("s")
+                    .disabled(viewModel?.canSave != true || viewModel?.isTrimming == true)
+
+                Menu("Export As") {
+                    Button("Video…") { viewModel?.beginExport() }
+                        .keyboardShortcut("e")
+                        .disabled(!(viewModel?.canExport ?? false))
+
                     Divider()
-                    Toggle("Include Subtitles in Screenshots", isOn: Binding(
-                        get: { viewModel.includeSubtitlesInScreenshots },
-                        set: { viewModel.includeSubtitlesInScreenshots = $0 }
-                    ))
+
+                    Button("Screenshot…") {
+                        Task { await viewModel?.saveScreenshot() }
+                    }
+                    .keyboardShortcut("s", modifiers: [.shift, .command])
+                    .disabled(!hasFrame)
+
+                    Button("Copy Screenshot") {
+                        Task { await viewModel?.copyScreenshot() }
+                    }
+                    .keyboardShortcut("c", modifiers: [.option, .command])
+                    .disabled(!hasFrame)
+
+                    if let viewModel {
+                        Divider()
+                        Toggle("Include Subtitles in Screenshots", isOn: Binding(
+                            get: { viewModel.includeSubtitlesInScreenshots },
+                            set: { viewModel.includeSubtitlesInScreenshots = $0 }
+                        ))
+                    }
                 }
             }
         }
@@ -78,61 +98,63 @@ struct PlaybackCommands: Commands {
 
     private var editCommands: some Commands {
         CommandGroup(after: .textEditing) {
-            Divider()
+            if !isMusic {
+                Divider()
 
-            Button("Find in Subtitles…") {
-                viewModel?.openSubtitleSearch()
+                Button("Find in Subtitles…") {
+                    viewModel?.openSubtitleSearch()
+                }
+                .keyboardShortcut("f")
+                .disabled(!canTogglePlayback)
+
+                Button("Find Next") {
+                    viewModel?.findNextSubtitleMatch()
+                }
+                .keyboardShortcut("g")
+                .disabled(viewModel?.subtitleSearch.matches.isEmpty != false)
+
+                Button("Find Previous") {
+                    viewModel?.findPreviousSubtitleMatch()
+                }
+                .keyboardShortcut("g", modifiers: [.shift, .command])
+                .disabled(viewModel?.subtitleSearch.matches.isEmpty != false)
+
+                Divider()
+
+                Button("Rotate Left") {
+                    viewModel?.rotateCounterclockwise()
+                }
+                .disabled(!canTogglePlayback)
+
+                Button("Rotate Right") {
+                    viewModel?.rotateClockwise()
+                }
+                .disabled(!canTogglePlayback)
+
+                Button("Flip Horizontal") {
+                    viewModel?.toggleFlipHorizontal()
+                }
+                .disabled(!canTogglePlayback)
+
+                Button("Flip Vertical") {
+                    viewModel?.toggleFlipVertical()
+                }
+                .disabled(!canTogglePlayback)
+
+                Button("Reset Video Geometry") {
+                    viewModel?.resetVideoGeometry()
+                }
+                .disabled(!canTogglePlayback || viewModel?.geometryOverrides.isIdentity != false)
+
+                Divider()
+
+                Button("Trim…", systemImage: "timeline.selection") { viewModel?.beginTrim() }
+                    .keyboardShortcut("t")
+                    .disabled(viewModel?.canBeginTrim != true)
+
+                Button("Remove Trim") { viewModel?.revertTrim() }
+                    .disabled(viewModel?.editRange == nil || viewModel?.isTrimming == true)
             }
-            .keyboardShortcut("f")
-            .disabled(!canTogglePlayback)
-
-            Button("Find Next") {
-                viewModel?.findNextSubtitleMatch()
-            }
-            .keyboardShortcut("g")
-            .disabled(viewModel?.subtitleSearch.matches.isEmpty != false)
-
-            Button("Find Previous") {
-                viewModel?.findPreviousSubtitleMatch()
-            }
-            .keyboardShortcut("g", modifiers: [.shift, .command])
-            .disabled(viewModel?.subtitleSearch.matches.isEmpty != false)
-
-            Divider()
-
-            Button("Rotate Left") {
-                viewModel?.rotateCounterclockwise()
-            }
-            .disabled(!canTogglePlayback)
-
-            Button("Rotate Right") {
-                viewModel?.rotateClockwise()
-            }
-            .disabled(!canTogglePlayback)
-
-            Button("Flip Horizontal") {
-                viewModel?.toggleFlipHorizontal()
-            }
-            .disabled(!canTogglePlayback)
-
-            Button("Flip Vertical") {
-                viewModel?.toggleFlipVertical()
-            }
-            .disabled(!canTogglePlayback)
-
-            Button("Reset Video Geometry") {
-                viewModel?.resetVideoGeometry()
-            }
-            .disabled(!canTogglePlayback || viewModel?.geometryOverrides.isIdentity != false)
-
-            Divider()
-
-            Button("Trim…", systemImage: "timeline.selection") { viewModel?.beginTrim() }
-                .keyboardShortcut("t")
-                .disabled(viewModel?.canBeginTrim != true)
-
-            Button("Remove Trim") { viewModel?.revertTrim() }
-                .disabled(viewModel?.editRange == nil || viewModel?.isTrimming == true)
         }
     }
 
@@ -140,36 +162,38 @@ struct PlaybackCommands: Commands {
 
     private var viewCommands: some Commands {
         CommandGroup(after: .toolbar) {
-            Button(viewModel?.pictureInPicture.isActive == true ? "Exit Picture in Picture" : "Enter Picture in Picture") {
-                viewModel?.pictureInPicture.toggle()
-            }
-            .disabled(viewModel?.pictureInPicture.canToggle != true)
-
-            Divider()
-
-            Menu("Aspect Ratio") {
-                if let viewModel {
-                    Picker("Aspect Ratio", selection: Binding(
-                        get: { viewModel.geometryOverrides.aspectRatio },
-                        set: { ratio in
-                            var next = viewModel.geometryOverrides
-                            next.aspectRatio = ratio
-                            viewModel.geometryOverrides = next
-                        }
-                    )) {
-                        ForEach(AspectRatioOverride.allCases, id: \.self) { ratio in
-                            Text(ratio.label).tag(ratio)
-                        }
-                    }
-                    .pickerStyle(.inline)
+            if !isMusic {
+                Button(viewModel?.pictureInPicture.isActive == true ? "Exit Picture in Picture" : "Enter Picture in Picture") {
+                    viewModel?.pictureInPicture.toggle()
                 }
-            }
-            .disabled(!canTogglePlayback)
+                .disabled(viewModel?.pictureInPicture.canToggle != true)
 
-            Button("Video Adjustments…") {
-                viewModel?.showVideoAdjustments()
+                Divider()
+
+                Menu("Aspect Ratio") {
+                    if let viewModel {
+                        Picker("Aspect Ratio", selection: Binding(
+                            get: { viewModel.geometryOverrides.aspectRatio },
+                            set: { ratio in
+                                var next = viewModel.geometryOverrides
+                                next.aspectRatio = ratio
+                                viewModel.geometryOverrides = next
+                            }
+                        )) {
+                            ForEach(AspectRatioOverride.allCases, id: \.self) { ratio in
+                                Text(ratio.label).tag(ratio)
+                            }
+                        }
+                        .pickerStyle(.inline)
+                    }
+                }
+                .disabled(!canTogglePlayback)
+
+                Button("Video Adjustments…") {
+                    viewModel?.showVideoAdjustments()
+                }
+                .disabled(!hasFrame)
             }
-            .disabled(!hasFrame)
 
             Button(PlayerWindows.shared.activeContext?.activeSidebar == .tracks ? "Hide Tracks" : "Show Tracks") {
                 PlayerWindows.shared.activeContext?.toggleSidebar(.tracks)
@@ -203,45 +227,55 @@ struct PlaybackCommands: Commands {
                 audioItems
             }
 
-            Menu("Subtitles") {
-                subtitleItems
+            if isMusic, let viewModel {
+                Menu("Lyrics") {
+                    LyricsMenuItems(viewModel: viewModel)
+                }
+                .disabled(!canTogglePlayback)
+            } else {
+                Menu("Subtitles") {
+                    subtitleItems
+                }
             }
 
             Divider()
 
-            Button("Next Chapter") {
-                Task {
-                    if let viewModel, let chapter = viewModel.nextChapter {
-                        await viewModel.seek(to: chapter)
-                    }
-                }
-            }
-            .keyboardShortcut(.rightArrow, modifiers: [.option, .command])
-            .disabled(!hasChapters)
-
-            Button("Previous Chapter") {
-                Task {
-                    if let viewModel, let chapter = viewModel.previousChapter {
-                        await viewModel.seek(to: chapter)
-                    }
-                }
-            }
-            .keyboardShortcut(.leftArrow, modifiers: [.option, .command])
-            .disabled(!hasChapters)
-
-            Menu("Chapters") {
-                // Reading the playhead while building commands invalidates open menus.
-                if let viewModel {
-                    ForEach(Array(viewModel.chapters.enumerated()), id: \.element.id) { index, chapter in
-                        Button(chapter.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Chapter \(index + 1)") {
-                            Task { await viewModel.seek(to: chapter) }
+            // Audiobooks have chapters; most songs don't.
+            if !isMusic || hasChapters {
+                Button("Next Chapter") {
+                    Task {
+                        if let viewModel, let chapter = viewModel.nextChapter {
+                            await viewModel.seek(to: chapter)
                         }
                     }
                 }
-            }
-            .disabled(!hasChapters)
+                .keyboardShortcut(.rightArrow, modifiers: [.option, .command])
+                .disabled(!hasChapters)
 
-            Divider()
+                Button("Previous Chapter") {
+                    Task {
+                        if let viewModel, let chapter = viewModel.previousChapter {
+                            await viewModel.seek(to: chapter)
+                        }
+                    }
+                }
+                .keyboardShortcut(.leftArrow, modifiers: [.option, .command])
+                .disabled(!hasChapters)
+
+                Menu("Chapters") {
+                    // Reading the playhead while building commands invalidates open menus.
+                    if let viewModel {
+                        ForEach(Array(viewModel.chapters.enumerated()), id: \.element.id) { index, chapter in
+                            Button(chapter.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Chapter \(index + 1)") {
+                                Task { await viewModel.seek(to: chapter) }
+                            }
+                        }
+                    }
+                }
+                .disabled(!hasChapters)
+
+                Divider()
+            }
 
             // Repeat One is the old Loop; ⌥⌘L now cycles Off, All and One.
             PlaylistMenuItems(viewModel: viewModel)
@@ -324,54 +358,57 @@ struct PlaybackCommands: Commands {
         }
         .disabled(viewModel?.audioTracks.isEmpty != false)
 
-        Menu("Audio Delay") {
-            if let viewModel {
-                Button("Delay: \(formatPlaybackDelay(viewModel.audioDelay))") {}
-                    .disabled(true)
-                Divider()
-                Button("Delay Audio +50 ms") {
-                    viewModel.adjustAudioDelay(by: 0.05)
-                }
-                .keyboardShortcut("=", modifiers: [.option, .command])
+        // Without video there is nothing to synchronise audio with.
+        if !isMusic {
+            Menu("Audio Delay") {
+                if let viewModel {
+                    Button("Delay: \(formatPlaybackDelay(viewModel.audioDelay))") {}
+                        .disabled(true)
+                    Divider()
+                    Button("Delay Audio +50 ms") {
+                        viewModel.adjustAudioDelay(by: 0.05)
+                    }
+                    .keyboardShortcut("=", modifiers: [.option, .command])
 
-                Button("Advance Audio -50 ms") {
-                    viewModel.adjustAudioDelay(by: -0.05)
-                }
-                .keyboardShortcut("-", modifiers: [.option, .command])
+                    Button("Advance Audio -50 ms") {
+                        viewModel.adjustAudioDelay(by: -0.05)
+                    }
+                    .keyboardShortcut("-", modifiers: [.option, .command])
 
-                Button("Reset Audio Delay") {
-                    viewModel.audioDelay = 0
+                    Button("Reset Audio Delay") {
+                        viewModel.audioDelay = 0
+                    }
+                    .keyboardShortcut("0", modifiers: [.option, .command])
+                    .disabled(viewModel.audioDelay == 0)
                 }
-                .keyboardShortcut("0", modifiers: [.option, .command])
-                .disabled(viewModel.audioDelay == 0)
             }
-        }
-        .disabled(!canTogglePlayback)
+            .disabled(!canTogglePlayback)
 
-        Menu("External Audio Sync") {
-            if let viewModel, let offset = viewModel.externalAudioOffset {
-                Button("Offset: \(formatPlaybackDelay(offset))") {}
-                    .disabled(true)
-                Divider()
-                Button("Delay External Audio +100 ms") {
-                    viewModel.adjustExternalAudioOffset(by: 0.1)
+            Menu("External Audio Sync") {
+                if let viewModel, let offset = viewModel.externalAudioOffset {
+                    Button("Offset: \(formatPlaybackDelay(offset))") {}
+                        .disabled(true)
+                    Divider()
+                    Button("Delay External Audio +100 ms") {
+                        viewModel.adjustExternalAudioOffset(by: 0.1)
+                    }
+                    Button("Advance External Audio -100 ms") {
+                        viewModel.adjustExternalAudioOffset(by: -0.1)
+                    }
+                    Button("Delay External Audio +1 s") {
+                        viewModel.adjustExternalAudioOffset(by: 1)
+                    }
+                    Button("Advance External Audio -1 s") {
+                        viewModel.adjustExternalAudioOffset(by: -1)
+                    }
+                    Button("Reset External Audio Offset") {
+                        viewModel.externalAudioOffsetBinding.wrappedValue = 0
+                    }
+                    .disabled(offset == 0)
                 }
-                Button("Advance External Audio -100 ms") {
-                    viewModel.adjustExternalAudioOffset(by: -0.1)
-                }
-                Button("Delay External Audio +1 s") {
-                    viewModel.adjustExternalAudioOffset(by: 1)
-                }
-                Button("Advance External Audio -1 s") {
-                    viewModel.adjustExternalAudioOffset(by: -1)
-                }
-                Button("Reset External Audio Offset") {
-                    viewModel.externalAudioOffsetBinding.wrappedValue = 0
-                }
-                .disabled(offset == 0)
             }
+            .disabled(viewModel?.externalAudioOffset == nil)
         }
-        .disabled(viewModel?.externalAudioOffset == nil)
 
         Divider()
 
@@ -477,20 +514,22 @@ struct PlaybackCommands: Commands {
 
     private var windowCommands: some Commands {
         CommandGroup(after: .windowSize) {
-            Divider()
+            if !isMusic {
+                Divider()
 
-            Button("Half Size") { viewModel?.sizeWindowToVideo(scale: 0.5) }
-                .keyboardShortcut("0")
-                .disabled(!hasFrame)
-            Button("Actual Size") { viewModel?.sizeWindowToVideo(scale: 1) }
-                .keyboardShortcut("1")
-                .disabled(!hasFrame)
-            Button("Double Size") { viewModel?.sizeWindowToVideo(scale: 2) }
-                .keyboardShortcut("2")
-                .disabled(!hasFrame)
-            Button("Fit to Screen") { viewModel?.sizeWindowToVideo(scale: .infinity) }
-                .keyboardShortcut("3")
-                .disabled(!hasFrame)
+                Button("Half Size") { viewModel?.sizeWindowToVideo(scale: 0.5) }
+                    .keyboardShortcut("0")
+                    .disabled(!hasFrame)
+                Button("Actual Size") { viewModel?.sizeWindowToVideo(scale: 1) }
+                    .keyboardShortcut("1")
+                    .disabled(!hasFrame)
+                Button("Double Size") { viewModel?.sizeWindowToVideo(scale: 2) }
+                    .keyboardShortcut("2")
+                    .disabled(!hasFrame)
+                Button("Fit to Screen") { viewModel?.sizeWindowToVideo(scale: .infinity) }
+                    .keyboardShortcut("3")
+                    .disabled(!hasFrame)
+            }
         }
     }
 
@@ -505,44 +544,46 @@ struct PlaybackCommands: Commands {
 
             Divider()
 
-            Button("Skip Back 5 Seconds") {
-                viewModel?.skip(by: -5)
+            Button("Skip Back \(skipBack) Seconds") {
+                viewModel?.skip(by: -Double(skipBack))
             }
             .disabled(!canSeek)
 
-            Button("Skip Forward 5 Seconds") {
-                viewModel?.skip(by: 5)
+            Button("Skip Forward \(skipForward) Seconds") {
+                viewModel?.skip(by: Double(skipForward))
             }
             .disabled(!canSeek)
 
-            Divider()
+            if !isMusic {
+                Divider()
 
-            Button("Step Back One Frame") {
-                Task { await viewModel?.stepFrame(.backward) }
-            }
-            .disabled(viewModel?.canStepFrame != true)
-
-            Button("Step Forward One Frame") {
-                Task { await viewModel?.stepFrame(.forward) }
-            }
-            .disabled(viewModel?.canStepFrame != true)
-
-            Divider()
-
-            Menu("Playback Direction") {
-                if let viewModel {
-                    let player = viewModel.player
-                    Picker("Direction", selection: Binding(
-                        get: { player.playbackDirection },
-                        set: { direction in Task { await player.setPlaybackDirection(direction) } }
-                    )) {
-                        Text("Forward").tag(PlaybackDirection.forward)
-                        Text("Backward (Video Only)").tag(PlaybackDirection.backward)
-                    }
-                    .pickerStyle(.inline)
+                Button("Step Back One Frame") {
+                    Task { await viewModel?.stepFrame(.backward) }
                 }
+                .disabled(viewModel?.canStepFrame != true)
+
+                Button("Step Forward One Frame") {
+                    Task { await viewModel?.stepFrame(.forward) }
+                }
+                .disabled(viewModel?.canStepFrame != true)
+
+                Divider()
+
+                Menu("Playback Direction") {
+                    if let viewModel {
+                        let player = viewModel.player
+                        Picker("Direction", selection: Binding(
+                            get: { player.playbackDirection },
+                            set: { direction in Task { await player.setPlaybackDirection(direction) } }
+                        )) {
+                            Text("Forward").tag(PlaybackDirection.forward)
+                            Text("Backward (Video Only)").tag(PlaybackDirection.backward)
+                        }
+                        .pickerStyle(.inline)
+                    }
+                }
+                .disabled(viewModel?.player.canReversePlayback != true || viewModel?.discMenuActive == true)
             }
-            .disabled(viewModel?.player.canReversePlayback != true || viewModel?.discMenuActive == true)
 
             discItems
         }
@@ -558,8 +599,7 @@ struct PlaybackCommands: Commands {
             if menu.isRunning {
                 let state = menu.state
                 let isDVD = state?.isDVD ?? false
-                // The main entries keep their shortcuts even when the disc refuses them now,
-                // so the keys always do something visible (a notice if refused).
+                // Main entries keep shortcuts even when refused now, so keys always do something visible (a notice).
                 Button("Resume Playback") { menu.send(.resume) }
                     .keyboardShortcut("r", modifiers: [.option, .command])
                     .disabled(!isDVD)

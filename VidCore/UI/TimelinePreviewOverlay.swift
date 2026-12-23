@@ -1,11 +1,9 @@
 import SwiftUI
 import VidCoreEngine
 
-/// Timeline hover preview shared by the Mac and iPad players: the slider publishes a
-/// `TimelineAnchor`, and the card is drawn over a container outside the controls' glass.
+/// Hover preview shared by Mac/iPad players; drawn over a container outside the glass.
 
-// Resolve the slider bounds outside the interactive glass, which clips its
-// descendants while pressed and draws its rim over them while hovering.
+// Resolve slider bounds outside the glass, which clips them while pressed and draws its rim over them.
 struct TimelineAnchor: PreferenceKey {
     let bounds: Anchor<CGRect>
     /// Pointer position in the slider's coordinates.
@@ -71,8 +69,8 @@ private struct TimelinePreviewOverlay: View {
         let span = range.upperBound - range.lowerBound
         let inset = slider.trackInset
         let travel = max(1, sliderRect.width - inset * 2)
-        // During AirPlay tracking the receiver stays at its old time until release.
-        // Follow the slider value even when the pointer leaves the track.
+        // During AirPlay tracking the receiver stays at its old time until release; follow the slider value
+        // even off-track.
         let hoverX = slider.hoverX ?? inset
         let fraction = min(1, max(0, slider.scrubTime.map { ($0 - range.lowerBound) / span }
             ?? ((hoverX - inset) / travel)))

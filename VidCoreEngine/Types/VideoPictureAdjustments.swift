@@ -36,13 +36,11 @@ public enum VideoDeinterlaceRate: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// How bwdif rebuilds missing rows where the picture moves.
 public enum VideoDeinterlaceInterpolation: String, CaseIterable, Codable, Sendable {
-    /// bwdif as in FFmpeg: moving areas blend in rows from the neighbouring
-    /// fields for extra detail.
+    /// bwdif as in FFmpeg: blends rows from neighbouring fields for more detail in motion.
     case sharp
-    /// Interpolates from the kept field alone and checks still pixels against it (as yadif);
-    /// avoids ghosts from content changing completely between fields (counters, captions, cuts) at some loss of detail.
+    /// Interpolates from the kept field and checks still pixels against it (as yadif); avoids ghosts on
+    /// cuts, counters and captions at some loss of detail.
     case clean
 
     public var label: String {
@@ -97,7 +95,6 @@ public struct VideoDeinterlaceSettings: Equatable, Codable, Sendable {
     }
 }
 
-/// Compares active picture processing and adjustments against the raw fast path.
 public enum VideoComparisonMode: Equatable, Sendable {
     case off
     case bypass
@@ -122,7 +119,6 @@ public struct VideoPictureAdjustments: Equatable, Sendable {
 
     public init() {}
 
-    /// Neutral controls keeping deinterlacing and processing choices, for a newly loaded file.
     public var resettingControls: VideoPictureAdjustments {
         var reset = VideoPictureAdjustments()
         reset.deinterlace = deinterlace
@@ -130,7 +126,7 @@ public struct VideoPictureAdjustments: Equatable, Sendable {
         return reset
     }
 
-    /// Neutral controls and fast-path processing for A/B; keeps deinterlacing and (in split view) cropping aligned.
+    /// Neutral controls and fast-path processing for A/B; keeps deinterlacing and (in split view) crop aligned.
     func bypassed(preservingCrop: Bool) -> VideoPictureAdjustments {
         var raw = VideoPictureAdjustments()
         raw.deinterlace = deinterlace
@@ -142,7 +138,7 @@ public struct VideoPictureAdjustments: Equatable, Sendable {
         return raw
     }
 
-    /// Whether adjustments or processing beyond what bypass keeps (deinterlacing and tone mapping) are active.
+    /// Whether adjustments or processing beyond bypass (deinterlacing and tone mapping) are active.
     public var hasProcessingToBypass: Bool {
         var current = self
         current.comparison = .off

@@ -2,10 +2,8 @@ import AVFoundation
 import Foundation
 import VidCoreEngine
 
-/// Subtitle-rendition mapping shared by Mac and iOS AirPlay controllers: one rendition
-/// per text track plus a forced fallback in the audio's language when subtitles are off.
+/// Shared Mac/iOS mapping: one rendition per text track plus audio-language forced fallback when subtitles off.
 enum AirPlaySubtitleMapping {
-    /// Forced track shown with subtitles off.
     static func forcedFallback(in info: AirPlayHLSStreamInfo) -> AirPlayHLSSubtitleRendition? {
         info.subtitleRenditions.first {
             $0.isForced && $0.language != nil && $0.language == info.audioRenditions.first?.language
@@ -27,7 +25,7 @@ enum AirPlaySubtitleMapping {
         return index
     }
 
-    /// Off (-1) shows the forced fallback.
+    /// Off (-1) shows forced fallback.
     static func rendition(
         forPlayerIndex index: Int, tracks: [SubtitleTrackInfo], info: AirPlayHLSStreamInfo
     ) -> AirPlayHLSSubtitleRendition? {

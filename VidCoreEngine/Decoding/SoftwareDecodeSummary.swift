@@ -1,10 +1,9 @@
 import Foundation
 
-/// Swift view of `SoftwareDecodeCounters`. Counts are monotonic except `poolLive`;
-/// subtract an earlier summary for an interval.
+/// Swift view of `SoftwareDecodeCounters`; counts monotonic except `poolLive` (subtract for intervals).
 public struct SoftwareDecodeSummary: Sendable, Equatable, Codable {
-    /// Converted pictures by reason (`disabled`, `noDirectRendering`, `unsupportedFormat`,
-    /// `standardFormatRequired`, `oddDimensions`, `allocationFailed`).
+    /// Converted pictures by reason key (disabled, noDirectRendering, unsupportedFormat,
+    /// standardFormatRequired, oddDimensions, allocationFailed).
     public var fallbackFrames: [String: Int] = [:]
     public var convertedBytes: Int64 = 0
     public var packedBytes: Int64 = 0
@@ -36,7 +35,6 @@ public struct SoftwareDecodeSummary: Sendable, Equatable, Codable {
     }
 
     public var totalFallbackFrames: Int { fallbackFrames.values.reduce(0, +) }
-    /// Allocations served by an IOSurface the pool had already handed out.
     public var poolReuses: Int { poolAllocations - poolSurfacesCreated }
 
     /// Counts since `start`; live and peak use stay at their current values.

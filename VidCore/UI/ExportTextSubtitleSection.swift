@@ -11,8 +11,6 @@ extension ExportSettings {
         if makes { textSubtitles.append(ExportTextSubtitle(source)) }
     }
 
-    /// Starts text subtitles as playback left them: speech from the playing audio track when
-    /// subtitles were generated from it, with the speech settings from Settings.
     @MainActor mutating func prepareTextSubtitles(from player: MediaPlayer, file: URL) {
         var speech = SpeechSubtitleSettings.options(for: file)
         speech.schedule = .wholeFile
@@ -26,8 +24,6 @@ extension ExportSettings {
     }
 }
 
-/// Export rows for subtitles made as text: from speech, or recognised from bitmap tracks.
-/// Shared by the Mac export sheet and the iOS export panel.
 struct ExportTextSubtitleSection: View {
     @Binding var settings: ExportSettings
     let audioTracks: [AudioTrackInfo]

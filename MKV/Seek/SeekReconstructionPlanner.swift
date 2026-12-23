@@ -1,16 +1,5 @@
 import Foundation
-
-/// Scalar resolver hints; private unresolved records never enter navigation views.
-public struct MKVTimingReconstructionEvidence: Sendable, Equatable {
-    public let parsedRange: Range<Int64>
-    public let needsPredecessor: Bool
-    public let needsSuccessor: Bool
-    public init(parsedRange: Range<Int64>, needsPredecessor: Bool, needsSuccessor: Bool) {
-        self.parsedRange = parsedRange
-        self.needsPredecessor = needsPredecessor
-        self.needsSuccessor = needsSuccessor
-    }
-}
+import MediaReaderCore
 
 struct SeekProbeAccounting: Sendable {
     let limit: Int64
@@ -47,16 +36,16 @@ struct SeekReconstructionStage: Sendable {
 struct SeekReconstructionPlanner: Sendable {
     static let initialContextBytes: Int64 = 4 * 1024 * 1024
     init() {}
-    /// Allocate bounded local work toward the missing edge while retaining the
-    /// anchor and opposite context. Byte estimates locate work, never prove it.
+    /// Bounded local work toward the missing edge, retaining anchor/opposite context; byte estimates locate
+    /// work, never prove it.
     func repair(request: SeekRequest, requirement: SeekMissingEvidence,
                        evidence: MKVTimingReconstructionEvidence?, anchor: Int64,
                        fileLength: Int64, accounting: SeekProbeAccounting,
                        contextBytes: Int64 = Self.initialContextBytes) -> SeekReconstructionStage? {
         let available = min(fileLength, accounting.remainingBytes)
         let anchoredNavigation = request.anchorOffset != nil && requirement != .anchorAbsent
-        // Without an exact anchor, a concrete timing edge or target neighbourhood on the parsed page
-        // still enables local repair; empty/misdirected pages keep the broad recovery path.
+        // Without an exact anchor, a timing edge or target neighbourhood on the parsed page still enables
+        // local repair; otherwise use broad recovery.
         let targetTimingEdge = request.continuationDirection == nil &&
             (requirement == .predecessorContext || requirement == .successorContext || requirement == .targetNeighborhood) &&
             evidence?.parsedRange.contains(anchor) == true
@@ -72,15 +61,14 @@ struct SeekReconstructionPlanner: Sendable {
             if evidence.needsPredecessor && !evidence.needsSuccessor { direction = .backward }
             if evidence.needsSuccessor && !evidence.needsPredecessor { direction = .forward }
         }
-        // Parsed coverage can include private timing units beyond the published view; a probe inside
-        // it returns only the cached page, so cross the raw edge with growing local allowance.
+        // Parsed coverage can exceed the published view; probes inside it return only the cached page, so
+        // cross the raw edge.
         if localRepair, contextBytes < available, let evidence, evidence.parsedRange.contains(anchor) {
             let parsed = evidence.parsedRange
             let extra = min(span, direction == .forward ? fileLength - parsed.upperBound :
                 (direction == .backward ? parsed.lowerBound : fileLength - (parsed.upperBound - parsed.lowerBound)))
-            // Continuations already own an anchor and published context; keep bounded opposite context
-            // so re-reading a large page's remote half does not waste budget (the canonical store
-            // supplies retained predecessor/successor timing units during reconstruction).
+            // Continuations own anchor/context; keep bounded opposite context to avoid re-reading a large
+            // remote half (store supplies seam units).
             let oppositeContext = Self.initialContextBytes
             let retainedLower = anchoredNavigation && request.continuationDirection != nil && direction == .forward
                 ? max(parsed.lowerBound, anchor - min(anchor, oppositeContext)) : parsed.lowerBound
@@ -101,8 +89,8 @@ struct SeekReconstructionPlanner: Sendable {
                 }
             }
         }
-        // If planned work covers a small repair, advance the allowance without another contained probe,
-        // preserving the broad fallback for large timing units and inaccurate cues.
+        // If planned work covers a small repair, advance allowance without another contained probe; keep
+        // broad fallback for large units.
         while true {
             let before = direction == .forward ? span / 4 : (direction == .backward ? span * 3 / 4 : span / 2)
             var lower = min(max(0, anchor - before), max(0, fileLength - span))

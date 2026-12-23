@@ -12,19 +12,18 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
-/// Packs AC-3, E-AC-3 and TrueHD packets for HDMI bitstreaming. AC-3 bursts suit a 48 kHz
-/// two-channel link, E-AC-3 192 kHz, TrueHD in 61440-byte MAT frames carried as a 768 kHz
-/// two-channel stream; 16-bit little-endian words. Reset when packets stop being contiguous.
+/// Packs AC-3/E-AC-3/TrueHD for HDMI bitstreaming: 48 kHz stereo AC-3, 192 kHz E-AC-3, 768 kHz stereo TrueHD
+/// in 61440-byte MAT frames, 16-bit LE.
 @interface FFmpegSpdifPacker : NSObject
 
 /// Keys: `audioCodecId`, `audioSampleRate`, `audioChannels`, `audioTimeBaseNum/Den`, `audioExtradata`.
 - (nullable instancetype)initWithAudioConfig:(NSDictionary<NSString *, id> *)config
                                        error:(NSError **)error;
 
-/// Packs a packet. Returns the bursts it completed, which may be none while TrueHD fills a MAT frame.
+/// Packs one packet; nil while TrueHD is still filling a MAT frame.
 - (nullable FFmpegSpdifBurst *)packPacket:(FFmpegDemuxerPacket *)packet;
 
-/// Drops buffered state so the next packet can start a new, discontinuous run.
+/// Drops buffered state for a new, discontinuous run.
 - (BOOL)reset;
 
 @end

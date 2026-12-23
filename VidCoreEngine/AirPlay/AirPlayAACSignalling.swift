@@ -7,9 +7,9 @@ enum AirPlayAACSignalling {
     static let heAACProfile = 4
     static let heAACv2Profile = 28
 
-    /// True when AAC uses SBR its AudioSpecificConfig doesn't declare (type not SBR 5/PS 29, no sync extension)
-    /// yet probing decodes HE-AAC or twice the configured rate; with no config (ADTS) probed SBR is implicit.
-    /// `probedProfile` is FFmpeg's profile (-1 if unprobed); `probedSampleRate` is the decoded output rate.
+    /// True when AAC uses undeclared SBR (not SBR 5/PS 29, no sync extension) and probing decodes HE-AAC or twice
+    /// the configured rate; no config (ADTS) means probed SBR is implicit. `probedProfile` is FFmpeg's profile (-1
+    /// if unprobed); `probedSampleRate` is decoded output rate.
     static func signalsSBRImplicitly(audioSpecificConfig: Data?, probedProfile: Int, probedSampleRate: Int) -> Bool {
         let decodedSBR = probedProfile == heAACProfile || probedProfile == heAACv2Profile
         guard let config = audioSpecificConfig, let parsed = parse(config) else { return decodedSBR }

@@ -13,8 +13,7 @@ final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
             if hasScope { url.stopAccessingSecurityScopedResource() }
         }
 
-        // Software-only config: MediaExporter(.copy) probes headers and stream-copies
-        // compressed packets without decoding video frames.
+        // Software-only config: MediaExporter(.copy) probes headers and stream-copies without decoding.
         var softwareOnly = HardwareCodecs()
         softwareOnly.decodeH264 = false
         softwareOnly.decodeHEVC = false
@@ -30,8 +29,7 @@ final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
             probedInfo = nil
         }
 
-        // Only stream-copy codecs iOS Quick Look can decode in MP4; MP4 allows VP9, but
-        // AVPlayer plays it audio-only.
+        // Only codecs iOS Quick Look can play in MP4; MP4 allows VP9, but AVPlayer plays it audio-only.
         let nativeMP4Codecs: Set<String> = ["h264", "hevc", "av1", "libdav1d", "av01"]
         if PreviewPreferences.videoPreviewsEnabled,
             let codec = probedInfo?.codecName.lowercased(),
@@ -41,8 +39,7 @@ final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
             return QLPreviewReply(fileURL: mp4URL)
         }
 
-        // Fallback when previews are off or the codec can't play natively (VP9, MPEG-2, WMV):
-        // an HTML information card from the already-probed headers.
+        // Previews off or codec not playable natively (VP9, MPEG-2, WMV): fall back to an HTML info card.
         let html = Self.makeInfoHTML(url: url, info: probedInfo)
         let reply = QLPreviewReply(dataOfContentType: .html, contentSize: CGSize(width: 400, height: 420)) { _ in
             Data(html.utf8)
@@ -79,7 +76,7 @@ final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
         settings.subtitles = .none
         settings.hardware = hardware
 
-        // Try all audio first; fall back to video-only if a codec (e.g. TrueHD/DTS) isn't MP4-compatible.
+        // Try all audio first; fall back to video-only if audio (e.g. TrueHD/DTS) isn't MP4-compatible.
         do {
             settings.audio = .all
             let exporter = MediaExporter(source: url, output: outputURL, settings: settings)

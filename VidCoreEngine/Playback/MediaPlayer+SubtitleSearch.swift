@@ -199,7 +199,7 @@ extension MediaPlayer {
 
     @concurrent
     private static func checkEmbeddedBitmapReadCost(url: URL, streamIndex: Int) async -> SubtitleOCRReadCost {
-        guard let demuxer = try? NativeMatroskaDemuxing.makeDemuxer(url: url) else {
+        guard let demuxer = try? NativeDemuxing.makeDemuxer(url: url) else {
             return .slowScan(reason: "This track isn’t indexed; scanning the whole file may take a minute.")
         }
         defer { demuxer.close() }
@@ -217,7 +217,7 @@ extension MediaPlayer {
         titleID: String?,
         videoDuration: Double
     ) async throws -> [SubtitleFrame] {
-        let demuxer = try NativeMatroskaDemuxing.makeDemuxer(url: url, titleID: titleID)
+        let demuxer = try NativeDemuxing.makeDemuxer(url: url, titleID: titleID)
         defer { demuxer.close() }
 
         return try await withTaskCancellationHandler {
@@ -298,7 +298,7 @@ extension MediaPlayer {
         streamIndex: Int,
         titleID: String?
     ) async throws -> [SubtitleSearchCue] {
-        let demuxer = try NativeMatroskaDemuxing.makeDemuxer(url: url, titleID: titleID)
+        let demuxer = try NativeDemuxing.makeDemuxer(url: url, titleID: titleID)
         defer { demuxer.close() }
 
         return try await withTaskCancellationHandler {

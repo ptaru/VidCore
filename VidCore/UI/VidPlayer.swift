@@ -87,9 +87,10 @@ public struct VidPlayer<Overlay: View>: View {
 
     public var body: some View {
         ZStack {
-            Color.black
-
-            MetalVideoRenderer(player: player, pictureInPicture: pictureInPicture)
+            if (player.decoder?.selectedVideoStreamIndex ?? 0) >= 0 {
+                Color.black
+                MetalVideoRenderer(player: player, pictureInPicture: pictureInPicture)
+            }
 
             if pictureInPicture?.showsPlaceholder == true {
                 Label("Playing in Picture in Picture", systemImage: "pip")
@@ -267,7 +268,7 @@ extension VidPlayer {
             styleMask: [.titled, .closable, .resizable, .utilityWindow, .hudWindow, .nonactivatingPanel],
             backing: .buffered, defer: false
         )
-        panel.title = DebugPanelContent.title(for: player.sourceURL)
+        panel.title = PlayerDebugReport.panelTitle(for: player.sourceURL)
         panel.minSize = NSSize(width: 300, height: 240)
         // Closing must not release the window behind ARC's back.
         panel.isReleasedWhenClosed = false
@@ -280,7 +281,7 @@ extension VidPlayer {
                 player: player,
                 airPlay: airPlay,
                 onSourceChange: { [weak panel] url in
-                    panel?.title = DebugPanelContent.title(for: url)
+                    panel?.title = PlayerDebugReport.panelTitle(for: url)
                 }
             )
         )
@@ -299,8 +300,7 @@ extension VidPlayer {
         debugPanel = panel
     }
 
-    /// Puts the panel just right of the player window, or left if that runs off
-    /// screen, aligned with its top, so each player's panel sits by its video.
+    /// Places the panel beside the player window (left if right runs off screen), top-aligned with it.
     private static func place(_ panel: NSPanel, beside window: NSWindow?) {
         guard let window, let screen = window.screen ?? NSScreen.main else {
             panel.center()
@@ -403,103 +403,10 @@ private final class DebugPanelDelegate: NSObject, NSWindowDelegate {
     }
 }
 
-/// Player state captured when a section's copy button is clicked.
-private struct DebugSnapshot {
-    var frame: VideoFrame?
-    var videoInfo: VideoInfo?
-    var debugStats: PlayerDebugStats?
-    var selectedAudioTrackIndex: Int
-    var selectedSubtitleTrackIndex: Int
-    var playbackRate: Double
-    var currentTime: Double
-    var sourceURL: URL?
-    var airPlay: AirPlayDebugMetrics?
-
-    @MainActor init(_ player: MediaPlayer, airPlay: AirPlayDebugMetrics? = nil) {
-        sourceURL = player.sourceURL
-        self.airPlay = airPlay
-        frame = player.currentFrame
-        videoInfo = player.videoInfo
-        debugStats = player.debugStats
-        selectedAudioTrackIndex = player.selectedAudioTrackIndex
-        selectedSubtitleTrackIndex = player.selectedSubtitleTrackIndex
-        playbackRate = player.playbackRate
-        currentTime = player.currentTime
-    }
-
-    func reportText(for section: DebugSection) -> String {
-        var lines = [sourceURL.map { "\(section.title) — \($0.lastPathComponent)" } ?? section.title]
-        let info = videoInfo
-        let stats = debugStats
-        switch section {
-        case .pipeline:
-            if let info {
-                lines.append("Container: \(info.containerName)  Codec: \(info.codecName.uppercased())  \(info.isHardwareAccelerated ? "HW" : "SW")")
-            }
-            if let stats {
-                lines.append("Decoder: \(stats.decoderName)")
-                if !stats.renderPath.isEmpty { lines.append("Render Path: \(stats.renderPath)") }
-                let video = stats.videoPresentation
-                if !video.enhancement.isEmpty { lines.append("VideoToolbox: \(video.enhancement)") }
-                if !video.processingChain.isEmpty { lines.append("Processing: \(video.processingChain)") }
-                if video.renderGPUMilliseconds > 0 {
-                    let passes = video.passTimings.map { String(format: "%@ %.2f", $0.name, $0.milliseconds) }
-                    lines.append(String(format: "GPU Time: %.2f ms", video.renderGPUMilliseconds)
-                        + (passes.isEmpty ? "" : " (\(passes.joined(separator: ", ")))"))
-                }
-                if let peak = video.measuredPeakNits {
-                    lines.append(String(format: "Measured Peak: %.0f nits", peak))
-                }
-                if stats.displayPeakNits > 0 {
-                    lines.append(String(format: "Display Peak: %.0f nits", stats.displayPeakNits))
-                }
-                lines.append("Queues: packets \(stats.packetQueueCount)/\(stats.packetQueueMax) frames \(stats.frameQueueCount)/\(stats.frameQueueMax)  Dropped: \(stats.droppedFrames)")
-            }
-            if let frame {
-                lines.append(String(format: "PTS: %.3fs  Clock: %.3fs  Rate: %.2fx", frame.presentationTime, currentTime, playbackRate))
-            }
-        case .video:
-            if let info {
-                lines.append(String(format: "Video: %dx%d @ %.3f fps", info.width, info.height, info.frameRate))
-                lines.append("Color: transfer=\(info.transferFunctionName)(\(info.colorTransfer)) primaries=\(info.colorPrimariesName)(\(info.colorPrimaries)) matrix=\(info.colorSpaceName)(\(info.colorSpace)) range=\(info.colorRangeName)(\(info.colorRange)) \(info.bitsPerComponent)-bit")
-                if let dovi = info.doviProfile, info.isDolbyVision {
-                    lines.append("Dolby Vision: Profile \(dovi)")
-                }
-            }
-            if let video = stats?.videoPresentation {
-                var scan = "Scan: field order=\(video.fieldOrder) interlaced=\(video.isInterlaced) deinterlace=\(video.deinterlaceMode.rawValue)"
-                if video.isSoftTelecine { scan += " soft-telecine" }
-                if video.isHardTelecine { scan += " hard-telecine" }
-                if let combing = video.combingAverage { scan += String(format: " combing=%.2f%%", combing * 100) }
-                lines.append(scan)
-            }
-        case .audio:
-            if let stats { lines.append("Audio backend: \(stats.audioBackend)") }
-            if let info {
-                for (index, track) in info.audioTracks.enumerated() {
-                    lines.append("Audio \(index + 1)\(index == selectedAudioTrackIndex ? " *" : ""): \(track.displayName)")
-                }
-                for (index, track) in info.subtitleTracks.enumerated() {
-                    lines.append("Subtitle \(index + 1)\(index == selectedSubtitleTrackIndex ? " *" : ""): \(track.detailedName)")
-                }
-            }
-        case .airPlay:
-            lines += AirPlayDebugMetrics.reportLines(airPlay)
-        }
-        return lines.joined(separator: "\n")
-    }
-}
-
 private struct DebugPanelContent: View {
     let player: MediaPlayer
     let airPlay: AirPlayController?
     let onSourceChange: (URL?) -> Void
-
-    /// Names the file so panels from several players can be told apart.
-    static func title(for url: URL?) -> String {
-        guard let url else { return "Statistics" }
-        return "Statistics — \(url.lastPathComponent)"
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -513,19 +420,16 @@ private struct DebugPanelContent: View {
                     playbackRate: player.playbackRate,
                     currentTime: player.currentTime,
                     onCopySection: { section in
-                        let snapshot = DebugSnapshot(player, airPlay: airPlay?.debugMetrics)
+                        let snapshot = PlayerDebugSnapshot(player: player, airPlay: airPlay?.debugMetrics)
                         let pasteboard = NSPasteboard.general
                         pasteboard.clearContents()
                         pasteboard.setString(snapshot.reportText(for: section), forType: .string)
                     },
-                    sections: DebugSection.allCases.filter { $0 != .airPlay || airPlay?.isActive == true },
+                    sections: PlayerDebugReport.sections(airPlayActive: airPlay?.isActive == true),
                     airPlay: airPlay?.debugMetrics
                 )
             } else {
-                Text("No frame")
-                    .font(.system(size: 11, design: .monospaced))
-                    .padding(12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                PlayerDebugNoFrameView()
             }
         }
         .onChange(of: player.sourceURL) { _, url in
@@ -570,8 +474,8 @@ private struct WindowDragSurface: NSViewRepresentable {
     }
 }
 
-/// The drag surface covers the transparent title bar, so it receives the title bar's
-/// double-clicks; apply the system's title bar double-click action for them.
+/// Covers the transparent title bar, so it receives title bar double-clicks; apply the system's double-click
+/// action for them.
 @MainActor
 enum TitlebarDoubleClick {
     static func isInTitlebar(window: NSWindow? = nil) -> Bool {

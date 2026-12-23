@@ -16,7 +16,7 @@ struct AVFrame;
 - (int)receiveFrame:(struct AVFrame *)frame;
 - (CVPixelBufferRef)takeMetalPicture CF_RETURNS_RETAINED;
 - (void)flush;
-/// For scrubbing: disables frame threading, whose pipeline holds pictures back. Takes
-/// effect at the next `flush`, which reopens without losing references.
+/// Scrubbing: disables frame threading (holds pictures back); takes effect at next `flush`, reopening without
+/// losing references.
 @property(nonatomic) BOOL lowLatency;
 @end

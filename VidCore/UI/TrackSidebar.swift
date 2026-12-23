@@ -2,14 +2,18 @@ import AppKit
 import SwiftUI
 import VidCoreEngine
 
-/// Trailing sidebar for selecting video, audio, and subtitle tracks and adjusting them
-/// without dismissing playback or crowding the transport bar.
 struct TrackSidebar: View {
     @Bindable var viewModel: PlayerViewModel
     let isFloating: Bool
     @Binding var width: Double
     let onClose: () -> Void
-    @AppStorage(Preferences.Key.trackSidebarTab) private var selectedTab = TrackSidebarTab.video
+    @AppStorage(Preferences.Key.trackSidebarTab) private var videoTab = TrackSidebarTab.video
+    @AppStorage(Preferences.Key.audioTrackSidebarTab) private var audioTab = TrackSidebarTab.audio
+
+    private var selectedTab: TrackSidebarTab { viewModel.isAudioOnly ? audioTab : videoTab }
+    private var selectedTabBinding: Binding<TrackSidebarTab> {
+        viewModel.isAudioOnly ? $audioTab : $videoTab
+    }
 
     var body: some View {
         PlayerSidebarContainer(isFloating: isFloating, width: $width) {
@@ -22,7 +26,7 @@ struct TrackSidebar: View {
                 case .audio:
                     AnyView(AudioSidebarTab(viewModel: viewModel).environment(\.colorScheme, .dark))
                 case .subtitles:
-                    AnyView(SubtitleSidebarTab(viewModel: viewModel).environment(\.colorScheme, .dark))
+                    AnyView(SubtitleOrLyricsTab(viewModel: viewModel).environment(\.colorScheme, .dark))
                 }
             }
             .id(viewModel.identity)
@@ -30,9 +34,9 @@ struct TrackSidebar: View {
     }
 
     private var header: some View {
-        let picker = Picker("Track Category", selection: $selectedTab) {
+        let picker = Picker("Track Category", selection: selectedTabBinding) {
             ForEach(TrackSidebarTab.allCases, id: \.self) { tab in
-                Text(tab.rawValue).tag(tab)
+                Text(tab == .subtitles && viewModel.isAudioOnly ? "Lyrics" : tab.rawValue).tag(tab)
             }
         }
         return HStack(spacing: 6) {
@@ -54,120 +58,49 @@ struct TrackSidebar: View {
 }
 
 private struct VideoSidebarTab: View {
-    @Bindable var viewModel: PlayerViewModel
-
-    private var fallbackBadge: (trackID: Int, reason: DolbyVisionFallbackReason)? {
-        let tracks = viewModel.videoTracks
-        let selectedIndex = viewModel.selectedVideoTrackIndex
-        guard let reason = viewModel.dolbyVisionFallback, tracks.indices.contains(selectedIndex) else { return nil }
-        let selected = tracks[selectedIndex]
-        guard selected.doviProfile > 0, !selected.usesBaseLayer else { return nil }
-
-        let metalTrack = tracks.first { $0.streamIndex == selected.streamIndex && $0.usesBaseLayer }
-        return ((metalTrack ?? selected).id, reason)
-    }
+    let viewModel: PlayerViewModel
 
     var body: some View {
-        @Bindable var player = viewModel.player
-        let badge = fallbackBadge
-
-        NavigationStack {
-            Form {
-                if !viewModel.videoTracks.isEmpty {
-                    Section("Tracks") {
-                        ForEach(Array(viewModel.videoTracks.enumerated()), id: \.element.id) { index, track in
-                            VideoTrackRow(
-                                track: track,
-                                index: index,
-                                isSelected: index == viewModel.selectedVideoTrackIndex,
-                                fallback: badge?.trackID == track.id ? badge?.reason : nil,
-                                inForm: true,
-                                action: {
-                                    Task { await viewModel.selectVideoTrack(at: index) }
-                                }
-                            )
-                            .disabled(viewModel.isSwitchingVideoTrack)
-                        }
-                    }
+        // Decided here rather than in `TrackSidebar`, since panels are cached across files.
+        if viewModel.isAudioOnly {
+            ContentUnavailableView("No Video Tracks", systemImage: "film")
+        } else {
+            NavigationStack {
+                Form {
+                    VideoTrackFormSections(viewModel: viewModel)
                 }
-
-                VideoAdjustmentsControls(
-                    picture: $player.pictureAdjustments,
-                    geometry: $player.geometryOverrides,
-                    effectiveGeometry: player.effectiveDisplayGeometry,
-                    hasBlackBarMetadata: player.hasBlackBarMetadata
-                )
-
-                VideoProcessingFormSections(player: player, viewModel: viewModel)
+                .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
         }
     }
 }
 
 private struct AudioSidebarTab: View {
-    @Bindable var viewModel: PlayerViewModel
+    let viewModel: PlayerViewModel
 
     var body: some View {
-        let hasOffset = viewModel.externalAudioOffset != nil
-        let isTimingZero = viewModel.audioDelay == 0 && (viewModel.externalAudioOffset ?? 0) == 0
-
         Form {
-            Section("Tracks") {
-                if viewModel.audioTracks.isEmpty {
-                    Text("No Audio Tracks")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(Array(viewModel.audioTracks.enumerated()), id: \.element.id) { index, track in
-                        AudioTrackRow(
-                            track: track,
-                            index: index,
-                            isSelected: index == viewModel.selectedAudioTrackIndex,
-                            inForm: true,
-                            action: {
-                                Task { await viewModel.selectAudioTrack(at: index) }
-                            }
-                        )
-                    }
-                }
-            }
-
-            Section {
-                Button {
-                    Task { await viewModel.openExternalAudioFiles() }
-                } label: {
-                    Label("Add Audio File…", systemImage: "plus.circle")
-                }
-                .disabled(!viewModel.player.canSwitchTracks)
-            }
-
-            Section("Timing") {
-                FormDelayRow(
-                    title: "Audio Delay",
-                    delay: $viewModel.audioDelay,
-                    step: 0.05,
-                    adjust: viewModel.adjustAudioDelay(by:)
-                )
-                if hasOffset {
-                    FormDelayRow(
-                        title: "External Audio Offset",
-                        delay: viewModel.externalAudioOffsetBinding,
-                        step: 0.1,
-                        adjust: viewModel.adjustExternalAudioOffset(by:)
-                    )
-                }
-                Button("Reset Timing") {
-                    viewModel.audioDelay = 0
-                    if hasOffset {
-                        viewModel.externalAudioOffsetBinding.wrappedValue = 0
-                    }
-                }
-                .disabled(isTimingZero)
-            }
+            AudioTrackFormSections(viewModel: viewModel)
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
+    }
+}
+
+/// Audio-only files get the lyrics form in place of subtitles, as on iOS; panels are cached, so the choice is
+/// made here.
+private struct SubtitleOrLyricsTab: View {
+    let viewModel: PlayerViewModel
+
+    var body: some View {
+        if viewModel.isAudioOnly {
+            LyricsSourcesForm(lyrics: viewModel.lyrics, track: viewModel.lyricsTrack, duration: viewModel.duration)
+                .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
+        } else {
+            SubtitleSidebarTab(viewModel: viewModel)
+        }
     }
 }
 
@@ -214,86 +147,12 @@ private struct SubtitleSidebarTab: View {
 }
 
 private struct SubtitleRoleForm: View {
-    @Bindable var viewModel: PlayerViewModel
+    let viewModel: PlayerViewModel
     let secondary: Bool
 
     var body: some View {
-        @Bindable var player = viewModel.player
-        let selected = secondary ? player.selectedSecondarySubtitleTrackIndex : player.selectedSubtitleTrackIndex
-        let other = secondary ? player.selectedSubtitleTrackIndex : player.selectedSecondarySubtitleTrackIndex
-        let scope = player.subtitleTracks.indices.contains(selected)
-            ? player.subtitleTracks[selected].customizationScope
-            : .full
-        let delayBinding = secondary ? $player.secondarySubtitleDelay : $player.subtitleDelay
-
         Form {
-            Section("Tracks") {
-                SubtitleRow(track: nil, index: -1, isSelected: selected == -1, inForm: true) {
-                    Task { await viewModel.selectSubtitleTrack(at: -1, secondary: secondary) }
-                }
-
-                ForEach(Array(player.subtitleTracks.enumerated()), id: \.element.id) { index, track in
-                    SubtitleRow(track: track, index: index, isSelected: selected == index, inForm: true) {
-                        Task { await viewModel.selectSubtitleTrack(at: index, secondary: secondary) }
-                    }
-                    .disabled(index == other)
-                }
-            }
-
-            Section {
-                Button { [secondary] in
-                    Task { await viewModel.openExternalSubtitleFiles(secondary: secondary) }
-                } label: {
-                    Label("Add Subtitle File…", systemImage: "plus.circle")
-                }
-                .disabled(!player.canSwitchTracks || player.isLoadingExternalSubtitles)
-
-                Button { [secondary] in
-                    Task { await viewModel.openExternalSubtitleFolder(secondary: secondary) }
-                } label: {
-                    Label("Find Subtitles in Video Folder…", systemImage: "folder")
-                }
-                .disabled(!player.canSwitchTracks || player.isLoadingExternalSubtitles)
-
-                if !secondary {
-                    if player.isGeneratingSubtitles {
-                        Button {
-                            player.cancelSubtitleGeneration()
-                        } label: {
-                            Label("Stop Generating Subtitles", systemImage: "stop.circle")
-                        }
-                    } else {
-                        Button {
-                            SpeechSubtitleSettings.generate(with: player)
-                        } label: {
-                            Label("Generate Subtitles from Speech", systemImage: "waveform.circle")
-                        }
-                        .disabled(!player.canGenerateSubtitles)
-                    }
-                }
-            }
-
-            Section("Timing") {
-                FormDelayRow(
-                    title: "Subtitle Delay",
-                    delay: delayBinding,
-                    step: 0.1,
-                    adjust: { [secondary] delta in viewModel.adjustSubtitleDelay(by: delta, secondary: secondary) }
-                )
-                Button("Reset Delay") {
-                    delayBinding.wrappedValue = 0
-                }
-                .disabled(delayBinding.wrappedValue == 0)
-            }
-
-            Section("Appearance") {
-                SubtitleAppearanceControls(
-                    appearance: secondary ? $player.secondarySubtitleAppearance : $player.subtitleAppearance,
-                    defaultPosition: secondary ? 1 : 0,
-                    inForm: true,
-                    scope: scope
-                )
-            }
+            SubtitleTrackFormSections(viewModel: viewModel, secondary: secondary)
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
@@ -301,39 +160,8 @@ private struct SubtitleRoleForm: View {
     }
 }
 
-/// Compact delay row for grouped `Form` timing sections.
-private struct FormDelayRow: View {
-    let title: String
-    @Binding var delay: Double
-    let step: Double
-    let adjust: (Double) -> Void
-
-    var body: some View {
-        let formattedDelay = formatPlaybackDelay(delay)
-        LabeledContent(title) {
-            HStack(spacing: 8) {
-                Text(formattedDelay)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                Stepper {
-                    EmptyView()
-                } onIncrement: {
-                    adjust(step)
-                } onDecrement: {
-                    adjust(-step)
-                }
-                .labelsHidden()
-                .accessibilityLabel(title)
-                .accessibilityValue(formattedDelay)
-            }
-        }
-    }
-}
-
-/// Hosts each tab in its own `NSHostingView` and switches by hiding the others.
-/// Only the visible tab is built synchronously; the rest pre-warm after open so tab switches
-/// don't stall the Liquid Glass animation. Tab content must observe state via `@Observable`
-/// or `@Binding`, as `rootView` is built once per key.
+/// Hosts tabs in `NSHostingView` and hides others; visible tab builds now, rest pre-warm after open. Tab
+/// content needs `@Observable`/`@Binding`.
 struct PanelHost<Key: Hashable>: NSViewRepresentable {
     let shown: Key
     let preload: [Key]

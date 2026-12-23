@@ -26,17 +26,13 @@ public struct PlayerDebugStats: Sendable {
     public var videoBitrate: Double?
     public var audioBitrate: Double?
     public var lastSeek: SeekTiming?
-    /// The latest picture-surface gesture, kept after it ends.
+    /// Latest picture-surface gesture, kept after it ends.
     public var surfaceScrub: SurfaceScrubStatistics?
 }
 
 public struct SurfaceScrubStatistics: Sendable, Equatable {
     /// Signed film seconds per second, smoothed.
     public var speed: Double
-    /// The speed limit from the measured decoding rate.
-    public var limit: Double
-    /// Whether the position is waiting for decoded pictures.
-    public var held: Bool
     /// Film seconds a glide still has to travel.
     public var glide: Double?
 }

@@ -320,7 +320,8 @@ actor AirPlayHLSStream: AirPlayStreamSource {
                 try primeFault?()
                 try await stream.prime(index: firstIndex, warmsFallback: configuration.warmsEncodedFallback)
             } catch {
-                // Outer catch releases each rendition's claim once; stopping here would double-release and could stop a rendition shared with the previous stream.
+                // Outer catch releases each rendition's claim once; stopping here double-releases and may
+                // stop a shared rendition.
                 await stream.cancelBackgroundWork()
                 throw error
             }
@@ -352,7 +353,7 @@ actor AirPlayHLSStream: AirPlayStreamSource {
     private static func offeredSubtitleTracks(_ tracks: [AirPlaySubtitleTrack], sourceURL: URL) -> [AirPlaySubtitleTrack] {
         let candidates = tracks.filter { !$0.info.isBitmap }
         guard candidates.contains(where: { $0.cues == nil }) else { return candidates }
-        let demuxer = try? NativeMatroskaDemuxing.makeDemuxer(url: sourceURL)
+        let demuxer = try? NativeDemuxing.makeDemuxer(url: sourceURL)
         return candidates.filter { track in
             if let cues = track.cues { return !cues.isEmpty }
             guard demuxer?.isSubtitleStreamIndexed(Int32(track.info.streamIndex)) == true else {
@@ -426,8 +427,8 @@ actor AirPlayHLSStream: AirPlayStreamSource {
         _ = try await (primedVideo, primedAudio)
     }
 
-    /// With a stream copy first, warms the first re-encoded variant's segment in the background so receivers rejecting the copy
-    /// don't stall into stepping down; uncalled variants shut down when idle.
+    /// Warms first re-encoded variant's segment beside a stream copy so rejecting receivers don't stall; idle
+    /// variants shut down.
     private func startFallbackWarmUp(index: Int) {
         guard fallbackWarmUp == nil, info.primary.isStreamCopy,
               let fallback = info.videoVariants.first(where: { !$0.isStreamCopy }),
@@ -477,8 +478,8 @@ actor AirPlayHLSStream: AirPlayStreamSource {
         let playlists: [String: Data]
     }
 
-    /// This stream's video for a replacement with equal `key` and `windows`, each rendition claimed for it; nil otherwise.
-    /// Both streams serve the renditions until each releases its claim.
+    /// This stream's video for equal `key`/`windows`, each rendition claimed for it; both streams serve until
+    /// claims release.
     func sharedVideo(for key: VideoKey, windows: [AirPlaySegmentWindow]) async -> SharedVideo? {
         guard key == videoKey, windows == self.windows else { return nil }
         let shared = order.compactMap { renditions[$0] }.filter { $0.kind == .video || $0.kind == .iFrames }
@@ -514,7 +515,6 @@ actor AirPlayHLSStream: AirPlayStreamSource {
         }
     }
 
-    /// Whether `rendition` is the active video variant or audio rendition.
     private func isInUse(_ rendition: AirPlayHLSRendition) -> Bool {
         switch rendition.kind {
         case .video: rendition.id == activeVideoID

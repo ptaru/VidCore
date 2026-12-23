@@ -1,5 +1,5 @@
-// Player windows are AppKit windows rather than SwiftUI `WindowGroup`, whose controller
-// answers `newWindowForTab:` with a New Tab button that opens an empty player.
+// AppKit windows, not SwiftUI WindowGroup: its controller answers newWindowForTab: with a New Tab button that
+// opens an empty player.
 
 import AppKit
 import MediaCore
@@ -62,7 +62,6 @@ final class PlayerWindowContext {
     /// True while the previous item's picture stays up for the next one (for `--playlist-test`).
     var isHandingOver = false
 
-    /// Replaces the playlist with `expanded` and plays the first item.
     func replace(with expanded: PlaylistLoader.Expanded) {
         guard let first = setPlaylist(expanded) else { return }
         load(first.url)
@@ -71,12 +70,7 @@ final class PlayerWindowContext {
     /// Fills the playlist without loading; for a new window, whose view loads `url` itself.
     @discardableResult
     func setPlaylist(_ expanded: PlaylistLoader.Expanded) -> Playlist.Item? {
-        let items = expanded.entries.map { Playlist.Item(url: $0.location, title: $0.title, duration: $0.duration) }
-        guard let first = items.first else { return nil }
-        for url in expanded.scopedURLs { playlist.holdAccess(to: url) }
-        playlist.reset(items, name: expanded.name)
-        playlist.fileURL = expanded.playlistFile
-        return first
+        playlist.replace(with: expanded)
     }
 }
 
@@ -85,13 +79,11 @@ final class PlayerWindowContext {
 final class PlayerWindows {
     static let shared = PlayerWindows()
 
-    /// Player in the main window for menu commands; nil while another app window is main.
-    /// Main rather than key: menus, popovers and panels take key but never main. Key changes
-    /// and app activation are also followed (inactive windows post no `didBecomeMain`).
+    /// Player in the main window for menu commands; uses main, not key (menus/popovers take key), and also
+    /// follows key changes and activation.
     private(set) var activeViewModel: PlayerViewModel?
     /// The main player window's playlist, including an empty New Playlist window with no player yet.
     private(set) var activePlaylist: Playlist?
-    /// The main player window's context.
     private(set) var activeContext: PlayerWindowContext?
 
     @ObservationIgnored private var controllers: [PlayerWindowController] = []
@@ -141,7 +133,6 @@ final class PlayerWindows {
     var hasWindows: Bool { !controllers.isEmpty || pendingOpens > 0 }
     @ObservationIgnored private var pendingOpens = 0
 
-    /// Opens files, folders or playlist files; several files make one playlist when Settings say so.
     func open(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         if urls.count > 1 && !Preferences.opensFilesAsPlaylist {
@@ -188,7 +179,6 @@ final class PlayerWindows {
         return controller.window
     }
 
-    /// A window with an empty playlist, open in its sidebar, to drop or add files into.
     func openEmptyPlaylist() {
         let controller = makeController(url: nil)
         controller.context.playlist.isSidebarVisible = true
@@ -250,9 +240,8 @@ final class PlayerWindows {
         }
     }
 
-    /// A dragged tab gets a private tear-off window, while windows it passes over see no drag
-    /// events and tab-bar presses never reach event monitors. While players exist and the app
-    /// is active, watch for that window and show every player's controls with it.
+    /// A dragged tab gets a private tear-off window that posts no drag events or tab-bar presses; watch for
+    /// it and show every player's controls with it.
     private func updateTabDragWatch() {
         if controllers.isEmpty || !NSApp.isActive {
             dragWatch?.invalidate()
@@ -350,7 +339,6 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         window?.representedURL = url.isFileURL ? url : nil
     }
 
-    /// Asks macOS to save the window's state again when its playlist changes.
     private func observePlaylist() {
         withObservationTracking {
             let playlist = context.playlist
@@ -382,8 +370,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    /// Set while a pinned sidebar sits beside the video: live resizing keeps the video area, not
-    /// the whole window, at the video's aspect ratio (`contentAspectRatio` cannot leave room).
+    /// While a pinned sidebar is beside the video, live resizing keeps the video area at aspect ratio
+    /// (`contentAspectRatio` can't leave room).
     var videoAspectLock: (ratio: Double, inset: CGFloat)?
     /// Which side leads the current live resize; nil until the drag first changes the size.
     private var resizeLeadsWithWidth: Bool?
@@ -398,8 +386,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         let proposed = sender.contentRect(forFrameRect: NSRect(origin: .zero, size: frameSize)).size
         let current = sender.contentRect(forFrameRect: sender.frame).size
         var video = NSSize(width: proposed.width - lock.inset, height: proposed.height)
-        // The first change in a drag picks the leading side for the whole drag: deciding per event
-        // flips whenever a corner drag moves along one axis only, which makes the window twitch.
+        // First change in a drag picks the leading side for the whole drag; deciding per event flips on
+        // one-axis corner drags and twitches.
         if resizeLeadsWithWidth == nil, proposed != current {
             resizeLeadsWithWidth = proposed.width != current.width
         }
@@ -433,7 +421,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         let alert = NSAlert()
         alert.messageText = "Do you want to save the changes made to “\(viewModel.url.lastPathComponent)”?"
-        alert.informativeText = "Your changes will be lost if you don’t save them. The original file is never modified."
+        alert.informativeText = "The original file is never modified."
         alert.addButton(withTitle: "Save…")
         alert.addButton(withTitle: "Cancel")
         let dontSave = alert.addButton(withTitle: "Don’t Save")

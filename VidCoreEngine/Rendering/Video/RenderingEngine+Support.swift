@@ -70,8 +70,8 @@ extension RenderingEngine {
         return true
     }
 
-    /// Pixels the whole source picture covers when drawn: the quad's two texture axes
-    /// through the vertex transform and viewport. Rotation swaps them; zoom grows them.
+    /// Pixels the whole source picture covers when drawn: the quad's two texture axes through the vertex
+    /// transform and viewport. Rotation swaps them; zoom grows them.
     static func drawnSize(
         _ geometry: VideoDisplayGeometry, aspect: Double, target: RenderTarget,
         crop: SIMD4<Float> = BlackBarDetector.uncropped
@@ -90,8 +90,8 @@ extension RenderingEngine {
                 pointScale: target.pointScale, framing: target.framing)
             viewport = SIMD2(fitted.width, fitted.height)
         }
-        // A unit step along a quad axis moves (W·a, H·c) pixels for the texture's width.
-        // A crop shows part of the source across the quad, so the whole source is larger.
+        // A unit step along a quad axis moves (W·a, H·c) pixels; a crop shows part of the source, so the
+        // whole source is larger.
         let width = hypot(viewport.x * Double(transform.x), viewport.y * Double(transform.z)) / Double(crop.z)
         let height = hypot(viewport.x * Double(transform.y), viewport.y * Double(transform.w)) / Double(crop.w)
         guard width.isFinite, height.isFinite else { return .zero }
@@ -144,13 +144,13 @@ extension RenderingEngine {
         return state
     }
 
-    /// Generates a deterministic 64×64 tileable high-pass blue-noise texture (ranked onto
-    /// [0, 1]) for visually uniform dithering.
+    /// Generates a deterministic 64×64 tileable high-pass blue-noise texture (ranked onto [0, 1]) for uniform
+    /// dithering.
     static func makeBlueNoiseTexture(device: MTLDevice) -> MTLTexture? {
         let size = 64
         let count = size * size
-        // Start with a pseudo-random field, then apply 3 iterations of toroidal Gaussian
-        // high-pass ranking to push energy into high frequencies.
+        // Start with a pseudo-random field, then 3 iterations of toroidal Gaussian high-pass ranking to push
+        // energy to high frequencies.
         var field = [Float](repeating: 0, count: count)
         var state: UInt64 = 0x9E3779B97F4A7C15
         for i in 0..<count {

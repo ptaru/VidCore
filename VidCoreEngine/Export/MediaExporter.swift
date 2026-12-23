@@ -2,21 +2,18 @@ import Foundation
 import MediaCore
 import os
 
-/// Exports a range through VidCore's renderer: encoded with VideoToolbox into MP4, QuickTime
-/// or Matroska with copied audio/subtitles, stream-copied, or as animated GIF.
-/// Runs playback's renderer, processing and Dolby Vision reconstruction display-free at full speed.
+/// Exports a range through VidCore's renderer (VideoToolbox MP4/MOV/MKV, stream copy or GIF), running
+/// playback's processing and Dolby Vision reconstruction display-free at full speed.
 public actor MediaExporter {
     static let logger = Logger(subsystem: "VidCore", category: "Export")
     /// Frames decoded ahead, so neural predictions overlap the draw.
     static let lookahead = 3
 
     let sourceURL: URL
-    /// Where the finished export goes. Nothing is written here until the export has
-    /// succeeded; a file already there is replaced only then.
+    /// Final export path: written only after success; an existing file is replaced only then.
     let outputURL: URL
     let settings: ExportSettings
-    /// The file the export writes while it runs: a new file in a staging directory on the
-    /// output's volume, which only this export owns.
+    /// Temporary output in a staging directory on the output's volume, owned only by this export.
     private(set) var writeURL: URL
     var pictures = 0
     /// Pictures each processing stage was applied to, by the stage's name.
@@ -32,9 +29,8 @@ public actor MediaExporter {
         self.settings = settings
     }
 
-    /// Sequential runs start afresh. Overlapping calls throw `ExportError.alreadyRunning`.
-    /// Runs the export to completion; cancellation throws `CancellationError`. Output is staged
-    /// and moved over `outputURL` only on success, so failures never touch or leave a partial file.
+    /// Sequential runs start afresh; overlapping calls throw `ExportError.alreadyRunning`. Cancellation
+    /// throws `CancellationError`; output is replaced only on success, so failures leave no partial file.
     @discardableResult
     public func run(progress: @escaping @Sendable (ExportProgress) -> Void) async throws -> ExportOutcome {
         // Actor isolation permits another call while rendering or encoding awaits.
@@ -88,8 +84,7 @@ public actor MediaExporter {
             throw error
         }
         defer { decoder.close() }
-        // Source properties (size, colour, frame rate, Dolby Vision) come from the exported
-        // stream, which must be the one asked for.
+        // Source properties come from the exported stream, which must be the one requested.
         if let requested = settings.videoStreamIndex, decoder.selectedVideoStreamIndex != requested {
             throw ExportError.videoStreamUnavailable(requested)
         }
@@ -247,8 +242,7 @@ public actor MediaExporter {
         decoder.videoInfo.displayGeometry(overrides: settings.geometry)
     }
 
-    /// Makes the renderer and readies requested shaders, LUTs and the neural model. Unlike
-    /// playback (which draws without them until ready), any failure throws here before a file is written.
+    /// Makes the renderer and readies shaders/LUT/model; failures throw before any file is written.
     func makeRenderer(
         plan: ExportVideoPlan, decoder: MediaDecoder, progress: @Sendable (ExportProgress) -> Void
     ) async throws -> ExportFrameRenderer {

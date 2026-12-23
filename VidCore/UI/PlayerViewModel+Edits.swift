@@ -48,7 +48,6 @@ extension PlayerViewModel {
         undoManager.setActionName(actionName)
     }
 
-    /// Applies `edits` for Undo/Redo and registers the way back.
     private func restoreEdits(_ edits: PlayerEdits, actionName: String) {
         editCommitTask?.cancel()
         editCommitTask = nil
@@ -87,8 +86,7 @@ extension PlayerViewModel {
         undoManager?.removeAllActions(withTarget: self)
     }
 
-    /// Moves the saved, loaded and newest-undo snapshots with a defaults change, so options
-    /// taken from Settings don't count as edits.
+    /// Moves saved, loaded and newest-undo snapshots with a defaults change, so Settings options don't count as edits.
     func shiftEditSnapshots(from old: AppliedDefaults, to new: AppliedDefaults) {
         func editableProcessing(_ processing: VideoProcessingSettings) -> VideoProcessingSettings {
             var picture = VideoPictureAdjustments()
@@ -113,7 +111,7 @@ extension PlayerViewModel {
         guard warnsAboutEdits else { return true }
         let alert = NSAlert()
         alert.messageText = "Discard your changes to “\(url.lastPathComponent)”?"
-        alert.informativeText = "Your trim and picture changes will be lost by \(action). Save first to keep them."
+        alert.informativeText = "Your trim and picture changes will be lost by \(action)."
         alert.addButton(withTitle: "Cancel")
         let discard = alert.addButton(withTitle: "Discard Changes")
         discard.hasDestructiveAction = true
@@ -134,8 +132,8 @@ extension PlayerViewModel {
 
     var canSave: Bool { isEdited && canExport }
 
-    /// Saves edits to a new file then marks them saved. Trim with rotation/flips is stream-copied;
-    /// other picture changes open export options to re-encode. `completion` gets success.
+    /// Saves edits to a new file; trim with rotation/flips stream-copies, other picture changes open export
+    /// options. `completion` gets success.
     func save(window: NSWindow?, completion: ((Bool) -> Void)? = nil) {
         guard !didCleanup, canSave, !isTrimming else {
             completion?(false)

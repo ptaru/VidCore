@@ -2,8 +2,7 @@ import Foundation
 import VidCoreEngine
 import SwiftUI
 
-// The shared disc controller and Now Playing commands use the same view-model
-// surface on both platforms. The phone session owns the current document.
+// Shared disc controller/Now Playing view-model surface; PhoneSession owns the current document.
 typealias PlayerViewModel = PhoneSession
 
 extension PhoneSession {
@@ -11,31 +10,9 @@ extension PhoneSession {
     var didCleanup: Bool { file == nil }
     var selectedTitleID: String? { player.decoder?.selectedTitleID }
     var currentTime: Double { airPlay.isActive ? airPlay.currentTime : player.currentTime }
+    var displayedTime: Double { pendingSkipTarget ?? currentTime }
     var duration: Double { player.duration }
     var videoInfo: VideoInfo? { player.videoInfo }
-    var volume: Double {
-        get { player.volume }
-        set {
-            let clamped = max(0, min(newValue, 1))
-            player.volume = clamped
-            airPlay.setVolume(clamped)
-            Preferences.recordVolume(clamped)
-        }
-    }
-    var volumeSlider: Double {
-        get { VolumeCurve.slider(fromGain: player.volume) }
-        set { volume = VolumeCurve.gain(fromSlider: newValue) }
-    }
-    func toggleMute() {
-        let key = ObjectIdentifier(self)
-        if player.volume > 0 {
-            PhoneVolumeMemory.preMuteSlider[key] = volumeSlider
-            volume = 0
-        } else {
-            let restore = PhoneVolumeMemory.preMuteSlider.removeValue(forKey: key) ?? 1.0
-            volumeSlider = restore > 0 ? restore : 1.0
-        }
-    }
     var playbackState: PlaybackState { player.state }
     var playbackRate: Double {
         get { airPlay.isActive ? airPlay.playbackRate : player.playbackRate }
@@ -181,33 +158,32 @@ struct DiscOverlay: View {
     }
 }
 
-/// Disc glass notice: refusal, failure with retry, or continue-title prompt.
 struct DiscNoticeCapsule: View {
     let session: PhoneSession
 
     var body: some View {
         if let notice = session.discMenu.notice {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    icon(for: notice.kind)
-                    text(for: notice)
-                    actions(for: notice)
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .top, spacing: 8) {
+            PlayerNoticePill(maxWidth: 360) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
                         icon(for: notice.kind)
                         text(for: notice)
-                    }
-                    HStack(spacing: 8) {
-                        Spacer(minLength: 0)
                         actions(for: notice)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .top, spacing: 8) {
+                            icon(for: notice.kind)
+                            text(for: notice)
+                        }
+                        HStack(spacing: 8) {
+                            Spacer(minLength: 0)
+                            actions(for: notice)
+                        }
                     }
                 }
             }
-            .padding(.horizontal, 12).padding(.vertical, 7)
-            .playbackControlBackground(in: Capsule())
-            .frame(maxWidth: 360)
-            .frame(maxHeight: .infinity, alignment: .top).padding(.top, 54)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .padding(.top, PlayerControlsMetrics.topOverlayInset)
             .transition(.opacity)
         }
     }
@@ -228,18 +204,12 @@ struct DiscNoticeCapsule: View {
     }
 
     private func text(for notice: DiscNotice) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(notice.title)
-                .font(.caption.weight(.semibold))
-                .lineLimit(2)
-            if let detail = notice.detail {
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-                    .multilineTextAlignment(.leading)
-            }
-        }
+        PlayerNoticeText(
+            title: notice.title,
+            detail: notice.detail,
+            detailLines: 3,
+            titleLines: 2
+        )
         .fixedSize(horizontal: false, vertical: true)
         .layoutPriority(1)
     }
@@ -250,20 +220,16 @@ struct DiscNoticeCapsule: View {
             case .refused:
                 closeButton("Dismiss")
             case .failure:
-                Button("Restart Disc") {
+                PlayerNoticeActionButton("Restart Disc") {
                     session.discMenu.dismissNotice()
                     Task { await session.discMenu.restart(for: session) }
                 }
-                .font(.caption.weight(.semibold))
-                .buttonStyle(.borderless)
                 closeButton("Dismiss")
             case .continueTitle(let id, _):
-                Button("Continue") {
+                PlayerNoticeActionButton("Continue") {
                     session.discMenu.dismissNotice()
                     Task { await session.selectDiscTitle(id) }
                 }
-                .font(.caption.weight(.semibold))
-                .buttonStyle(.borderless)
                 closeButton("Stay in menu")
             }
         }
@@ -271,11 +237,8 @@ struct DiscNoticeCapsule: View {
     }
 
     private func closeButton(_ label: String) -> some View {
-        Button { session.discMenu.dismissNotice() } label: {
-            Image(systemName: "xmark")
-                .font(.caption.weight(.semibold))
+        PlayerNoticeDismissButton(label: label) {
+            session.discMenu.dismissNotice()
         }
-        .buttonStyle(.borderless)
-        .accessibilityLabel(label)
     }
 }

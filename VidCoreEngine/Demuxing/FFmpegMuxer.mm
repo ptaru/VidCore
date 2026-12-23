@@ -50,7 +50,7 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
 }
 
 
-} // namespace
+}
 
 @implementation FFmpegMuxerVideoFormat
 @end
@@ -72,7 +72,6 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
   NSMutableData *_capturedInitSegment;
   std::vector<int64_t> _firstPacketDTS;
   std::vector<CopiedStream> _copied;
-  /// Packets read ahead of the copy position, in read order.
   std::deque<PacketPointer> _pending;
   /// Packets at or past `_copyEnd` saved for the next `advanceCopyEndTo:` segment.
   std::deque<PacketPointer> _deferred;
@@ -80,13 +79,11 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
   int64_t _inputOrigin;
   double _copyStart;
   double _copyEnd;
-  /// Start of the range being copied: `_copyStart`, moved to the previous end by each
-  /// `advanceCopyEndTo:`.
+  /// Start of copied range: `_copyStart`, then previous end after each `advanceCopyEndTo:`.
   double _rangeStart;
-  /// Extra rotation/flip for the copied video, row-vector a, b, c, d.
+  /// Extra rotation/flip for copied video, row-vector a, b, c, d.
   double _orientation[4];
   BOOL _hasOrientation;
-  /// With `copiesKeyframesOnly`, whether this range's keyframe has been written.
   BOOL _rangeKeyframeWritten;
   BOOL _inputEnded;
   BOOL _headerWritten;
@@ -278,8 +275,7 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
     size_t size = 0;
     AVMasteringDisplayMetadata *mastering = av_mastering_display_metadata_alloc_size(&size);
     if (!mastering) return fail(error, AVERROR(ENOMEM), @"Out of memory");
-    // Source mastering primaries aren't carried through; P3-D65 is by far the most common
-    // mastering display for HDR10 and Dolby Vision content.
+    // Mastering primaries aren't carried; assume P3-D65, the common HDR10/Dolby Vision mastering display.
     const double primaries[3][2] = {{0.680, 0.320}, {0.265, 0.690}, {0.150, 0.060}};
     for (int i = 0; i < 3; ++i) {
       mastering->display_primaries[i][0] = av_d2q(primaries[i][0], 50000);
@@ -320,7 +316,7 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
   _hasOrientation = !(a == 1 && b == 0 && c == 0 && d == 1);
 }
 
-/// Replaces `stream`'s display matrix with `source`'s followed by the extra orientation.
+/// Composes source's display matrix then extra orientation into `stream`.
 - (BOOL)applyOrientationTo:(AVStream *)stream from:(AVStream *)source error:(NSError **)error {
   double m[4] = {1, 0, 0, 1};
   const AVPacketSideData *existing = av_packet_side_data_get(
@@ -384,8 +380,7 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
     if (!stream) return fail(error, AVERROR(ENOMEM), @"Could not add a copied stream");
     status = avcodec_parameters_copy(stream->codecpar, source->codecpar);
     if (status < 0) return fail(error, status, @"Could not copy stream parameters");
-    // Container-specific tags rarely carry over; let the muxer choose, except Apple players
-    // need HEVC tagged hvc1 (dvh1 with Dolby Vision) in MP4 and MOV.
+    // Let muxer choose tags except Apple players need HEVC hvc1 (dvh1 with Dolby Vision) in MP4/MOV.
     stream->codecpar->codec_tag = 0;
     if (source->codecpar->codec_id == AV_CODEC_ID_HEVC && strcmp(_output->oformat->name, "matroska") != 0) {
       AVCodecParameters *par = stream->codecpar;
@@ -415,8 +410,7 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
   bool copiesVideo = false;
   for (const auto &copied : _copied) copiesVideo |= copied.isVideo;
   if (_copyStart > 0) {
-    // Seeking lands on a video keyframe and containers interleave audio ahead of it, so
-    // copies without video start a second early; earlier packets are dropped.
+    // Seek lands on video keyframe; containers interleave audio ahead, so audio-only copies start 1 s early.
     const double seekStart = copiesVideo ? _copyStart : std::max(0.0, _copyStart - 1.0);
     const int64_t target = _inputOrigin + (int64_t)(seekStart * AV_TIME_BASE);
     status = av_seek_frame(_input, -1, target, AVSEEK_FLAG_BACKWARD);
@@ -426,8 +420,7 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
   return [self completeParameterSetsWithError:error];
 }
 
-/// Some Matroska files carry HEVC parameter sets only in the stream, with an empty hvcC
-/// record. MP4's hvc1 (and Apple players) need them there, so take them from the first keyframe.
+/// Some Matroska HEVC has empty hvcC; take VPS/SPS/PPS from first keyframe for MP4 hvc1.
 - (BOOL)completeParameterSetsWithError:(NSError **)error {
   for (const auto &copied : _copied) {
     AVCodecParameters *par = copied.output->codecpar;
@@ -464,8 +457,7 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
   return YES;
 }
 
-/// Reads ahead to the copied video's last keyframe at/before start (or first after it)
-/// and makes that output time zero.
+/// Reads ahead to copied video's last keyframe at/before start and makes that output zero.
 - (BOOL)alignOriginToKeyframeWithError:(NSError **)error {
   int videoIndex = -1;
   for (const auto &copied : _copied) {
@@ -484,8 +476,7 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
     const double time = isTimedVideo ? [self elapsedTime:packet->pts stream:videoIndex] : 0;
     const bool isKeyframe = isTimedVideo && (packet->flags & AV_PKT_FLAG_KEY);
     if (isKeyframe && (time <= _copyStart + tolerance || !found)) {
-      // Keep non-video packets already read at/after this keyframe's time, since containers
-      // often interleave audio ahead of the video keyframe.
+      // Keep already-read non-video packets at/after keyframe time; containers interleave audio ahead.
       std::deque<PacketPointer> kept;
       for (auto &p : _pending) {
         if (p->stream_index != videoIndex) {
@@ -539,7 +530,7 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
     }
     av_dict_set(&options, "use_editlist", "0", 0);
   } else if (strcmp(_output->oformat->name, "matroska") != 0) {
-    // Index at the front, so the file starts playing before it is fully read.
+    // Faststart: index at front so playback starts before full read.
     av_dict_set(&options, "movflags", "+faststart", 0);
   }
   const int status = avformat_write_header(_output, &options);
@@ -592,8 +583,7 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
   avio_flush(_output->pb);
   if (_delayedMoov) {
     extractInitBoxesBeforeMoof(_memoryBuffer, _capturedInitSegment);
-    // The flush that writes a delayed moov writes only that; the samples stay queued
-    // for the next one. Flush again so this fragment carries them rather than the next.
+    // Delayed moov writes only moov; samples stay queued, so flush again for this fragment.
     if (_memoryBuffer.length == 0 && hasTopLevelBox(_capturedInitSegment, "moov")) {
       status = av_write_frame(_output, nullptr);
       if (status < 0) {
@@ -663,9 +653,8 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
   return YES;
 }
 
-/// Gives a copied video packet without a decode time one. Demuxers leave it unset after a seek
-/// (Matroska stores none); MP4 would use PTS, which for an open-GOP keyframe lies after leading
-/// decode times and breaks order. Steps a frame back per packet between, kept after last written.
+/// Gives a copied video packet without decode time one: Matroska omits DTS after seek, and MP4 would use PTS,
+/// which precedes leading decode times for open-GOP keyframes. Steps back a frame per packet, kept past last written.
 - (BOOL)fillDecodeTime:(AVPacket *)packet copied:(CopiedStream *)copied error:(NSError **)error {
   if (packet->dts != AV_NOPTS_VALUE) return YES;
   const int stream = packet->stream_index;
@@ -765,8 +754,7 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
     if (outputTime > seconds) break;
 
     if (time >= _copyEnd) {
-      // A copied video stream ends at a keyframe, so pictures before the end referencing
-      // later ones in decode order keep them.
+      // Video copy ends at a keyframe so earlier pictures can reference later ones in decode order.
       if (!copied->isVideo || (packet->flags & AV_PKT_FLAG_KEY)) {
         copied->finished = true;
         if (_fragmented) {
@@ -798,9 +786,8 @@ static int writeMemoryPacket(void *opaque, const uint8_t *buf, int buf_size) {
     if (owned->pts != AV_NOPTS_VALUE) owned->pts -= shift;
     if (owned->dts != AV_NOPTS_VALUE) owned->dts -= shift;
     if (_copiesKeyframesOnly && copied->isVideo && std::isfinite(_copyEnd) && _copyEnd > _rangeStart) {
-      // The keyframe stands for its whole range, as EXTINF says: shown from range start to next.
-      // A lone keyframe needs no reordering delay and a fragment's decode time continues from
-      // the last sample's end, so one-frame or source times would put later keyframes early.
+      // Keyframe stands for its whole range (EXTINF): start at range start; lone keyframes need no reorder
+      // delay and decode time continues from previous end, so one-frame/source times would place later keyframes early.
       const int64_t start =
           av_rescale_q(llround((_rangeStart - shiftSeconds) * AV_TIME_BASE), AV_TIME_BASE_Q, inputBase);
       owned->pts = start;

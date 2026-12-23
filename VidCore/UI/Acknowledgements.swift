@@ -1,7 +1,6 @@
 import Foundation
 
-/// Open-source components linked, bundled or ported into VidCore; each license ships in
-/// `VidCore/Licenses`. Optional add-ons carry their own licenses; versions track `Scripts/build-*.sh`.
+/// Licenses ship in `VidCore/Licenses` (add-ons carry their own); versions track `Scripts/build-*.sh`.
 struct Acknowledgement: Identifiable {
     let name: String
     let version: String
@@ -25,6 +24,12 @@ struct Acknowledgement: Identifiable {
     }
 
     static let all: [Acknowledgement] = [
+        .init(name: "Yams", version: "6.4.1",
+              license: "MIT",
+              role: "Reading Lyricsfile YAML sidecars.",
+              notice: "Copyright © JP Simard and the libyaml authors.",
+              homepage: URL(string: "https://github.com/jpsim/Yams")!,
+              licenseURL: URL(string: "https://github.com/jpsim/Yams/blob/6.4.1/LICENSE")!),
         .init(name: "FFmpeg", version: "9.1",
               license: "GNU LGPL v2.1 or later",
               role: "Demuxing, audio/video decoding, resampling, and export.",

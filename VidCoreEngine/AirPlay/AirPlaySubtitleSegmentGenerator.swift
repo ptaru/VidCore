@@ -2,7 +2,7 @@
 
 import Foundation
 
-/// Not Sendable: owned by one `AirPlayHLSRendition`; its demuxer and decoder are used only from that actor.
+/// Not Sendable: owned by one `AirPlayHLSRendition`; demuxer and decoder used only from that actor.
 final class AirPlaySubtitleSegmentGenerator: AirPlaySegmentGenerator {
     enum Failure: LocalizedError {
         case unreadable(Int)
@@ -14,7 +14,8 @@ final class AirPlaySubtitleSegmentGenerator: AirPlaySegmentGenerator {
         }
     }
 
-    /// How far before a window embedded cues still showing are searched; the index narrows reads so this rarely costs anything.
+    /// How far before a window embedded cues still showing are searched; the index narrows reads so this
+    /// rarely costs much.
     private static let lookback = 60.0
     /// Windows whose cues are kept, so playing straight through reads each block once.
     private static let cachedWindows = 8
@@ -43,7 +44,7 @@ final class AirPlaySubtitleSegmentGenerator: AirPlaySegmentGenerator {
             return
         }
         let streamIndex = track.info.streamIndex
-        let demuxer = try NativeMatroskaDemuxing.makeDemuxer(url: sourceURL)
+        let demuxer = try NativeDemuxing.makeDemuxer(url: sourceURL)
         guard demuxer.selectSubtitleStream(Int32(streamIndex)),
               let config = demuxer.getSubtitleDecoderConfig(forStream: Int32(streamIndex))
         else { throw Failure.unreadable(streamIndex) }

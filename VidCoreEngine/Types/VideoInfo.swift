@@ -11,7 +11,7 @@ public struct VideoInfo: Sendable {
     public let codecName: String
     /// Whether decoding is hardware accelerated. VideoToolbox's software MPEG-2 decoder is false.
     public let isHardwareAccelerated: Bool
-    /// HDR content (PQ or HLG transfer function).
+    /// HDR content (PQ or HLG).
     public let isHDR: Bool
 
     public let sampleAspectRatioNum: Int
@@ -23,7 +23,7 @@ public struct VideoInfo: Sendable {
 
     /// Whether extradata was manually synthesized from the bitstream.
     public let didSynthesizeExtradata: Bool
-    /// Which demuxer opened the file, and why native Matroska demuxing was turned down.
+    /// Which demuxer opened the file, and why native demuxing was turned down.
     public let demuxer: DemuxerSummary?
     /// Nominal bitrates in bits per second from container headers, nil when not declared.
     public let nominalVideoBitRate: Int?
@@ -64,11 +64,10 @@ public struct VideoInfo: Sendable {
 
     // MARK: - Audio Info
 
-    /// Audio codec name (e.g., "aac", "opus", "flac"), nil if no audio.
+    /// Audio codec name (e.g. "aac", "opus", "flac"); nil if no audio.
     public let audioCodecName: String?
-    /// Audio sample rate in Hz, nil if no audio.
+    /// Audio sample rate in Hz; nil if no audio.
     public let audioSampleRate: Int?
-    /// Number of audio channels, nil if no audio.
     public let audioChannels: Int?
     public let audioTracks: [AudioTrackInfo]
 

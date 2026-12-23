@@ -5,15 +5,14 @@ public enum NALCodec: Sendable {
 
     public var headerSize: Int { self == .avc ? 1 : 2 }
 
-    /// `nal_unit_type` from the first header byte.
+    /// `nal_unit_type` from first header byte.
     public func type(of header: UInt8) -> Int {
         self == .avc ? Int(header & 0x1F) : Int(header >> 1 & 0x3F)
     }
 }
 
 public enum NALUnits {
-    /// The NAL units of a length-prefixed sample, as in `avcC`/`hvcC` streams. Stops at the
-    /// first length that is zero or overruns the data.
+    /// Length-prefixed NAL units (`avcC`/`hvcC`); stops at zero length or overrun.
     public static func lengthPrefixed(_ data: Data, lengthSize: Int, where include: (UInt8) -> Bool = { _ in true }) -> [Data] {
         guard (1...4).contains(lengthSize) else { return [] }
         var units: [Data] = []
@@ -36,14 +35,13 @@ public enum NALUnits {
         return units
     }
 
-    /// The NAL units of an Annex B byte stream, split at 3- and 4-byte start codes.
+    /// Annex B NAL units, split at 3-/4-byte start codes.
     public static func annexB(_ data: Data, where include: (UInt8) -> Bool = { _ in true }) -> [Data] {
         var units: [Data] = []
         data.withUnsafeBytes { bytes in
             var nalStart: Int?
             func append(until end: Int) {
-                // NAL units end in a non-zero byte; zeros before a start code belong to it
-                // (a 4-byte start code) or are trailing_zero_8bits.
+                // NAL units end non-zero; zeros before a start code belong to it (4-byte) or trailing_zero_8bits.
                 var end = end
                 while let start = nalStart, end > start, bytes[end - 1] == 0 { end -= 1 }
                 guard let start = nalStart, start < end, include(bytes[start]) else { return }

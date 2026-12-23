@@ -1,8 +1,7 @@
 import Foundation
 
-/// What a file's headers say without creating a decoder, for Spotlight and other cheap callers.
-/// Native Matroska reads EBML, Tracks, Chapters and Cues; libavformat probes as
-/// `avformat_find_stream_info` does.
+/// Header metadata without creating a decoder, for Spotlight and cheap callers; native Matroska reads
+/// EBML/Tracks/Chapters/Cues.
 public struct MediaMetadataProbe: Sendable, Equatable {
     public struct Video: Sendable, Equatable {
         public var codec: String
@@ -28,7 +27,6 @@ public struct MediaMetadataProbe: Sendable, Equatable {
         public var isDefault: Bool
     }
 
-    /// What subtitle text to read, for search indexing.
     public struct SubtitleTextOptions: Sendable {
         /// Languages to include besides the default track, as BCP 47 or ISO 639 codes.
         public var languages: [String]
@@ -63,18 +61,15 @@ public struct MediaMetadataProbe: Sendable, Equatable {
     public var audioTracks: [Audio]
     public var subtitleTracks: [Subtitle]
     public var chapterTitles: [String]
-    /// Whole-file container tags keyed by upper-cased name (TITLE, DIRECTOR, DATE_RELEASED…);
-    /// Matroska per-track tags are not included.
+    /// Whole-file container tags keyed by upper-cased name; Matroska per-track tags excluded.
     public var tags: [String: String]
-    /// Text of chosen subtitle tracks, one cue line per line, repeats removed. Nil when not
-    /// asked for or no text track is indexed for direct block reads.
+    /// Subtitle cue lines, repeats removed; nil unless requested and Cues-indexed.
     public var subtitleText: String?
 
-    /// Opens `url` with playback's demuxer, reads headers and closes it. With `subtitleText`,
-    /// also reads chosen text tracks' blocks where Matroska Cues locate them (~0.4 ms/cue on a
-    /// cold internal SSD); unlocated tracks and other containers are skipped rather than scanned.
+    /// Opens `url` with playback's demuxer and closes it; subtitleText reads Cues-indexed text blocks (~0.4
+    /// ms/cue SSD), skipping others.
     public static func probe(url: URL, subtitleText: SubtitleTextOptions? = nil) throws -> MediaMetadataProbe {
-        let demuxer = try NativeMatroskaDemuxing.makeDemuxer(url: url)
+        let demuxer = try NativeDemuxing.makeDemuxer(url: url)
         defer { demuxer.close() }
         let info = demuxer.getVideoInfo()
 
@@ -156,8 +151,7 @@ public struct MediaMetadataProbe: Sendable, Equatable {
         return readAny && !lines.isEmpty ? lines.joined(separator: "\n") : nil
     }
 
-    /// Stream indices to read: default track first, then tracks in `languages` order,
-    /// forced-only last; without either the first track. At most `limit`.
+    /// Default track first, then languages order, forced-only last; first track if none match; at most limit.
     static func chooseTextTracks(
         _ tracks: [(stream: Int, language: String?, isDefault: Bool, isForced: Bool)], languages: [String], limit: Int
     ) -> [Int] {

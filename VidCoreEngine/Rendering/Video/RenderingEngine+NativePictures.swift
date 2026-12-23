@@ -8,8 +8,8 @@ import simd
 
 extension RenderingEngine {
 
-    /// Reconstructs a 4:2:0 P5 picture without display trims as the limited-range BT.2020/PQ
-    /// signal described by a P8.1 RPU, reshaping and packing in one compute pass.
+    /// Reconstructs a 4:2:0 P5 picture without trims as limited-range BT.2020/PQ described by a P8.1 RPU,
+    /// reshaping and packing in one compute pass.
     func reconstructProfile5(_ frame: VideoFrame, into existing: MTLCommandBuffer? = nil) -> EncodedPicture? {
         let base = frame.pixelBuffer
         let width = CVPixelBufferGetWidth(base)
@@ -62,7 +62,6 @@ extension RenderingEngine {
         return EncodedPicture(pixelBuffer: output, commandBuffer: command)
     }
 
-    /// Encodes the composition of a Profile 7 FEL picture from its base and enhancement layers.
     func reconstructFEL(
         _ frame: VideoFrame, enhancement: DolbyVisionEnhancement, into existing: MTLCommandBuffer? = nil
     ) -> EncodedPicture? {
@@ -166,7 +165,6 @@ extension RenderingEngine {
         return EncodedPicture(pixelBuffer: output, commandBuffer: command)
     }
 
-    /// Orients a progressive 10-bit 4:2:0 picture and applies optional colour controls.
     func orientPicture(
         _ frame: VideoFrame, orientation: VideoPixelOrientation,
         pictureValues: SIMD4<Float>
@@ -237,8 +235,8 @@ extension RenderingEngine {
         return EncodedPicture(pixelBuffer: output, commandBuffer: command)
     }
 
-    /// Runs PQ-domain `PictureProcessor` stages at native resolution and repacks into a 10-bit
-    /// 4:2:0 PQ `CVPixelBuffer` for system Dolby Vision presentation.
+    /// Runs PQ-domain `PictureProcessor` stages at native resolution and repacks into a 10-bit 4:2:0 PQ
+    /// buffer for system Dolby Vision.
     func processNativePicture(
         _ frame: VideoFrame, orientation: VideoPixelOrientation,
         pictureValues: SIMD4<Float>, processing: VideoProcessingSettings
@@ -368,8 +366,8 @@ extension RenderingEngine {
         return nil
     }
 
-    /// A pooled BT.2020 PQ output carrying `source`'s attachments, so a composed sample
-    /// keeps non-colour-space metadata such as ambient viewing environment.
+    /// A pooled BT.2020 PQ output carrying `source`'s attachments, so a composed sample keeps
+    /// non-colour-space metadata such as ambient viewing environment.
     func makePQOutput(
         width: Int,
         height: Int,

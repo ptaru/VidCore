@@ -74,7 +74,6 @@ final class NeuralInfrastructureTests: XCTestCase {
         XCTAssertTrue(NeuralModelComputeUnitFallbacks.needsFallback("k0", file: file))
     }
 
-    /// A remembered fallback (model file and OS fingerprint) loads on `.cpuAndGPU`; without one, `.all`.
     func testRememberedFallbackLoadsOnCPUAndGPU() async throws {
         let name = "ArtCNN/ArtCNN_C4F16.mlmodelc"
         let info = try XCTUnwrap(NeuralModelLibrary.availableModels().first { $0.name == name })
@@ -101,8 +100,7 @@ final class NeuralInfrastructureTests: XCTestCase {
         XCTAssertTrue(NeuralModelRunner.warmUp(model, name: name, size: SIMD2(640, 360)))
     }
 
-    /// The synthetic accumulator (output = input + previous output per model state) makes stale
-    /// work visible: earlier-generation or other-model results carry unexpected accumulated state.
+    /// Synthetic accumulator (output = input + previous output): stale work shows as unexpected accumulated state.
     private struct Accumulator {
         let device: MTLDevice
         let queue: MTLCommandQueue
@@ -114,7 +112,7 @@ final class NeuralInfrastructureTests: XCTestCase {
             guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue()
             else { throw XCTSkip("Metal unavailable") }
             let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-                .appendingPathComponent("Fixtures/StatefulAccumulator.mlpackage", isDirectory: true)
+                .appendingPathComponent("../Support/TestModels/StatefulAccumulator.mlpackage", isDirectory: true)
             let compiled = try await MLModel.compileModel(at: fixture)
             let config = MLModelConfiguration()
             config.computeUnits = .cpuOnly
@@ -136,7 +134,6 @@ final class NeuralInfrastructureTests: XCTestCase {
             return (try XCTUnwrap(buffer), texture)
         }
 
-        /// Runs `frame` under `key`, checking the output is a uniform 16x16 picture, and returns its value.
         func run(_ frame: (CVPixelBuffer, MTLTexture), key: String) throws -> Float {
             let commandBuffer = try XCTUnwrap(queue.makeCommandBuffer())
             let out = try XCTUnwrap(runner.doubledLuma(source: frame.0, luma: frame.1, keepAlive: frame.0,
@@ -156,8 +153,6 @@ final class NeuralInfrastructureTests: XCTestCase {
         }
     }
 
-    /// Work started before a timeline discontinuity or for another model never supplies a later
-    /// result, even for the same source picture.
     func testStaleGenerationAndModelResultsAreNeverReused() async throws {
         let acc = try await Accumulator.make()
         let level = { (byte: Float) in byte / 255 }
@@ -182,7 +177,7 @@ final class NeuralInfrastructureTests: XCTestCase {
         XCTAssertEqual(try acc.run(finished, key: "A"), level(51), accuracy: tolerance,
                        "a completed result from before the seek was reused")
 
-        // Switch model while A's work for the same picture is in flight: B starts fresh.
+        // Model switch while A's work for the same picture is in flight.
         let switched = try acc.frame(77)
         acc.prefetch(switched, key: "A")
         XCTAssertEqual(try acc.run(switched, key: "B"), level(77), accuracy: tolerance,
@@ -199,7 +194,7 @@ final class NeuralInfrastructureTests: XCTestCase {
 
         let fixtureURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/StatefulAccumulator.mlpackage", isDirectory: true)
+            .appendingPathComponent("../Support/TestModels/StatefulAccumulator.mlpackage", isDirectory: true)
         XCTAssertTrue(FileManager.default.fileExists(atPath: fixtureURL.path), "Missing StatefulAccumulator.mlpackage fixture")
         let compiledURL = try await MLModel.compileModel(at: fixtureURL)
         defer { try? FileManager.default.removeItem(at: compiledURL) }
@@ -248,7 +243,7 @@ final class NeuralInfrastructureTests: XCTestCase {
             return Float(outPixels[0])
         }
 
-        let v1 = try runFrame(lumaByte: 26) // 26/255 ≈ 0.102
+        let v1 = try runFrame(lumaByte: 26)
         XCTAssertEqual(v1, 26.0 / 255.0, accuracy: 0.02)
 
         let v2 = try runFrame(lumaByte: 26)
@@ -259,7 +254,6 @@ final class NeuralInfrastructureTests: XCTestCase {
         let v3 = try runFrame(lumaByte: 26)
         XCTAssertEqual(v3, 26.0 / 255.0, accuracy: 0.02, "MLState must reset on flush()")
 
-        // In-flight seek: prefetch a large value, immediately flush, then run in the new generation.
         let (stalePB, staleTex) = try makeFrame(lumaByte: 128)
         runner.prefetch(
             source: stalePB, luma: staleTex, keepAlive: stalePB,
@@ -269,7 +263,7 @@ final class NeuralInfrastructureTests: XCTestCase {
         let vAfterSeek = try runFrame(lumaByte: 26)
         XCTAssertEqual(vAfterSeek, 26.0 / 255.0, accuracy: 0.02, "Stale prefetched frame must not advance post-flush MLState")
 
-        // Sustained resource check: repeated flushes & predictions leave no errors.
+        // Sustained check: repeated flushes and predictions must not error.
         for _ in 0..<8 {
             runner.flush()
             let v = try runFrame(lumaByte: 26)
@@ -278,9 +272,8 @@ final class NeuralInfrastructureTests: XCTestCase {
         runner.flush()
     }
 
-    /// A seek reaches the neural runner only through `RenderingEngine.resetPictureAnalysis()`
-    /// (called by the presenter on the first draw of a new queue generation), which must fence
-    /// the neural timeline like `flush()`. Warm-up predicts into a throwaway state.
+    /// A seek reaches the neural runner only through `RenderingEngine.resetPictureAnalysis()`, which must
+    /// fence like `flush()`; warm-up uses a throwaway state.
     func testWarmUpLeavesStatefulTimelineUntouched() async throws {
         let acc = try await Accumulator.make()
         XCTAssertTrue(NeuralModelRunner.warmUp(acc.model, name: "acc", size: SIMD2(16, 16)))
@@ -300,7 +293,7 @@ final class NeuralInfrastructureTests: XCTestCase {
 
         let fixtureURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/StatefulAccumulator.mlpackage", isDirectory: true)
+            .appendingPathComponent("../Support/TestModels/StatefulAccumulator.mlpackage", isDirectory: true)
         XCTAssertTrue(FileManager.default.fileExists(atPath: fixtureURL.path), "Missing StatefulAccumulator.mlpackage fixture")
         let compiledURL = try await MLModel.compileModel(at: fixtureURL)
         defer { try? FileManager.default.removeItem(at: compiledURL) }
@@ -344,14 +337,12 @@ final class NeuralInfrastructureTests: XCTestCase {
             return Float(outPixels[0])
         }
 
-        // Build up state, then a seek (resetPictureAnalysis) must restart it.
         XCTAssertEqual(try runFrame(lumaByte: 26), 26.0 / 255.0, accuracy: 0.02)
         XCTAssertEqual(try runFrame(lumaByte: 26), 52.0 / 255.0, accuracy: 0.03)
         engine.resetPictureAnalysis()
         XCTAssertEqual(try runFrame(lumaByte: 26), 26.0 / 255.0, accuracy: 0.02,
                        "MLState must reset when a seek drops picture-analysis history")
 
-        // A prediction prefetched before the seek must not advance the new timeline.
         let (staleBuffer, staleTex) = try makeFrame(lumaByte: 128)
         runner.prefetch(source: staleBuffer, luma: staleTex, keepAlive: staleBuffer,
                         model: model, secondary: nil, modelKey: key)

@@ -529,4 +529,4 @@ bool Engine::handleOutcome(const VmOutcome &outcome) {
   return true;
 }
 
-} // namespace vidcore::dvdmenu
+}

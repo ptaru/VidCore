@@ -2,9 +2,8 @@ import SwiftUI
 import VidCoreEngine
 
 extension View {
-    /// Attaches the Mac player's hardware keyboard controls to a phone player root: Space
-    /// toggles playback, arrows seek or drive disc menus, comma/period step frames, M mutes,
-    /// `\` bypasses, ⌥⌘L loops, ⌥⌘/⌥⇧ adjust delays, ⌘S/⇧⌘S/⌥⌘C handle screenshots.
+    /// Attaches the Mac player's hardware keyboard controls: Space toggles, arrows seek/drive disc menus,
+    /// comma/period step frames, M mutes, `\` bypasses, ⌥⌘L loops, ⌥⌘/⌥⇧ adjust delays, ⌘S/⇧⌘S/⌥⌘C screenshots.
     ///
     /// - Parameters:
     ///   - isEnabled: Pass false while a sheet or panel has focus so key presses go there.
@@ -40,8 +39,9 @@ private struct PhonePlayerKeyboardShortcutHost<Content: View>: View {
         case backward
         case forward
 
-        var delta: Double {
-            self == .backward ? -5 : 5
+        func delta(isAudioOnly: Bool) -> Double {
+            let seconds = Double(SkipInterval.arrowKeys.seconds(for: PlayerKind(isAudioOnly: isAudioOnly)))
+            return self == .backward ? -seconds : seconds
         }
     }
 
@@ -244,13 +244,25 @@ private struct PhonePlayerKeyboardShortcutHost<Content: View>: View {
         }
         if modifiers == [.command, .option], key == "l" {
             guard player.duration.isFinite, player.duration > 0 else { return .handled }
-            player.isLooping.toggle()
+            session.toggleLoop()
             onActivity?()
             return .handled
         }
         let isAudioDelay = modifiers == [.command, .option]
         let isSubtitleDelay = modifiers == [.option, .shift]
         guard isAudioDelay || isSubtitleDelay else { return .ignored }
+        if isSubtitleDelay, session.isAudioOnly {
+            // Songs show lyrics in place of subtitles.
+            let lyrics = session.lyrics
+            switch key {
+            case "=", "+": lyrics.setDelay(lyrics.delay + 0.1)
+            case "-", "_": lyrics.setDelay(lyrics.delay - 0.1)
+            case "0", ")": lyrics.setDelay(0)
+            default: return .ignored
+            }
+            onActivity?()
+            return .handled
+        }
         switch key {
         case "=", "+":
             if isAudioDelay { session.adjustAudioDelay(by: 0.05) } else { session.adjustSubtitleDelay(by: 0.1) }
@@ -289,7 +301,7 @@ private struct PhonePlayerKeyboardShortcutHost<Content: View>: View {
                 return .ignored
             }
             heldSeekDirections.insert(direction)
-            stepKeySeek(by: direction.delta)
+            stepKeySeek(by: direction.delta(isAudioOnly: session.isAudioOnly))
             onActivity?()
             return .handled
         case .up:

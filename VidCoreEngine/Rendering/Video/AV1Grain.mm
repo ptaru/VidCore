@@ -6,8 +6,8 @@
 #include <algorithm>
 #include <dav1d/dav1d.h>
 
-// Normative AV1 Gaussian sequence, already present in both slices of the
-// pinned static dav1d archive. No decoder-private structures cross the ABI.
+// Normative AV1 Gaussian sequence, already present in the pinned static dav1d archive; no decoder-private
+// structures cross the ABI.
 extern "C" const int16_t dav1d_gaussian_sequence[2048];
 
 namespace {
@@ -21,8 +21,7 @@ struct Random {
   }
 };
 
-// Interpolate the signalled curve at 8-bit coordinates first, then fill
-// intermediate codes between each pair at the native bit depth.
+// Interpolate at 8-bit coordinates first, then fill intermediate codes at native bit depth.
 void curve(uint8_t *scale, int depth, const uint8_t points[][2], int count) {
   int step = 1 << (depth - 8);
   std::fill_n(scale, points[0][0] * step, points[0][1]);
@@ -42,8 +41,7 @@ void curve(uint8_t *scale, int depth, const uint8_t points[][2], int count) {
   }
 }
 
-// The autoregressive filter depends on earlier template entries in raster
-// order. Its work is independent of the decoded picture size.
+// Autoregressive filter depends on earlier entries in raster order; independent of picture size.
 void makeNoise(AV1GrainTables &t, const Dav1dFilmGrainData &g, int plane) {
   auto &tile = t.noise[plane];
   int width = plane && t.subX ? 44 : 82, height = plane && t.subY ? 38 : 73;
@@ -227,8 +225,8 @@ std::atomic<bool> prepared{false};
   [encoder dispatchThreadgroups:MTLSizeMake((width + 15) / 16, (height + 15) / 16, 1)
           threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
   [encoder endEncoding];
-  // Finish before handing the picture to independent system/Metal consumers.
-  // The decoder can still use dav1d's CPU path on command failure.
+  // Finish before handing the picture to independent system/Metal consumers; the decoder can still use
+  // dav1d's CPU path on failure.
   [command commit];
   [command waitUntilCompleted];
   return command.status == MTLCommandBufferStatusCompleted;

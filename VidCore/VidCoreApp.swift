@@ -54,6 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var didFinishLaunching = false
     private var pendingURLs: [URL] = []
     private var openPanel: NSOpenPanel?
+    /// Unit tests run inside the app, which should then stay out of the way.
+    private let isHostingTests = NSClassFromString("XCTestCase") != nil
     private lazy var aboutWindow: NSWindow = {
         let window = NSWindow(
             contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView],
@@ -73,12 +75,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         // VidCore is dark-only; override the system appearance for every window and panel.
         NSApp.appearance = NSAppearance(named: .darkAqua)
+        // Hosting tests: accessory app (no Dock icon or focus theft).
+        if isHostingTests { NSApp.setActivationPolicy(.accessory) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(refreshAudioAfterWake), name: NSWorkspace.didWakeNotification, object: nil)
-        if !LaunchOptions.shared.isAutomated && NSClassFromString("XCTestCase") == nil {
+        if !LaunchOptions.shared.isAutomated && !isHostingTests {
             UpdateController.shared.start()
         }
         didFinishLaunching = true
@@ -137,6 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showOpenPanel() {
+        guard !isHostingTests else { return }
         if let openPanel {
             openPanel.makeKeyAndOrderFront(nil)
             return

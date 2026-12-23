@@ -5,17 +5,24 @@ import MediaCore
 struct SystemSettingsView: View {
     @State private var statuses: [String: FileAssociationStatus] = [:]
     @State private var videoDecoderStatus: MediaExtensionStatus = .checking
-    @State private var mkvReaderStatus: MediaExtensionStatus = .checking
+    @State private var readerStatus: MediaExtensionStatus = .checking
     @State private var qlPreviewStatus: QuickLookExtensionStatus = .checking
     @State private var qlThumbnailStatus: QuickLookExtensionStatus = .checking
     @State private var spotlightStatus: SpotlightImporterStatus = .checking
-    @State private var associationError: String?
+    @State private var associationError: (kind: AssociationKind, message: String)?
     @State private var isUpdatingAssociations = false
     @State private var refreshTask: Task<Void, Never>?
 
-    private var allFormatsDefault: Bool {
-        !FileAssociationFormat.videoFormats.isEmpty
-            && FileAssociationFormat.videoFormats.allSatisfy { statuses[$0.id]?.isDefault == true }
+    private enum AssociationKind: String {
+        case video = "Video File Associations"
+        case music = "Music File Associations"
+
+        var formats: [FileAssociationFormat] {
+            switch self {
+            case .video: FileAssociationFormat.videoFormats
+            case .music: FileAssociationFormat.audioFormats
+            }
+        }
     }
 
     private var extensionsFooter: String {
@@ -31,7 +38,7 @@ struct SystemSettingsView: View {
                 extensionRow(
                     title: "MKV & WebM Format Reader",
                     subtitle: "For QuickTime Player, Final Cut Pro and other apps.",
-                    statusView: mediaExtensionStatusView(mkvReaderStatus)
+                    statusView: mediaExtensionStatusView(readerStatus)
                 )
                 extensionRow(
                     title: "VidCore Video Decoder",
@@ -69,57 +76,12 @@ struct SystemSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            if #available(macOS 15, *), mkvReaderStatus == .enabled {
+            if #available(macOS 15, *), readerStatus == .enabled {
                 ReaderCodecSettingsSection()
             }
 
-            Section("File Associations") {
-                HStack {
-                    Spacer()
-                    Button("Refresh") {
-                        Task { await refreshAssociations() }
-                    }
-                    .disabled(isUpdatingAssociations)
-                    Button("Set All as Default") {
-                        setAllAsDefault()
-                    }
-                    .disabled(allFormatsDefault || isUpdatingAssociations)
-                }
-
-                ForEach(FileAssociationFormat.videoFormats) { format in
-                    let status = statuses[format.id]
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(format.name)
-                            Text(format.extensionsSummary)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if status?.isDefault == true {
-                            Label("Default", systemImage: "checkmark.circle.fill")
-                                .font(.callout)
-                                .foregroundStyle(.green)
-                        } else {
-                            if let appName = status?.currentAppName {
-                                Text(appName)
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Button("Set Default") {
-                                setAsDefault(format)
-                            }
-                            .disabled(isUpdatingAssociations)
-                        }
-                    }
-                }
-
-                if let associationError {
-                    Text(associationError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-            }
+            associationSection(.video)
+            associationSection(.music)
         }
         .task {
             async let associations: Void = refreshAssociations()
@@ -132,6 +94,56 @@ struct SystemSettingsView: View {
         .onDisappear {
             refreshTask?.cancel()
             refreshTask = nil
+        }
+    }
+
+    private func associationSection(_ kind: AssociationKind) -> some View {
+        Section(kind.rawValue) {
+            HStack {
+                Spacer()
+                Button("Refresh") {
+                    Task { await refreshAssociations() }
+                }
+                .disabled(isUpdatingAssociations)
+                Button("Set All as Default") {
+                    setAllAsDefault(kind)
+                }
+                .disabled(kind.formats.allSatisfy { statuses[$0.id]?.isDefault == true } || isUpdatingAssociations)
+            }
+
+            ForEach(kind.formats) { format in
+                let status = statuses[format.id]
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(format.name)
+                        Text(format.extensionsSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if status?.isDefault == true {
+                        Label("Default", systemImage: "checkmark.circle.fill")
+                            .font(.callout)
+                            .foregroundStyle(.green)
+                    } else {
+                        if let appName = status?.currentAppName {
+                            Text(appName)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        Button("Set Default") {
+                            setAsDefault(format, kind: kind)
+                        }
+                        .disabled(isUpdatingAssociations)
+                    }
+                }
+            }
+
+            if let associationError, associationError.kind == kind {
+                Text(associationError.message)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
         }
     }
 
@@ -241,7 +253,7 @@ struct SystemSettingsView: View {
             Label("Not Detected", systemImage: "exclamationmark.triangle.fill")
                 .font(.callout)
                 .foregroundStyle(.orange)
-                .help("Check that it is enabled in System Settings. Changes there take effect after you log out and back in. Indexing may take time.")
+                .help("Check that it is enabled in System Settings. Indexing may take time.")
         case .notBundled:
             Text("Not Bundled")
                 .font(.callout)
@@ -266,7 +278,7 @@ struct SystemSettingsView: View {
 
     private enum ExtensionProbeResult: Sendable {
         case videoDecoder(MediaExtensionStatus)
-        case mkvReader(MediaExtensionStatus)
+        case reader(MediaExtensionStatus)
         case thumbnail(QuickLookExtensionStatus)
         case preview(QuickLookExtensionStatus)
         case spotlight(SpotlightImporterStatus)
@@ -276,14 +288,14 @@ struct SystemSettingsView: View {
     private func refreshExtensions(showSpinners: Bool) async {
         if showSpinners {
             videoDecoderStatus = .checking
-            mkvReaderStatus = .checking
+            readerStatus = .checking
             qlThumbnailStatus = .checking
             qlPreviewStatus = .checking
             spotlightStatus = .checking
         }
         await withTaskGroup(of: ExtensionProbeResult.self) { group in
             group.addTask { .videoDecoder(await SystemIntegration.probeVideoDecoderStatus()) }
-            group.addTask { .mkvReader(await SystemIntegration.probeMKVReaderStatus()) }
+            group.addTask { .reader(await SystemIntegration.probeReaderStatus()) }
             group.addTask { .thumbnail(await SystemIntegration.probeQuickLookThumbnailStatus()) }
             group.addTask { .preview(await SystemIntegration.probeQuickLookPreviewStatus()) }
             group.addTask { .spotlight(await SystemIntegration.probeSpotlightImporterStatus()) }
@@ -291,7 +303,7 @@ struct SystemSettingsView: View {
                 guard !Task.isCancelled else { continue }
                 switch result {
                 case .videoDecoder(let status): videoDecoderStatus = status
-                case .mkvReader(let status): mkvReaderStatus = status
+                case .reader(let status): readerStatus = status
                 case .thumbnail(let status): qlThumbnailStatus = status
                 case .preview(let status): qlPreviewStatus = status
                 case .spotlight(let status): spotlightStatus = status
@@ -300,26 +312,26 @@ struct SystemSettingsView: View {
         }
     }
 
-    private func setAsDefault(_ format: FileAssociationFormat) {
+    private func setAsDefault(_ format: FileAssociationFormat, kind: AssociationKind) {
         associationError = nil
         isUpdatingAssociations = true
         Task {
             do {
                 try await SystemIntegration.setDefault(for: format)
             } catch {
-                associationError = "Could not set VidCore as default for \(format.name): \(error.localizedDescription)"
+                associationError = (kind, "Could not set VidCore as default for \(format.name): \(error.localizedDescription)")
             }
             await refreshAssociations()
             isUpdatingAssociations = false
         }
     }
 
-    private func setAllAsDefault() {
+    private func setAllAsDefault(_ kind: AssociationKind) {
         associationError = nil
         isUpdatingAssociations = true
         Task {
             var failed: [String] = []
-            for format in FileAssociationFormat.videoFormats where statuses[format.id]?.isDefault != true {
+            for format in kind.formats where statuses[format.id]?.isDefault != true {
                 do {
                     try await SystemIntegration.setDefault(for: format)
                 } catch {
@@ -327,7 +339,7 @@ struct SystemSettingsView: View {
                 }
             }
             if !failed.isEmpty {
-                associationError = "Could not update default app for: \(failed.joined(separator: ", "))."
+                associationError = (kind, "Could not update default app for: \(failed.joined(separator: ", ")).")
             }
             await refreshAssociations()
             isUpdatingAssociations = false
@@ -349,7 +361,7 @@ private struct ReaderCodecSettingsSection: View {
             }
             if failed {
                 HStack {
-                    Text("Couldn’t confirm the reader settings. Reload before trying again.")
+                    Text("Couldn’t confirm the reader settings.")
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button("Reload") { Task { await refresh() } }
@@ -367,7 +379,7 @@ private struct ReaderCodecSettingsSection: View {
                     .accessibilityHidden(failed || (settings != nil && !saving))
             }
         } footer: {
-            Text("Some apps can’t use hardware decoding for these formats, or don’t support them at all. Forcing software decoding with the VidCore Video Decoder may be required to open MKV and WebM files in those apps. Reopen files to apply changes.")
+            Text("Some apps can’t decode these formats in hardware. Force software decoding to open MKV and WebM there. Reopen files to apply.")
         }
         .task { await refresh() }
     }

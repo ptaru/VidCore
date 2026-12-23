@@ -3,7 +3,6 @@
 import Foundation
 import os
 
-/// One HLS media segment over source time.
 struct AirPlaySegmentWindow: Sendable, Equatable {
     let index: Int
     let start: Double
@@ -56,7 +55,6 @@ struct AirPlayEncodeVideoPlan: Sendable {
     var videoBitrate: Int?
 }
 
-/// One audio rendition: its own playlist and group, chosen by the client.
 enum AirPlayAudioPlan: Sendable, Equatable {
     case copy(codecName: String, channels: Int, hasJointObjectCoding: Bool)
     /// Source decoded and encoded as AAC-LC with this many channels (2 or 6).
@@ -302,8 +300,9 @@ enum AirPlayDeliveryPlanner {
         return variants
     }
 
-    /// Audio renditions richest first: copyable source AAC/AC-3/E-AC-3, else multichannel AAC for surround,
-    /// plus stereo AAC always. Implicit-SBR AAC is re-encoded (fMP4 requires explicit SBR, item 2.24), as is late audio.
+    /// Audio renditions richest first: copyable source AAC/AC-3/E-AC-3, else multichannel AAC for surround, plus
+    /// stereo AAC always. Implicit-SBR AAC and late-starting audio are re-encoded (fMP4 requires explicit
+    /// SBR, item 2.24).
     static func audioRenditions(for audio: AirPlaySourceFacts.Audio?) -> [AirPlayAudioPlan] {
         guard let audio else { return [] }
         let codec = audio.codecName.lowercased()
@@ -382,10 +381,9 @@ enum AirPlayDeliveryPlanner {
 
     // MARK: - Segments
 
-    /// Groups keyframes into segments of at least `minDuration` covering `lower..<upper`; empty when keyframes are too few,
-    /// a GOP exceeds 20 s (stalls AirPlay buffering), or copy would lose pictures at the range start.
-    /// The first keyframe must be within one frame of `lower` (or the stream start); segment start is `lower`, the shared
-    /// timeline origin, and copied fragments carry the keyframe's offset from it in decode time.
+    /// Groups keyframes into segments of at least `minDuration` over `lower..<upper`; empty if too few keyframes,
+    /// a GOP exceeds 20 s (stalls AirPlay buffering), or copy loses pictures at the range start. First keyframe must
+    /// be within a frame of `lower`; segment start is `lower` and copied fragments carry its decode-time offset.
     static func keyframeSegments(
         keyframes: [Double],
         lower: Double,
@@ -445,9 +443,9 @@ enum AirPlayDeliveryPlanner {
 
     // MARK: - Bit rates
 
-    /// Per-window stream-copy bit rates (HLS `BANDWIDTH`/`AVERAGE-BANDWIDTH` must be within 10% of measured):
-    /// exact sum of per-GOP video bytes when the index has them (MP4/MOV), otherwise container bytes less
-    /// `otherStreamsBitRate`, scaled up to the file's mean video rate for non-interleaved files. Nil if unmeasurable.
+    /// Per-window stream-copy bit rates (HLS `BANDWIDTH`/`AVERAGE-BANDWIDTH` within 10% of measured): exact per-GOP
+    /// video bytes when indexed, else container bytes less `otherStreamsBitRate`, scaled to mean video rate
+    /// if non-interleaved. Nil if unmeasurable.
     static func measuredStreamCopyBitrates(
         windows: [AirPlaySegmentWindow],
         index: [AirPlayKeyframeIndexEntry],

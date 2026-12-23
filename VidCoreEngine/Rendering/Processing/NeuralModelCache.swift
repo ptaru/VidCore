@@ -2,7 +2,6 @@
 import Foundation
 import os
 
-/// Background-loading cache of compiled `MLModel` instances.
 /// Sendable: models, pending loads and waiters live in `state`.
 final class NeuralModelCache: @unchecked Sendable {
     private static let logger = Logger(subsystem: "VidCore", category: "NeuralModels")
@@ -17,7 +16,7 @@ final class NeuralModelCache: @unchecked Sendable {
         var entries: [String: Entry] = [:]
         var companionShaders: [String: URL] = [:]
         var loadHandler: (@Sendable (String) -> Void)?
-        /// Callers of `loadedModel` waiting for a key to finish loading.
+        /// Callers of `load(named:)` waiting for a key to finish loading.
         var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
         /// Monotonic generation bumped on invalidation to fence in-flight loads.
         var generation: UInt64 = 0
@@ -38,9 +37,8 @@ final class NeuralModelCache: @unchecked Sendable {
         state.withLock { $0.loadHandler = handler }
     }
 
-    /// Returns a ready `MLModel` for `name`, or starts loading/compiling it in the background.
-    /// `computeUnits` other than `.all` load a separate instance, such as a GPU one to run
-    /// beside the Neural Engine.
+    /// Returns a ready model or starts loading/compiling it in the background; `computeUnits`
+    /// other than `.all` load a separate instance, e.g. GPU beside the Neural Engine.
     func model(named name: String, computeUnits: MLComputeUnits = .all) -> MLModel? {
         let key = computeUnits == .all ? name : "\(name)|\(computeUnits.rawValue)"
         let loadGeneration: UInt64? = state.withLock { state in
@@ -74,8 +72,7 @@ final class NeuralModelCache: @unchecked Sendable {
                     let fingerprint = NeuralModelCompilationCache.key(for: info.url)
                     let isCompiled = info.url.pathExtension.lowercased() == "mlmodelc"
                     var compiledURL = isCompiled ? info.url : try await NeuralModelCompilationCache.compiled(info.url)
-                    // A model that failed on `.all` before (same file, same OS) skips straight
-                    // to `.cpuAndGPU`.
+                    // A model that failed on `.all` before (same file, OS) skips straight to `.cpuAndGPU`.
                     let knownFallback = computeUnits == .all
                         && NeuralModelComputeUnitFallbacks.needsFallback(fingerprint, file: fallbacksFile)
                     let config = MLModelConfiguration()
@@ -109,8 +106,7 @@ final class NeuralModelCache: @unchecked Sendable {
                     if let problem = NeuralModelRunner.incompatibility(of: loaded) {
                         throw NeuralModelError.unsupported(problem)
                     }
-                    // Pay the cold first prediction here, off the render thread and before
-                    // playback gets the model, so the first frame doesn't spike.
+                    // Pay cold first prediction off the render thread before playback so first frame doesn't spike.
                     NeuralModelRunner.warmUp(loaded, name: name)
                     result = .success((loaded, fingerprint, info.url))
                 } catch {
@@ -190,8 +186,7 @@ final class NeuralModelCache: @unchecked Sendable {
         state.withLock { if case .failed(let message) = $0.entries[name] { return message }; return nil }
     }
 
-    /// Loads `name` (compiling if needed) and waits for success or failure, for callers
-    /// such as export that must not run without it. Revalidates against the on-disk source.
+    /// Loads and waits (compiling if needed), revalidating the on-disk source; for export that must not run without it.
     func load(named name: String, computeUnits: MLComputeUnits = .all) async -> Bool {
         let key = computeUnits == .all ? name : "\(name)|\(computeUnits.rawValue)"
         let existing: (fingerprint: String, sourceURL: URL)? = state.withLock {

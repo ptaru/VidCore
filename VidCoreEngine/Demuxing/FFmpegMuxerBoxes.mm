@@ -26,9 +26,8 @@ static void writeBE64(uint8_t *p, uint64_t v) {
   writeBE32(p + 4, uint32_t(v & 0xFFFFFFFF));
 }
 
-/// Adds each track's first packet DTS (or fallback `offsetSeconds`) to every `tfdt` in
-/// `moof`s. The muxer pads later tracks to start at the earliest first DTS, so when all start
-/// after zero offset all by that earliest DTS (own DTS would shift late by padding, e.g. reordered video).
+/// Adds first packet DTS (or fallback) to each tfdt; when all start > 0, offset all by earliest because muxer
+/// pads tracks.
 void adjustFragmentTFDT(
     NSMutableData *buffer,
     AVFormatContext *fmt,
@@ -161,7 +160,7 @@ std::vector<uint8_t> hevcParameterSets(const AVPacket *packet, int lengthSize) {
     const int type = (data[offset] >> 1) & 0x3f;
     if (type >= 32 && type <= 34 && !seen[type - 32] && length <= 0xffff) {
       seen[type - 32] = true;
-      // array_completeness, type; one NAL unit; its length; the unit.
+      // array_completeness, type; one NAL; length; unit.
       const uint8_t header[5] = {(uint8_t)(0x80 | type), 0, 1, (uint8_t)(length >> 8), (uint8_t)length};
       arrays[type - 32].insert(arrays[type - 32].end(), header, header + 5);
       arrays[type - 32].insert(arrays[type - 32].end(), data + offset, data + offset + length);

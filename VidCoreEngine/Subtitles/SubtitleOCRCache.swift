@@ -71,7 +71,6 @@ public enum SubtitleOCRCache {
             try? FileManager.default.removeItem(
                 at: directory.appendingPathComponent(key).appendingPathExtension(legacyExtension))
         } catch {
-            // Ignore write errors.
         }
     }
 

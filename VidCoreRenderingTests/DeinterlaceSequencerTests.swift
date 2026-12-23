@@ -2,8 +2,7 @@ import CoreVideo
 import XCTest
 @testable import VidCoreEngine
 
-/// Automatic deinterlacing from synthetic comb measurements: hard-telecined film must be
-/// field-matched wherever its pattern starts; interlaced video with chance clean weaves never.
+/// Telecined film must field-match wherever its pattern starts; interlaced chance clean weaves never.
 final class DeinterlaceSequencerTests: XCTestCase {
     private let buffer: CVPixelBuffer = {
         var buffer: CVPixelBuffer?
@@ -13,8 +12,7 @@ final class DeinterlaceSequencerTests: XCTestCase {
 
     private enum Kind { case clean, combedMatching, combedUnmatched }
 
-    /// A 29.97 fps top-field-first frame. Combed frames measure 0.05; a matching one weaves
-    /// cleanly (0.0002) with the previous bottom field, as 3:2 pulldown does.
+    /// 29.97 fps top-field-first frame: combed 0.05; matching weave 0.0002 with previous bottom field (3:2 pulldown).
     private func frame(_ index: Int, _ kind: Kind) -> VideoFrame {
         var frame = VideoFrame(pixelBuffer: buffer, presentationTime: Double(index) / 29.97, fieldOrder: .topFirst)
         frame.combing = switch kind {
@@ -82,8 +80,8 @@ final class DeinterlaceSequencerTests: XCTestCase {
         XCTAssertTrue(treatments.allSatisfy { $0 == .deinterlace }, "interlaced frames were field-matched")
     }
 
-    /// A seek drops the previous frame (`reset()`) but keeps cadence history; settled telecine
-    /// must field-match from the first frame after the seek that has a predecessor.
+    /// Seek drops the previous frame but keeps cadence history; settled telecine field-matches from the first
+    /// frame with a predecessor.
     func testSeekIntoSettledTelecineKeepsFieldMatching() {
         var sequencer = makeSequencer()
         let settled = feed(&sequencer, telecine(cycles: 30))
@@ -96,8 +94,7 @@ final class DeinterlaceSequencerTests: XCTestCase {
                        "field matching did not resume after the seek: \(treatments.prefix(12))")
     }
 
-    /// Settled interlaced video stays deinterlaced after a seek: a reset must not make a chance weave
-    /// look trustworthy.
+    /// Settled interlaced video stays deinterlaced after a seek: a reset must not make a chance weave look trustworthy.
     func testSeekIntoSettledInterlacedVideoNeverFieldMatches() {
         var sequencer = makeSequencer()
         _ = feed(&sequencer, interlaced(120))
@@ -107,8 +104,7 @@ final class DeinterlaceSequencerTests: XCTestCase {
         XCTAssertTrue(treatments.allSatisfy { $0 == .deinterlace }, "interlaced frames field-matched after a seek")
     }
 
-    /// Stills must reconstruct as playback does: chance weaves in interlaced video interpolate;
-    /// settled telecine weaves.
+    /// Stills reconstruct as playback does: chance weaves interpolate; settled telecine weaves.
     func testStillsAgreeWithPlaybackOnChanceWeaves() {
         var video = makeSequencer()
         _ = feed(&video, interlaced(120))
@@ -122,8 +118,8 @@ final class DeinterlaceSequencerTests: XCTestCase {
         XCTAssertEqual(telecined.deinterlace?.weavesPrevious, true, "a still of settled telecine was not woven")
     }
 
-    /// A clean interlaced-flagged frame during the combing hold is interpolated in stills and
-    /// playback alike; in settled telecine it is progressive both ways.
+    /// Clean interlaced-flagged frames stay interpolated during the combing hold; in settled telecine they
+    /// are progressive.
     func testStillsApplyTheCombingHoldToCleanFrames() {
         var video = makeSequencer()
         _ = feed(&video, interlaced(120))

@@ -67,8 +67,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) BOOL hasJointObjectCoding;
 /// AAC only: the container's AudioSpecificConfig, nil when it has none (ADTS).
 @property(nonatomic, copy, nullable) NSData *audioSpecificConfig;
-/// AAC only: profile found by probing the first frames (FF_PROFILE_AAC_*, object type minus
-/// one), or -1 when unknown or not probed (as by the native Matroska demuxer).
+/// AAC only: probed profile (object type minus one), or -1 when unknown/not probed.
 @property(nonatomic, assign) int probedAACProfile;
 @end
 
@@ -79,9 +78,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy) NSString *codecName;
 @property(nonatomic, assign) BOOL isDefault;
 @property(nonatomic, assign) BOOL isBitmap;
-/// The container flags the track as forced (foreign dialogue only).
+/// Container-forced track (foreign dialogue only).
 @property(nonatomic, assign) BOOL isForced;
-/// The container flags the track for the deaf and hard of hearing (SDH).
+/// Container flags the track for the deaf and hard of hearing (SDH).
 @property(nonatomic, assign) BOOL isHearingImpaired;
 @end
 
@@ -106,32 +105,31 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) BOOL isAudio;
 @property(nonatomic, assign) BOOL isSubtitle;
 @property(nonatomic, assign) BOOL isKeyframe;
+/// Native packets outside the edit range: decoded (`AV_PKT_FLAG_DISCARD`) but not presented.
+@property(nonatomic, assign) BOOL isDiscarded;
+/// Native audio packets: samples the decoder drops from the start and end.
+@property(nonatomic, assign) int leadingTrimSamples;
+@property(nonatomic, assign) int trailingTrimSamples;
 
-/// A packet whose `size`-byte payload the caller writes in place through `mutablePayload`
-/// (followed by libavcodec's input padding). Set the timing and type properties too:
-/// `copyToAVPacket:` takes them from the properties.
+/// Packet with writable `size`-byte payload (plus libavcodec padding); set timing/type before `copyToAVPacket:`.
 - (nullable instancetype)initWithStreamIndex:(int)streamIndex payloadSize:(int)size;
 
-/// Retains immutable video bytes directly. Set timing and type before publication.
+/// Retains immutable video bytes; set timing/type before publication.
 - (instancetype)initWithStreamIndex:(int)streamIndex videoPayload:(NSData *)payload;
 
-/// The writable payload of a packet made with `initWithStreamIndex:payloadSize:`, else NULL.
+/// Writable payload of a `payloadSize:` packet, else NULL.
 @property(nonatomic, readonly, nullable) void *mutablePayload NS_RETURNS_INNER_POINTER;
 
-/// Creates a CMBlockBuffer referencing this packet's memory without copying; it retains the
-/// bytes' owner until release.
+/// Zero-copy CMBlockBuffer retaining the bytes' owner until release.
 - (nullable CMBlockBufferRef)createCMBlockBuffer CF_RETURNS_RETAINED;
 
-/// References an existing AVPacket or copies native video into padded FFmpeg storage.
-/// `outPacket` must be a valid AVPacket pointer.
+/// References existing AVPacket or copies native video into padded FFmpeg storage; `outPacket` must be valid.
 - (BOOL)copyToAVPacket:(void *)outPacket;
 
-/// Attaches HDR10+ from an ITU-T T.35 payload (Matroska BlockAddID 4) as
-/// `AV_PKT_DATA_DYNAMIC_HDR10_PLUS`, as libavformat does; other providers/apps ignored.
-/// Native Matroska packets only.
+/// Attaches ITU-T T.35 (Matroska BlockAddID 4) HDR10+ as libavformat does; native Matroska packets only.
 - (BOOL)attachHDR10PlusFromITUT35:(NSData *)payload;
 
-/// HDR10+ window-0 luminance from the packet's `AV_PKT_DATA_DYNAMIC_HDR10_PLUS`, if any.
+/// Window-0 HDR10+ luminance from AV_PKT_DATA_DYNAMIC_HDR10_PLUS, if present.
 - (BOOL)getHDR10PlusPeakNits:(double *)peakNits averageNits:(double *)averageNits;
 
 @end
@@ -156,7 +154,6 @@ typedef NS_ENUM(NSInteger, FFmpegDemuxReadStatus) {
 
 @class DiscTitleDescriptor;
 
-/// Demuxing only; decoding is FFmpegDecoder's job.
 @interface FFmpegDemuxer : NSObject
 /// Safe during reads and close. The source snapshots its counters under its cache lock.
 @property(nonatomic, readonly, nullable) NSDictionary<NSString *, NSNumber *> *httpStatistics;
@@ -186,7 +183,7 @@ typedef NS_ENUM(NSInteger, FFmpegDemuxReadStatus) {
 
 #pragma mark - I/O Control
 
-/// Request any in-flight I/O to abort (best-effort, used for scrub cancellation).
+/// Best-effort abort of in-flight I/O (scrub cancellation).
 - (void)requestAbortIO;
 
 - (void)clearAbortIO;
@@ -197,16 +194,14 @@ typedef NS_ENUM(NSInteger, FFmpegDemuxReadStatus) {
 
 - (NSArray<FFmpegChapterInfo *> *)getChapters;
 
-/// Embedded TrueType/OpenType fonts for ASS subtitle rendering.
+/// Embedded TrueType/OpenType fonts for ASS rendering.
 - (NSArray<FFmpegFontAttachment *> *)getFontAttachments;
 
-/// Full configuration for FFmpegDecoder decode-only mode, without a URL. Keys: codecId,
-/// width, height, extradata, timeBaseNum, timeBaseDen, audioCodecId, audioExtradata,
-/// audioSampleRate, audioChannels, etc.
+/// Decoder-only config (no URL): codecId, width, height, extradata, timebases, audioCodecId, audioExtradata,
+/// sample rate/channels, etc.
 - (nullable NSDictionary<NSString *, id> *)getDecoderConfig;
 
-/// Keys: audioCodecId, audioSampleRate, audioChannels, audioTimeBaseNum/Den, audioExtradata,
-/// audioStreamIndex.
+/// Keys: audioCodecId, audioSampleRate, audioChannels, audioTimeBaseNum/Den, audioExtradata, audioStreamIndex.
 - (nullable NSDictionary<NSString *, id> *)getAudioDecoderConfigForStream:
     (int)streamIndex;
 
@@ -222,9 +217,8 @@ typedef NS_ENUM(NSInteger, FFmpegDemuxReadStatus) {
 
 #pragma mark - Demuxing
 
-/// Reads a selected packet or reports why none is available. Video-only reads discard audio
-/// and subtitles before wrapping; skipping audio keeps selected video/subtitle packets; a
-/// finite audioEndFloor discards audio ending before that elapsed time.
+/// Reads one selected packet; videoOnly discards audio/subtitles, skipAudio drops audio, audioEndFloor drops
+/// audio ending earlier.
 - (nullable FFmpegDemuxerPacket *)readPacketWithStatus:(FFmpegDemuxReadStatus *)status
                                                  code:(int *)code
                                             videoOnly:(BOOL)videoOnly
@@ -234,29 +228,27 @@ typedef NS_ENUM(NSInteger, FFmpegDemuxReadStatus) {
 
 #pragma mark - Seeking
 
-/// Collect selected subtitle packets around a seek target. Moves the demux position.
+/// Moves the demux position.
 - (NSArray<FFmpegDemuxerPacket *> *)subtitlePrerollForTime:(double)seconds lookback:(double)lookback;
 
-/// Whether the container index lists subtitle stream `streamIndex`'s blocks for range reads
-/// without scanning from the start. Loads Matroska cues first, moving the demux position.
+/// Whether index lists stream's blocks for range reads; loads Matroska cues (moves demux position).
 - (BOOL)isSubtitleStreamIndexed:(int)streamIndex;
 
-/// Selected subtitle packets starting before `end` that can still show at `start`: indexed
-/// tracks start just before the latest blocks at `start`, others `lookback` seconds earlier.
-/// Reads until video passes `end`; moves the demux position.
+/// Subtitle packets that can show at `start`: indexed tracks start at latest blocks, others `lookback`
+/// earlier; reads until video passes `end`; moves position.
 - (NSArray<FFmpegDemuxerPacket *> *)subtitlePacketsFrom:(double)start
                                                      to:(double)end
                                                lookback:(double)lookback
     NS_SWIFT_NAME(subtitlePackets(from:to:lookback:));
 
-/// Reads every packet of `streamIndex` from the start of the file. Moves the demux position.
+/// Reads from the start of the file; moves the demux position.
 - (NSArray<FFmpegDemuxerPacket *> *)allSubtitlePacketsForStream:(int)streamIndex
     NS_SWIFT_NAME(allSubtitlePackets(forStream:));
 
-/// Position the demuxer using elapsed playback time. Returns a libavformat status.
+/// Seeks by elapsed playback time; returns a libavformat status.
 - (int)seekToTime:(double)seconds NS_SWIFT_NAME(seek(to:));
 
-/// Returns the elapsed timestamp of the first indexed video keyframe strictly after `seconds`, or NAN if unavailable.
+/// First indexed video keyframe timestamp strictly after `seconds`, or NAN.
 - (double)nextKeyframeTimeAfter:(double)seconds NS_SWIFT_NAME(nextKeyframeTime(after:));
 
 /// Bound I/O for a seek. Pass zero to remove the deadline.
@@ -266,14 +258,11 @@ typedef NS_ENUM(NSInteger, FFmpegDemuxReadStatus) {
 
 #pragma mark - Utilities
 
-/// Cover image data (JPEG/PNG), or nil if not found.
 - (nullable NSData *)extractCoverImage;
 
-/// The format context's metadata keyed by upper-cased name (libavformat merges Matroska Info
-/// Title and movie-level Tags here). Empty for discs.
+/// Metadata keyed by upper-cased name; empty for discs.
 - (NSDictionary<NSString *, NSString *> *)getContainerMetadata;
 
-/// Audio track info, or nil if none.
 - (nullable NSArray<FFmpegAudioTrackInfo *> *)getAudioTracks;
 
 /// Selects `streamIndex` (from getAudioTracks), or -1 for no audio; NO if invalid.
@@ -293,7 +282,6 @@ typedef NS_ENUM(NSInteger, FFmpegDemuxReadStatus) {
 
 - (void)close;
 
-/// Whether extradata was manually synthesized due to missing headers.
 @property(nonatomic, readonly) BOOL didSynthesizeExtradata;
 
 @end

@@ -3,8 +3,7 @@ import os
 import VidCoreEngine
 
 extension AirPlayController {
-    /// Mirrors the receiver's subtitle choice into the player, mapping the forced
-    /// "off" track back to off.
+    /// Mirrors the receiver's subtitle choice into the player, mapping the forced "off" track back to off.
     func followReceiverSubtitleSelection(of item: AVPlayerItem) async {
         guard isActive, item === avPlayer.currentItem, let player = viewModel?.player,
               let info = active?.info, !info.subtitleRenditions.isEmpty,
@@ -23,8 +22,8 @@ extension AirPlayController {
         await player.selectSubtitleTrack(at: index)
     }
 
-    /// Shows the player's subtitle track on the receiver by switching renditions only.
-    /// With subtitles off, a forced track in the audio's language still shows.
+    /// Shows the player's subtitle track via renditions only; with subtitles off, a forced track in the
+    /// audio's language still shows.
     func applySubtitleSelection() async {
         guard let player = viewModel?.player else { return }
         let index = player.selectedSubtitleTrackIndex

@@ -1,7 +1,7 @@
 import Foundation
 
-/// Offscreen extended-linear HDR output uses 1.0 at ``sdrPeakNits``; the presenter
-/// scales that reference by EDR headroom to estimate display peak for Dolby Vision trims.
+/// Offscreen extended-linear HDR uses 1.0 at ``sdrPeakNits``; the presenter scales it by EDR headroom for
+/// Dolby Vision display peak.
 public enum ToneMapping {
     /// SDR reference white in nits.
     public static let sdrPeakNits: Float = 100.0

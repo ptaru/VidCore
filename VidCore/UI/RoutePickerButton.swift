@@ -13,7 +13,8 @@ struct RoutePickerButton: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: AVRoutePickerView, context: Context) {
-        if nsView.player !== controller.avPlayer {
+        // A cast handed to the next playlist item takes its picker along: leave that one's route alone.
+        if nsView === controller.routePickerView, nsView.player !== controller.avPlayer {
             nsView.player = controller.avPlayer
         }
     }

@@ -38,8 +38,7 @@ public struct TrueHDSpatialStatistics: Sendable, Encodable {
     public let longestLossFrames: Int
 }
 
-/// One instance per uninterrupted run of a track, confined to PlaybackWorker; the TrueHD
-/// decoder needs major sync after a seek.
+/// One instance per uninterrupted track run, confined to PlaybackWorker; TrueHD needs major sync after seek.
 final class SpatialAudioSession {
     private var session: OpaquePointer
     private let encoder: APACEncoder
@@ -57,9 +56,8 @@ final class SpatialAudioSession {
     private let floor: Double?
     var format: CompressedAudioFormat { encoder.format }
 
-    /// DTS-HD MA can be ordinary channel audio. Reject it before starting the APAC
-    /// converter. Probe each run independently so a damaged packet cannot disable a
-    /// later seek. The playback decoder still receives the complete original sequence.
+    /// DTS-HD MA can be plain channels; reject before APAC. Probe each run independently so a bad packet
+    /// can't disable a later seek.
     static func probeDTS(_ data: Data, layout: TrueHDLayout) throws {
         guard !data.isEmpty, data.count <= 65536 else { throw APACEncoder.Failure.invalidStream }
         guard let handle = SpatialCodec.dtsX.create(layout.rawValue) else { throw APACEncoder.Failure.unavailable }
@@ -115,8 +113,7 @@ final class SpatialAudioSession {
 
     @available(macOS 26, *)
     func push(_ data: Data, time: Double) throws -> [SpatialPacket] {
-        // A seek can retain an isolated major sync before contiguous preroll; discard that
-        // fragment only before any PCM has escaped.
+        // A seek can retain isolated major sync before contiguous preroll; discard only before PCM escapes.
         if let origin, time.isFinite {
             let delta = time - origin - Double(sourceFrames) / APACEncoder.rate
             if codec == .trueHD, abs(delta) > 0.005, inputFrames == 0, let floor, origin < floor {
@@ -152,8 +149,7 @@ final class SpatialAudioSession {
     private func consume(_ frames: Int) throws -> [SpatialPacket] {
         guard frames >= 0 else { throw APACEncoder.Failure.decoder(sourceFrames) }
         inputFrames += frames
-        // Decoder reads are smaller than one APAC block; fill the reusable buffer directly
-        // and retain only overflow after synchronous encoding.
+        // Decoder reads are smaller than one APAC block; fill reusable buffer, retain overflow after encoding.
         let available = frames * encoder.channels
         let count = APACEncoder.frames * encoder.channels
         let take = min(available, count - pcm.count)

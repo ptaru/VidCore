@@ -1,8 +1,7 @@
 #pragma once
 
-// Included by FFmpegDemuxer.mm. One demux cursor, one serial URLSession
-// delegate queue. The condition protects all shared transfer/cache state.
-// Only the demux thread waits. A replaced task can never publish stale data.
+// Included by FFmpegDemuxer.mm. One cursor, serial URLSession delegate queue; condition guards shared
+// state; only demux thread waits; a replaced task can never publish stale data.
 @interface VCHTTPSource : NSObject <NSURLSessionDataDelegate>
 @property(atomic) BOOL useNativeProtocol;
 @property(nonatomic, copy) BOOL (^interrupted)(void);

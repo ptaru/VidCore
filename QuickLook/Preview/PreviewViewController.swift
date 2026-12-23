@@ -107,8 +107,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
             defer { original(marshal, dispatchSelector, connection, invocation, isReply) }
             guard !isReply, getSelector(invocation, selectorGetter) == geometrySelector else { return }
 
-            // The first CGRect follows the Boolean and its padding. ViewBridge uses
-            // a negative size for this host-window frame when the view is detached.
+            // The first CGRect follows the Boolean and padding; ViewBridge uses a negative size when detached.
             let detached = withUnsafeTemporaryAllocation(of: UInt64.self, capacity: 13) { storage in
                 getArgument(invocation, argumentGetter, UnsafeMutableRawPointer(storage.baseAddress!), 2)
                 return Double(bitPattern: storage[3]) < 0 && Double(bitPattern: storage[4]) < 0
@@ -236,10 +235,8 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         removeWindowObservation()
     }
 
-    // Finder's inspector sizes an unloaded preview view to this placeholder height and
-    // asks for its natural size only once at load. Report an aspect-fitted size for the
-    // widest inspector rather than the current one so it fits at full width and narrower
-    // windows letterbox slightly instead of pillarboxing when widened.
+    // Finder sizes an unloaded inline preview to this placeholder height and asks for natural size once;
+    // fitting the widest inspector lets narrower windows letterbox.
     private static let inlinePlaceholderHeight: CGFloat = 128
     // A 400-point Get Info window, Finder's maximum, gives a 368-point preview.
     private static let widestInspectorPreviewWidth: CGFloat = 368
@@ -260,7 +257,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
     private func panelPreviewSize(for videoSize: NSSize, aspect: Double) -> NSSize {
         guard let screen = view.window?.screen ?? NSScreen.main else { return videoSize }
 
-        // Match a native Quick Look movie panel's content bounds, leaving room for chrome and margins.
+        // Match a native Quick Look movie panel's content bounds, leaving room for chrome.
         let available = screen.visibleFrame.insetBy(dx: 56, dy: 56).size
         guard available.width > 0, available.height > 0 else { return videoSize }
         let limit = NSSize(
@@ -361,8 +358,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
     }
 }
 
-/// Volume and mute shared by every Quick Look preview. All previews run in this extension,
-/// so its own defaults (in its sandbox container) are global across preview windows.
+/// Volume and mute shared by every Quick Look preview; the extension's defaults are global.
 @MainActor
 enum PreviewVolume {
     private static let levelKey = "previewVolume"

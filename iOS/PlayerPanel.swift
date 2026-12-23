@@ -77,9 +77,7 @@ struct PlayerPanel: View {
     }
 }
 
-/// iPhone keeps its compact sheet detents and background interaction. On regular-width iPad
-/// the panel gets a page-sized sheet so Settings and Export forms are neither cramped in a
-/// medium detent nor clipped.
+/// Regular-width iPad gets a page-sized sheet; iPhone keeps compact detents and background interaction.
 private struct PlayerPanelPresentation: ViewModifier {
     let session: PhoneSession
     let panel: PhonePanel
@@ -92,10 +90,7 @@ private struct PlayerPanelPresentation: ViewModifier {
                 .presentationSizing(.page)
         } else {
             content
-                .presentationDetents([.medium, .large])
-                .presentationContentInteraction(.scrolls)
-                .modifier(ReportsSheetTop(session: session))
-                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+                .playerSheet(session: session)
         }
     }
 }
@@ -163,10 +158,10 @@ private struct ExportControls: View {
             }
         } footer: {
             Text(trimSelection == nil
-                 ? "Exports the whole file. Choose Trim from the player menu to export part of it."
+                 ? "Choose Trim from the player menu to export part of it."
                  : usesTrimSelection
-                 ? "Exports the trimmed span. Choose Trim from the player menu to change it."
-                 : "Exports the whole file, ignoring the current trim.")
+                 ? "Choose Trim from the player menu to change the span."
+                 : "The current trim is ignored.")
         }
         Section {
             Picker("Format", selection: $settings.container) {
@@ -345,8 +340,7 @@ private struct ExportControls: View {
         source != nil && problems.isEmpty && displayedRange.upperBound > displayedRange.lowerBound && session.file != nil
     }
 
-    /// Checks whether stream-copying is valid (including picture, geometry and size, which
-    /// `effective(range:)` strips when copying).
+    /// Checks whether stream-copying is valid, including picture/geometry/size that `effective(range:)` strips.
     private var copyProblems: [String] {
         guard let source else { return [] }
         var copy = settings
@@ -377,8 +371,7 @@ private struct ExportControls: View {
         settings.conformDynamicRange(to: source)
     }
 
-    /// Mirrors Mac Save: source container, stream copy unless processed or not copyable,
-    /// keeping every track and the trimmed span.
+    /// Mirrors Mac Save: source container, stream copy unless processed, keeping every track and trimmed span.
     private func configure() {
         guard case .editing = phase, source == nil, let file = session.file, let decoder = player.decoder else { return }
         session.commitEdits()
@@ -502,6 +495,18 @@ private struct ExportControls: View {
     }
 }
 
+extension View {
+    /// Partial-height player sheet: medium/large detents, background interaction and default accent.
+    func playerSheet(session: PhoneSession) -> some View {
+        self
+            .tint(.accentColor)
+            .modifier(PlayerSheetDetents())
+            .presentationContentInteraction(.scrolls)
+            .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+            .modifier(ReportsSheetTop(session: session))
+    }
+}
+
 /// Running export and output owned by the panel, so the export outlives form sections that come and go.
 @MainActor @Observable final class ExportRun {
     @ObservationIgnored var task: Task<Void, Never>?
@@ -522,6 +527,25 @@ private struct ExportControls: View {
         task?.cancel()
         task = nil
         removeOutput()
+    }
+}
+
+struct PlayerSheetDetents: ViewModifier {
+    @State private var detent: PresentationDetent = .medium
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let partial = detent == .medium && verticalSizeClass != .compact
+        content
+            .scrollContentBackground(partial ? .hidden : .automatic)
+            .background {
+                Color.black.opacity(partial ? 0.32 : 0)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: partial)
+            }
+            .presentationDetents([.medium, .large], selection: $detent)
     }
 }
 

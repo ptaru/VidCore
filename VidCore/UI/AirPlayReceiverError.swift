@@ -1,7 +1,7 @@
 import Foundation
 
-/// Receiver refusal messages. HLS needs no fallback: its multivariant playlist already
-/// offers source and re-encoded variants, so the receiver picks what it can play.
+/// Receiver refusal messages; HLS needs no fallback since its multivariant playlist already offers source and
+/// re-encoded variants.
 enum AirPlayReceiverError {
     /// The receiver's OSStatus, found through AVFoundation's underlying error chain.
     static func receiverStatus(of error: Error?) -> OSStatus? {

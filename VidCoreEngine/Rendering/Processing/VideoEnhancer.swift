@@ -1,8 +1,6 @@
-// VideoToolbox frame processors (temporal noise filter, low-latency super resolution and
-// interpolation) run on decoded frames before the presenter queue: they need whole frames and
-// neighbours, so they sit beside deinterlacing, not in the per-draw Metal chain. Only
-// progressive SDR/HDR10/HLG in an accepted format is enhanced; DV, deinterlaced and
-// unsupported frames pass through unchanged.
+// VideoToolbox frame processors (noise filter, super resolution, interpolation) run on
+// decoded frames before the presenter queue because they need whole frames and neighbours.
+// Only progressive SDR/HDR10/HLG is enhanced; DV, deinterlaced and unsupported frames pass.
 
 import CoreMedia
 import CoreVideo
@@ -21,7 +19,6 @@ struct VideoEnhancementRequest: Equatable, Sendable {
 }
 
 extension VideoFrame {
-    /// Whether VideoToolbox's processors can take the frame as it is.
     var acceptsEnhancement: Bool {
         guard doviProfile == 0, enhancement == nil, reconstruction == nil,
               fieldOrder == .progressive, deinterlace == nil
@@ -74,16 +71,14 @@ actor VideoEnhancer {
     private var scaleGovernor = StageGovernor(name: "Super resolution")
     /// Halvings of the requested interpolation rate while this Mac can't keep up with it.
     private var rateDivisor = 1.0
-    /// Frames left to pass through before trying interpolation again, after even the
-    /// lowest useful rate fell behind.
+    /// Frames left passing through before retrying interpolation after lowest rate fell behind.
     private var pausedFrames = 0
     private var pauseLength = 0
-    /// Pairs of steady, light load needed before trying a higher rate, doubled each
-    /// time a raise has to be taken back so the rate doesn't oscillate.
+    /// Pairs of steady light load before raising, doubled after a raise is taken back.
     private var raiseAfterPairs = 48
     private var lastStepRaised = false
-    /// Serializes `process` and `enhanceStill` across `await` suspension points so
-    /// `VTFrameProcessor` sessions are never invoked concurrently or released mid-flight.
+    /// Serialises `process`/`enhanceStill` across awaits so `VTFrameProcessor` sessions never
+    /// run concurrently or release mid-flight.
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private(set) var label = ""
@@ -113,7 +108,6 @@ actor VideoEnhancer {
         pairsMeasured = 0
     }
 
-    /// Releases the processors, such as when playback closes.
     func close(before generation: Int) {
         guard generation > self.generation else { return }
         self.generation = generation
@@ -134,8 +128,7 @@ actor VideoEnhancer {
         interpolationRate = 0
     }
 
-    /// The frames to queue for `frame`: interpolated frames ahead of it, then the
-    /// frame itself, each denoised and upscaled as requested.
+    /// Frames to queue for `frame`: interpolated frames ahead, then it, each denoised/upscaled.
     func process(_ frame: VideoFrame, request: VideoEnhancementRequest, generation: Int) async -> [VideoFrame] {
         await acquireExecution()
         defer { releaseExecution() }
@@ -206,8 +199,7 @@ actor VideoEnhancer {
                 output += interpolated
                 let interval = current.presentationTime - previous.presentationTime
                 if !interpolated.isEmpty, interval > 0 {
-                    // All of this frame's enhancement counts, so the rate also makes
-                    // room for noise reduction and super resolution.
+                    // All of this frame's enhancement counts, so interpolation rate leaves room for the rest.
                     adjustInterpolationRate(
                         load: (CACurrentMediaTime() - processStarted) / interval, target: target,
                         requested: request.interpolationRate, interval: interval)
@@ -231,8 +223,7 @@ actor VideoEnhancer {
         return output
     }
 
-    /// Re-enhances a single paused frame with spatial stages (denoise / super resolution)
-    /// without disturbing playback's temporal history.
+    /// Re-enhances a paused frame with spatial stages only, keeping temporal history intact.
     func enhanceStill(
         _ frame: VideoFrame, request: VideoEnhancementRequest, generation: Int
     ) async -> (frame: VideoFrame, label: String)? {
@@ -337,7 +328,7 @@ actor VideoEnhancer {
             let factors = VTLowLatencySuperResolutionScalerConfiguration.isSupported
                 ? VTLowLatencySuperResolutionScalerConfiguration.supportedScaleFactors(frameWidth: width, frameHeight: height)
                 : []
-            // The largest supported factor up to what's asked for.
+            // The largest supported factor up to the requested one (at least 2×).
             guard let chosen = factors.filter({ $0 > 1 && $0 <= max(factor, 2) }).max() else {
                 reportUnavailable(key, supported: nil, factors: factors)
                 return nil
@@ -370,9 +361,8 @@ actor VideoEnhancer {
         #endif
     }
 
-    /// Scales interpolation rate to what this Mac sustains; `load` is the share of a frame
-    /// interval a pair took (decoding/drawing need the rest). Halve when averaged load stays
-    /// high, double back when twice the work fits; below the lowest doubling rate, pause.
+    /// Scales interpolation rate to what this Mac sustains; `load` is share of a frame interval
+    /// a pair took. Halve above 0.6, double back with headroom, pause below lowest useful rate.
     private func adjustInterpolationRate(load: Double, target: Double, requested: Double, interval: Double) {
         // The first pairs after a start or change include the model warming up.
         interpolationLoad = pairsMeasured <= 4 ? load : 0.9 * interpolationLoad + 0.1 * load
@@ -403,9 +393,8 @@ actor VideoEnhancer {
         }
     }
 
-    /// Frames between `previous` and `next` on a `rate` fps grid. Uses the low-latency
-    /// interpolator (takes the decoder's biplanar 4:2:0; full conversion needs RGBA) at quarter
-    /// phases, so each frame lands within an eighth of its time.
+    /// Frames between `previous` and `next` on a `rate` fps grid. Low-latency interpolator takes
+    /// biplanar 4:2:0 at quarter phases, so each frame lands within an eighth of its time.
     @available(macOS 26.0, *)
     private func interpolate(from previous: VideoFrame, to next: VideoFrame, rate: Double) async -> [VideoFrame] {
         #if targetEnvironment(simulator)
@@ -493,8 +482,7 @@ actor VideoEnhancer {
 
     // MARK: - Sessions
 
-    /// The format a processor taking `supported` formats runs `format` in: the format
-    /// itself, or for software-decoded planar 4:2:0, its biplanar equivalent.
+    /// Format the processor runs `format` in: itself, or planar 4:2:0's biplanar equivalent.
     private static func workingFormat(for format: OSType, supported: [OSType]) -> OSType? {
         if supported.contains(format) { return format }
         let biplanar: OSType? = switch format {
@@ -630,8 +618,7 @@ private extension VideoEnhancer.Stage {
     }
 }
 
-/// Turns a per-frame stage off while it exceeds its share of each frame interval, retrying
-/// later and waiting longer each time. Shares are measured, not assumed from hardware.
+/// Turns a stage off while over 40% of the frame interval, retrying later with backoff. Shares are measured.
 private struct StageGovernor {
     private static let logger = Logger(subsystem: "VidCore", category: "Enhancement")
     /// The share of a frame interval one stage may take on average.

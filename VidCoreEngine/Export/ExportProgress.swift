@@ -48,8 +48,7 @@ public struct ExportOutcome: Sendable, Equatable {
     public var startMovedEarlier: Double = 0
     /// Pictures written; zero for stream copy.
     public var pictures = 0
-    /// How many pictures each processing stage was applied to, by the stage's name as the
-    /// processing chain labels it (a shader's name, a neural model's file name).
+    /// Pictures per stage, keyed by the processing chain's stage name (shader or neural model file name).
     public var stagePictures: [String: Int] = [:]
 }
 
@@ -104,8 +103,7 @@ public enum ExportError: LocalizedError, Equatable {
         (path as NSString).lastPathComponent
     }
 
-    /// The single mapping of part errors to user-facing ones, so the message doesn't depend
-    /// on which part failed; ExportError, cancellation and Cocoa errors pass through.
+    /// Maps part errors to user-facing types; ExportError, cancellation and Cocoa errors pass through.
     static func mapped(_ error: Error) -> Error {
         switch error {
         case is ExportError, is CancellationError, is CocoaError: return error

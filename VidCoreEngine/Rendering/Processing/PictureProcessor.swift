@@ -1,9 +1,6 @@
-// Metal picture-processing chain between decode and final draw. With all options at their
-// defaults it encodes nothing and the draw samples decoded planes directly. Otherwise it
-// encodes: plane hooks -> convert to R'G'B' float16 (chroma upscaling, deblocking, debanding,
-// DV reshape to PQ) -> peak measurement -> main hooks -> scale/MetalFX -> scaled hooks ->
-// sharpen. The draw samples the result 1:1 with picture controls/tone mapping/dithering fused.
-// Private float16 intermediates are reused each frame: one command queue, in-order frames.
+// Metal picture-processing chain: plane hooks -> convert to R'G'B' float16 -> peak -> main
+// hooks -> scale/MetalFX -> scaled hooks -> sharpen; all defaults encode nothing. Private
+// float16 intermediates are reused each frame (one queue, in-order).
 
 @preconcurrency import CoreML
 import CoreVideo
@@ -40,10 +37,9 @@ final class PictureProcessor: @unchecked Sendable {
         var pixelBuffer: CVPixelBuffer
         /// Plane textures (Y, CbCr or Y, Cb, Cr).
         var planes: [MTLTexture]
-        /// What owns the luma texture when planes are the decoded picture as-is. A neural upscaler
-        /// reads them before this command buffer runs, so they must not be deinterlaced in it.
+        /// Owner of luma when planes are decoded as-is; neural reads before this buffer, so no deinterlacing here.
         var decodedLumaOwner: AnyObject?
-        /// Seconds the frame is shown for at its source rate.
+        /// Seconds per frame at source rate.
         var frameDuration: Double = 0
         var layout: UInt32
         /// `VIDEO_SIGNAL_*` of the decoded frame.
@@ -59,10 +55,8 @@ final class PictureProcessor: @unchecked Sendable {
         var drawnSize: SIMD2<Int>
         /// Size of the render target, which bounds how far the chain scales.
         var targetSize: SIMD2<Int>
-        /// Whether a measured peak would be used: by the draw's tone mapping or the
-        /// layer's EDR metadata.
+        /// Whether a measured peak is used (draw tone mapping or layer EDR metadata).
         var usesPeak: Bool
-        /// Optional translucent watermark matte to invert over its ROI.
         var watermarkMatte: WatermarkMatte? = nil
     }
 
@@ -78,8 +72,7 @@ final class PictureProcessor: @unchecked Sendable {
     let neuralModels = NeuralModelCache()
     /// Not lazy: `recordFrame` reaches it from command-buffer completion handlers.
     let neuralRunner: NeuralModelRunner
-    /// The model the last primary draw upscaled with, and the decoded size it applied to,
-    /// for starting the frames queued after it.
+    /// Model and decoded size the last primary draw upscaled with, for prefetching queued frames.
     var neuralPrefetch: (
         model: MLModel, secondary: MLModel?, name: String, size: SIMD2<Int>,
         rgbConvert: ((MTLCommandBuffer, [MTLTexture], MTLTexture) -> Void)?
@@ -103,18 +96,16 @@ final class PictureProcessor: @unchecked Sendable {
     #if canImport(MetalFX)
     var spatialScaler: (key: SIMD4<Int>, scaler: MTLFXSpatialScaler)?
     #endif
-    /// False where MetalFX is absent (the iOS Simulator SDK); the MetalFX upscaler then
-    /// falls back to the separable scalers.
+    /// False without MetalFX (iOS Simulator SDK); falls back to the separable scalers.
     let supportsMetalFX: Bool
     let timer: PassTimer?
     var frameIndex: UInt32 = 0
-    /// Offline rendering (export): never reduce or skip requested processing for budgets, wait
-    /// for neural predictions, and record an unusable stage in `offlineFailure` instead of
-    /// drawing without it. Render-thread owned; set before the first draw.
+    /// Offline rendering: never reduce/skip for budgets, wait for neural predictions, and record
+    /// unusable stages in `offlineFailure` instead of drawing without them. Render-thread owned.
     var offline = false {
         didSet { neuralRunner.offline = offline }
     }
-    /// The first requested stage an offline draw could not apply, since it was last taken.
+    /// First failed stage since `takeOfflineFailure` was last called.
     private(set) var offlineFailure: String?
 
     func takeOfflineFailure() -> String? {
@@ -154,7 +145,7 @@ final class PictureProcessor: @unchecked Sendable {
         shared.withLock { $0.statistics }
     }
 
-    /// The tone-mapping peak measured from recent frames, when detection is on.
+    /// Recent measured tone-mapping peak, when detection is on.
     var measuredPeakNits: Float? { peak.peakNits }
 
     var qualityReduction: Int { shared.withLock { $0.quality.level } }
@@ -169,8 +160,7 @@ final class PictureProcessor: @unchecked Sendable {
 
     // MARK: - Encoding
 
-    /// Encodes the chain for `settings`, or returns `nil` when the draw can use the
-    /// planes directly.
+    /// Encodes the chain, or returns nil when the draw can use the planes directly.
     func encode(
         _ input: Input, settings requested: VideoProcessingSettings,
         primaryDraw: Bool,
@@ -181,8 +171,7 @@ final class PictureProcessor: @unchecked Sendable {
             if primaryDraw { state.quality.reset(for: requested, drawnSize: input.drawnSize) }
             return requested.adaptiveQuality && !offline ? state.quality.level : 0
         }
-        // Offline rendering has no frame deadline, so memory pressure slows it rather than
-        // changing its output.
+        // Offline has no deadline, so memory pressure slows it without changing output.
         let settings = offline ? requested : GPUResourceBudget.shared.limit(requested.reduced(by: level))
 
         let isPQ = input.signal == UInt32(VIDEO_SIGNAL_PQ) || input.signal == UInt32(VIDEO_SIGNAL_DOVI)
@@ -255,7 +244,6 @@ final class PictureProcessor: @unchecked Sendable {
 
         let frameTimer = primaryDraw ? timer?.begin() : nil
         var labels: [String] = []
-        // 0. CoreML / ANE neural luma upscaler (when upscaling) & plane hooks.
         var planes = input.planes
         var layout = input.layout
         if let activeNeuralModel, !activeNeuralIsRGB, let neuralModelName = settings.neuralModel,
@@ -542,7 +530,6 @@ final class PictureProcessor: @unchecked Sendable {
     #if DEBUG
     static let lastTimingLog = OSAllocatedUnfairLock(initialState: 0.0)
 
-    /// Logs pass timings at most every five seconds.
     static func logTimings(_ timings: [VideoPassTiming]) {
         let now = CACurrentMediaTime()
         let due = lastTimingLog.withLock { last -> Bool in
@@ -608,9 +595,8 @@ final class PictureProcessor: @unchecked Sendable {
     /// Whether the last draw upscaled with a neural model (frames queued after it can prefetch).
     var prefetchesNeural: Bool { neuralPrefetch != nil }
 
-    /// Starts upscaling a decoded frame queued after the last draw, so that its prediction
-    /// runs while the current frame is on screen.
-    /// `deadline` is the host time the frame is due.
+    /// Starts upscaling a decoded frame queued after the last draw so prediction runs while the
+    /// current frame is on screen; `deadline` is the host time the frame is due.
     func prefetchNeural(_ pixelBuffer: CVPixelBuffer, planes: [MTLTexture], owners: [AnyObject], deadline: Double) {
         guard let neuralPrefetch, let luma = planes.first,
               SIMD2(luma.width, luma.height) == neuralPrefetch.size
@@ -629,7 +615,6 @@ final class PictureProcessor: @unchecked Sendable {
         }
     }
 
-    /// Drops intermediate textures, e.g. when playback closes.
     func flush() {
         textures.removeAll()
         shaderBuffers.removeAll()
@@ -753,8 +738,7 @@ final class PictureProcessor: @unchecked Sendable {
     func resetMeasurements() {
         peak.reset()
         fade.reset()
-        // The neural timeline is history too: a seek must fence off waiting predictions
-        // and reset any stateful model's state, or they advance across the discontinuity.
+        // A seek must fence waiting predictions and reset stateful model state across the discontinuity.
         neuralRunner.flush()
         shared.withLock { $0.statistics.measuredPeakNits = nil }
     }

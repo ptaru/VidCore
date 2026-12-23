@@ -10,20 +10,16 @@ using namespace metal;
 struct BwdifParameters {
     /// Row parity of the field copied from the current frame: 0 for the top field.
     int keptField;
-    /// The kept field is the frame's first: missing rows come from the previous and
-    /// current frames, otherwise from the current and next frames.
+    /// Kept field is frame's first: missing rows come from previous/current, else current/next.
     int keepsFirstField;
     /// No neighbouring frames: interpolate within the kept field only.
     int spatialOnly;
     /// Normalized sample to integer code value.
     float codeScale;
     int maxCode;
-    /// Take the missing rows unchanged from `previous`: a field match that rebuilds
-    /// a telecined film frame.
+    /// Take missing rows unchanged from `previous`: a field match rebuilding telecined film.
     int weave;
-    /// Behave like yadif: interpolate from the kept field alone rather than with
-    /// bwdif's filter that blends in the neighbouring fields, and let the spatial
-    /// check judge pixels with no motion instead of taking the temporal average.
+    /// Behave like yadif: spatial filter only, and spatial check on still pixels instead of temporal average.
     int spatialInMotion;
 };
 
@@ -31,8 +27,7 @@ constant int coefLF[2] = { 4309, 213 };
 constant int coefHF[3] = { 5570, 3801, 1016 };
 constant int coefSP[2] = { 5077, 981 };
 
-/// Row `y + offset`, reflected back into the plane across `y` when it falls outside.
-/// Odd offsets keep the row in the other field, even ones in the same field.
+/// Row `y + offset`, reflected across `y` when outside; odd offsets stay in the other field.
 static int tapRow(int y, int offset, int height) {
     int row = y + offset;
     if (row < 0 || row >= height) row = y - offset;
@@ -95,9 +90,8 @@ kernel void bwdifPlane(
         const int4 temporal2 = (abs(codes(next, x, y, -1, height, s) - c)
                                 + abs(codes(next, x, y, 1, height, s) - e)) >> 1;
         int4 diff = max(temporal0 >> 1, max(temporal1, temporal2));
-        // Pixels with no motion take the temporal average, before the spatial check.
-        // Clean Motion leaves them to the spatial check, as yadif does: the
-        // neighbouring fields can agree on content the kept field does not show.
+        // Still pixels take the temporal average before the spatial check; Clean Motion leaves
+        // them to the spatial check, as yadif does: neighbouring fields can agree on hidden content.
         const bool4 still = diff == 0 && p.spatialInMotion == 0;
 
         const bool edge = y < 4 || y + 5 > height;
@@ -152,10 +146,8 @@ static float wovenLuma(texture2d<float, access::read> top, texture2d<float, acce
     return ((row & 1) != 0 ? bottom : top).read(uint2(x, row)).r;
 }
 
-/// Counts combed 16×16 blocks in the weave of `top`'s even rows and `bottom`'s odd rows.
-/// A pixel is combed when it stands out from both rows of the other field, those agree,
-/// and so does the next row of its own field, and it changed since `reference`: combing
-/// comes from inter-field motion, not static horizontal edges or one-row lines.
+/// Counts combed 16×16 blocks in the weave of `top`'s even rows and `bottom`'s odd rows; a pixel
+/// is combed if it stands out, the other field's rows and its next agree, and it changed since `reference`.
 kernel void combBlocks(
     texture2d<float, access::read> top [[texture(0)]],
     texture2d<float, access::read> bottom [[texture(1)]],

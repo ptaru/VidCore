@@ -1,14 +1,12 @@
 import SwiftUI
 import VidCoreEngine
 
-/// Control-bar menus on iOS/iPadOS: unified three-tab Tracks selector and optional Disc menu.
 enum PhoneMenu: Hashable, Identifiable {
     case tracks, disc
     var id: Self { self }
 }
 
-/// Trailing control group (Tracks, Disc, AirPlay, PiP), kept apart from `PhoneTransport`
-/// (which re-renders every frame) so open panels aren't rebuilt.
+/// Trailing controls kept apart from `PhoneTransport` (re-renders every frame) so open panels aren't rebuilt.
 struct PhoneTrackButtons: View {
     let session: PhoneSession
     let compact: Bool
@@ -74,13 +72,9 @@ struct PhoneTrackButtons: View {
         } else {
             DiscMenuPopover(viewModel: session, isPresented: shown)
                 .padding(.top, 16)
-                .tint(.accentColor)
+                .playerSheet(session: session)
                 .presentationCompactAdaptation(.sheet)
-                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .presentationContentInteraction(.scrolls)
-                .modifier(ReportsSheetTop(session: session))
-                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
     }
 

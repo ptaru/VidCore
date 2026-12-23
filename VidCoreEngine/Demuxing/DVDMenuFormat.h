@@ -1,6 +1,5 @@
-// Clean-room DVD-Video format types and VM interpreter, implemented from published DVD-Video
-// documentation (see docs/clean-room-dvd-navigation.md). No libdvdnav/libdvdread source,
-// headers or derivatives were consulted.
+// Clean-room DVD-Video format/VM from published docs (docs/clean-room-dvd-navigation.md); no
+// libdvdnav/libdvdread source or headers.
 #pragma once
 
 #include <array>
@@ -79,8 +78,7 @@ bool parseDsiPacket(const uint8_t *sector, size_t length, DsiPacket &out);
 
 enum class Direction { Up, Down, Left, Right };
 
-// Resolves the button selected by a direction press: authored BTN_IT adjacency wins, else
-// nearest button centre in that direction; currentNumber when no other button qualifies.
+// Direction press: authored BTN_IT adjacency wins, else nearest button centre; currentNumber if none.
 int buttonNumberInDirection(const HighlightInfo &hli, int currentNumber, Direction dir);
 int buttonNumberAtPoint(const HighlightInfo &hli, int x, int y); // 0 = none.
 int highlightIndexForNumber(const HighlightInfo &hli, int number); // -1 = none.
@@ -129,4 +127,4 @@ bool globalTitleLocation(const std::vector<uint8_t> &vmg, int globalTtn, int &vt
 bool menuCellAddress(const std::vector<uint8_t> &ifo, bool isVmg, uint16_t vobId, uint8_t cellId,
                      uint32_t &firstSector, uint32_t &lastSector);
 
-} // namespace vidcore::dvdmenu
+}

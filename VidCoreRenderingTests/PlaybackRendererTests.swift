@@ -2,8 +2,7 @@ import AppKit
 import XCTest
 @testable import VidCoreEngine
 
-/// Plays the generated clip through the real presentation path: a `MetalVideoView` in a
-/// window supplies the display link, layer and screen, driving `VideoPresentationTarget`.
+/// Plays the generated clip through a `MetalVideoView` and `VideoPresentationTarget` display link, layer and screen.
 @MainActor
 final class PlaybackRendererTests: XCTestCase {
     private static var clipURL: URL?
@@ -52,7 +51,7 @@ final class PlaybackRendererTests: XCTestCase {
             throw XCTSkip("No visible screen: renderer tests need a logged-in, unlocked session")
         }
 
-        let player = MediaPlayer()
+        let player = MediaPlayer.muted()
         player.setDisplayLinkSource(view)
         await player.setRenderer(view.output)
         return player
@@ -72,6 +71,17 @@ final class PlaybackRendererTests: XCTestCase {
         view?.output.statistics ?? VideoRendererStatistics()
     }
 
+    /// A Metal draw started before the system layer takes over is counted later, so wait for the count to settle first.
+    private func settledStatistics() async throws -> VideoRendererStatistics {
+        var latest = statistics()
+        while true {
+            try await Task.sleep(for: .milliseconds(250))
+            let next = statistics()
+            if next.metalSubmittedFrames == latest.metalSubmittedFrames { return next }
+            latest = next
+        }
+    }
+
     private func presentedTime() -> Double? {
         view?.output.presentedFrame?.presentationTime
     }
@@ -82,29 +92,7 @@ final class PlaybackRendererTests: XCTestCase {
         }
     }
 
-    func testPausedHistoryHandsOffWithoutAnotherGestureOrSeek() async throws {
-        let player = try await makeAttachedPlayer()
-        try await player.load(url: try await clip())
-        await player.seek(to: 2.5)
-        XCTAssertNotNil(player.surfaceHistory)
-        player.startScrub(prefersBufferedVideo: true)
-        await player.scrubPreparationTask?.value
-        XCTAssertNil(player.surfaceHistory)
-        // No gesture event has asked the foreground decoder for these pictures.
-        await waitUntil("earlier pictures from paused history") {
-            player.surfaceScrub?.window.picture(at: 2.25) != nil
-        }
-        XCTAssertEqual(player.currentTime, 2.5, accuracy: frameTolerance)
-        player.scrub(to: 2.25, fromSlider: false)
-        await player.endScrub()
-        XCTAssertEqual(player.currentTime, 2.25, accuracy: frameTolerance)
-        player.play()
-        XCTAssertNil(player.surfaceHistory)
-        await waitUntil("playback after using paused history") { player.currentTime > 2.5 }
-        await player.close()
-    }
-
-    func testPlayingSurfaceGestureStartsFromTheVisiblePicture() async throws {
+    func testPlayingTrackpadGestureStartsFromTheVisiblePicture() async throws {
         let player = try await makeAttachedPlayer()
         try await player.load(url: try await clip())
         player.play()
@@ -130,46 +118,12 @@ final class PlaybackRendererTests: XCTestCase {
         await player.close()
     }
 
-    func testSurfaceScrubReversesAndReleasesWithoutUsingSliderSession() async throws {
-        let player = try await makeAttachedPlayer()
-        try await player.load(url: try await clip())
-        await player.seek(to: 2.5)
-        await waitUntil("initial picture") { (self.presentedTime() ?? 0) > 2 }
-        player.startScrub(prefersBufferedVideo: true)
-        await player.scrubPreparationTask?.value
-        XCTAssertNotNil(player.surfaceScrub)
-        player.scrub(to: 0.5, fromSlider: false)
-        await waitUntil("backward preview before release") {
-            abs((self.presentedTime() ?? -1) - 0.5) < self.frameTolerance
-        }
-        player.scrub(to: 1.25, fromSlider: false)
-        await waitUntil("forward preview after reversing") {
-            abs((self.presentedTime() ?? -1) - 1.25) < self.frameTolerance
-        }
-        XCTAssertNil(player.activeScrubSession)
-        player.scrub(to: 0.85, fromSlider: false)
-        await player.endScrub()
-        XCTAssertNil(player.surfaceScrub)
-        await waitUntil("final seek") {
-            abs((self.presentedTime() ?? -1) - 0.85) < self.frameTolerance
-        }
-        XCTAssertEqual(player.currentTime, 0.85, accuracy: frameTolerance)
-        player.startScrub()
-        player.scrub(to: 2.2)
-        await waitUntil("slider preview after surface scrub") {
-            abs((self.presentedTime() ?? -1) - 2.2) < self.frameTolerance
-        }
-        XCTAssertNil(player.surfaceScrub)
-        await player.endScrub()
-        await player.close()
-    }
-
     func testSliderScrubKeepsNativeVideoAndHandsBackOnAdjustment() async throws {
         let player = try await makeAttachedPlayer()
         try await player.load(url: try await clip())
         await player.seek(to: 2.5)
         await waitUntil("system video") { self.view?.output.systemLayerShowsVideo == true }
-        let before = statistics()
+        let before = try await settledStatistics()
         await player.beginScrub()
         XCTAssertEqual(view?.output.isSystemScrub, true)
         for target in [1.5, 2.0] {
@@ -215,83 +169,6 @@ final class PlaybackRendererTests: XCTestCase {
         await player.endScrub()
         await waitUntil("native playback restored") { self.view?.output.systemLayerShowsVideo == true }
         assertNoError(player)
-        await player.close()
-    }
-
-    func testSurfaceScrubStaysOnTheSystemLayer() async throws {
-        let player = try await makeAttachedPlayer()
-        try await player.load(url: try await clip())
-        await player.seek(to: 2.5)
-        // Visible is not enough: Metal stands down only once the system layer is ready to display.
-        await waitUntil("system video") { self.view?.output.systemLayerShowsVideo == true }
-        let metalBefore = statistics().metalSubmittedFrames
-        let nativeBefore = statistics().nativeSubmittedFrames
-        player.startScrub(prefersBufferedVideo: true)
-        await player.scrubPreparationTask?.value
-        XCTAssertEqual(view?.output.isSystemScrub, true)
-        player.scrub(to: 1.5, fromSlider: false)
-        await waitUntil("system-layer preview") {
-            abs((self.presentedTime() ?? -1) - 1.5) < self.frameTolerance
-                && self.statistics().nativeSubmittedFrames > nativeBefore
-        }
-        player.scrub(to: 2.0, fromSlider: false)
-        await waitUntil("forward after reversing") {
-            abs((self.presentedTime() ?? -1) - 2.0) < self.frameTolerance
-        }
-        XCTAssertEqual(statistics().renderMode, "System video")
-        await player.endScrub()
-        XCTAssertEqual(view?.output.isSystemScrub, false)
-        await waitUntil("final seek") { abs((self.presentedTime() ?? -1) - 2.0) < self.frameTolerance }
-        XCTAssertEqual(statistics().renderMode, "System video")
-        XCTAssertEqual(statistics().metalSubmittedFrames, metalBefore, "Metal drew during a system-layer scrub")
-        assertNoError(player)
-        await player.close()
-    }
-
-    func testSurfaceScrubSettingKeepsScrubOnMetal() async throws {
-        let key = VideoPresentationTarget.surfaceScrubPresentationKey
-        UserDefaults.standard.set("metal", forKey: key)
-        defer { UserDefaults.standard.removeObject(forKey: key) }
-        let player = try await makeAttachedPlayer()
-        try await player.load(url: try await clip())
-        await player.seek(to: 2.5)
-        await waitUntil("system video") { self.view?.output.systemLayerShowsVideo == true }
-        let metalBefore = statistics().metalSubmittedFrames
-        player.startScrub(prefersBufferedVideo: true)
-        await player.scrubPreparationTask?.value
-        XCTAssertEqual(view?.output.isSystemScrub, false)
-        player.scrub(to: 1.5, fromSlider: false)
-        await waitUntil("Metal preview") {
-            abs((self.presentedTime() ?? -1) - 1.5) < self.frameTolerance
-                && self.statistics().metalSubmittedFrames > metalBefore
-        }
-        await player.endScrub()
-        await player.close()
-    }
-
-    func testPictureAdjustmentMovesSystemScrubToMetalWithoutBlanking() async throws {
-        let player = try await makeAttachedPlayer()
-        try await player.load(url: try await clip())
-        await player.seek(to: 2.5)
-        await waitUntil("system video") { self.view?.output.systemLayerShowsVideo == true }
-        player.startScrub(prefersBufferedVideo: true)
-        await player.scrubPreparationTask?.value
-        player.scrub(to: 2.0, fromSlider: false)
-        await waitUntil("system-layer preview") { abs((self.presentedTime() ?? -1) - 2.0) < self.frameTolerance }
-        let metalBefore = statistics().metalSubmittedFrames
-        player.pictureAdjustments.brightness = 0.1
-        await waitUntil("Metal takes over the scrub") {
-            self.view?.output.isSystemScrub == false && self.statistics().metalSubmittedFrames > metalBefore
-        }
-        XCTAssertNotNil(view?.output.thumbnailFrame, "picture blanked on the hand-over")
-        player.scrub(to: 1.5, fromSlider: false)
-        await waitUntil("Metal preview after the hand-over") {
-            abs((self.presentedTime() ?? -1) - 1.5) < self.frameTolerance
-        }
-        await player.endScrub()
-        await waitUntil("final seek") { abs((self.presentedTime() ?? -1) - 1.5) < self.frameTolerance }
-        assertNoError(player)
-        player.pictureAdjustments.brightness = 0
         await player.close()
     }
 
@@ -428,8 +305,7 @@ final class PlaybackRendererTests: XCTestCase {
         await player.close()
     }
 
-    /// Mean and spread of grey level once drawn into 8-bit sRGB, the common representation for
-    /// capture and the clip's BGRA source frames.
+    /// Mean and spread of grey level once drawn into 8-bit sRGB, matching capture and the clip's frames.
     private func greyLevel(_ image: CGImage) throws -> (mean: Double, spread: Double) {
         let width = 64, height = 48
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -447,8 +323,8 @@ final class PlaybackRendererTests: XCTestCase {
         return (mean, (greys.max() ?? 0) - (greys.min() ?? 0))
     }
 
-    /// Frame `n` is flat grey `n * 5 % 256` (see `FixtureClip`). H.264 4:2:0 round trip and colour
-    /// conversion move greys a few levels; ±12 still separates the compared levels 120, 240 and 0.
+    /// Frame `n` is flat grey `n * 5 % 256`; H.264 4:2:0 round trip and colour conversion shift greys a few
+    /// levels, so ±12 still separates 120, 240 and 0.
     private let greyTolerance = 12.0
 
     private func capture(_ player: MediaPlayer) async throws -> CGImage {
@@ -456,8 +332,6 @@ final class PlaybackRendererTests: XCTestCase {
         return try XCTUnwrap(shot, "no capture").image
     }
 
-    /// A capture is the picture on screen for the frame presented now (not an earlier one),
-    /// with the current picture adjustments applied.
     func testCaptureReturnsThePresentedPicture() async throws {
         let player = try await makeAttachedPlayer()
         try await player.load(url: try await clip())
@@ -490,8 +364,6 @@ final class PlaybackRendererTests: XCTestCase {
         assertNoError(player)
     }
 
-    /// Reverse then forward playback, checked by pictures actually shown: presentation times
-    /// fall while reversing and rise again after returning forward.
     func testReverseThenForwardPresentsFramesInDirectionOrder() async throws {
         let player = try await makeAttachedPlayer()
         try await player.load(url: try await clip())
@@ -527,8 +399,7 @@ final class PlaybackRendererTests: XCTestCase {
         assertNoError(player)
     }
 
-    /// The picture follows the audio-driven clock: at 1× and 2×, the presented frame stays within
-    /// a few frames of the clock (not `currentTime`, updated at a lower rate), which advances at rate.
+    /// Presented picture tracks the audio-driven `playbackClock` (not `currentTime`) at 1× and 2×.
     func testPresentedPictureStaysInSyncWithTheClock() async throws {
         let player = try await makeAttachedPlayer()
         try await player.load(url: try await clip())
@@ -551,9 +422,8 @@ final class PlaybackRendererTests: XCTestCase {
             XCTAssertGreaterThan(offsets.count, 20)
             let sorted = offsets.map(abs).sorted()
             let p90 = sorted[sorted.count * 9 / 10]
-            // The presenter picks a picture for the next refresh, a lead fixed in wall time and
-            // so proportional to rate in media time, plus up to two frames. Drift or a stalled
-            // picture exceeds this within the second sampled.
+            // Presenter leads each refresh by a fixed wall-time lead (scaled by rate) plus two frames; drift
+            // exceeds this.
             XCTAssertLessThan(p90, 0.08 * rate + 2.0 / 24, "picture out of sync at \(rate)×: offsets \(offsets)")
             XCTAssertEqual(advanced / elapsed, rate, accuracy: 0.25 * rate,
                            "clock does not run at \(rate)×")
@@ -561,9 +431,6 @@ final class PlaybackRendererTests: XCTestCase {
         assertNoError(player)
     }
 
-    /// Interlaced 25 fps MPEG-2: field-rate deinterlacing shows ~50 pictures/s, off shows 25.
-    /// Automatic is adaptive (uncombed frames fall back to one picture), so it must detect the
-    /// interlacing and show more than 25, without a fixed count.
     func testFieldRateDeinterlacingDoublesThePicturesShown() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "mpeg2-interlaced", withExtension: "mkv"))
         var perSecond: [VideoDeinterlaceMode: Double] = [:], dropped: [VideoDeinterlaceMode: Int] = [:]
@@ -591,16 +458,14 @@ final class PlaybackRendererTests: XCTestCase {
         XCTAssertEqual(off, 25, accuracy: 4, "one picture per frame with deinterlacing off")
         XCTAssertEqual(forced, 50, accuracy: 8, "one picture per field when deinterlacing at field rate")
         XCTAssertGreaterThan(automatic, off + 4, "automatic deinterlacing showed no field pictures")
-        // Every frame of this video is interlaced, so automatic mode should show it as
-        // forced mode does. A frame mistaken for telecine is one picture, not two, and
-        // its missing field pictures show as drops when the picture rate flips.
+        // All frames interlaced, so automatic should match forced; telecine misdetection shows as drops when
+        // rate flips.
         let automaticDrops = try XCTUnwrap(dropped[.automatic]), forcedDrops = try XCTUnwrap(dropped[.forced])
         XCTAssertLessThanOrEqual(automaticDrops, forcedDrops + 2, "automatic deinterlacing changed picture rate mid-stream")
     }
 
-    /// Metal starts the clock at the display link's next refresh, so the first pictures after
-    /// start or seek are shown rather than passed over while the first drawable is in flight.
-    /// Interlaced MPEG-2 stays on Metal at field rate.
+    /// Metal starts the clock at the next display-link refresh, so early pictures aren't dropped; interlaced
+    /// MPEG-2 stays on Metal at field rate.
     func testMetalPlaybackStartsWithoutDroppingPictures() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "mpeg2-interlaced", withExtension: "mkv"))
         let player = try await makeAttachedPlayer()
@@ -616,7 +481,12 @@ final class PlaybackRendererTests: XCTestCase {
             let drops = statistics().droppedFrames
             player.play()
             await waitUntil("playing") { player.state == .playing }
-            await waitUntil("250 ms of playback") { player.playbackClock.getCurrentTime() > start + 0.25 }
+            let phase = target == nil ? "initial play" : "resume after paused seek"
+            await waitUntil("250 ms of playback", failing: false) { player.playbackClock.getCurrentTime() > start + 0.25 }
+            let now = player.playbackClock.getCurrentTime()
+            XCTAssertGreaterThan(now, start + 0.25,
+                "\(phase) stalled at \(now), start \(start), rate \(player.playbackClock.rate), state \(player.state), " +
+                "visible \(window?.occlusionState.contains(.visible) == true), picture \(presentedTime() ?? -1)")
             XCTAssertEqual(statistics().droppedFrames - drops, 0,
                            "pictures dropped starting at \(target ?? 0) s")
             player.pause()

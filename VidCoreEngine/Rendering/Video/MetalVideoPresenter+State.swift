@@ -9,9 +9,8 @@ import MediaCore
 import OSLog
 
 extension MetalVideoPresenter {
-    /// State shared by `enqueue`, the main actor and the display-link thread's `draw`.
-    /// `MetalVideoPresenter.state` guards it all so queue, picture, requests and generation
-    /// change together; no GPU work, waits or callbacks under it, and re-check `queueGeneration` after awaits.
+    /// Shared by `enqueue`, main actor and display-link `draw`; `MetalVideoPresenter.state` guards it all.
+    /// No GPU work, waits or callbacks under the lock; re-check `queueGeneration` after awaits.
     struct State {
         var queue: [VideoFrame] = []
         /// Decoded frames the queue holds. Field pictures count half.
@@ -29,26 +28,13 @@ extension MetalVideoPresenter {
         var interpolationRate = 0.0
         var enhancementLabel = ""
         var drawableSize = CGSize.zero
-        /// The HDR signal the layer is set up for, so it can switch between native
-        /// output and VidCore's own tone mapping.
+        /// The HDR signal the layer is set up for, to switch between native output and VidCore tone mapping.
         var hdrOutput: HDROutput?
         var drawn: VideoFrame?
-        var recentFrames: [VideoFrame] = []
         var isScrubbing = false
-        var surfaceWindow: SurfaceWindow?
-        var turnPicture: (time: Double, until: ContinuousClock.Instant)?
-        /// While the system layer presents a surface scrub, receives each picture the display
-        /// link chooses for it, on the main actor. Metal stays covered.
-        var systemScrubSink: (@MainActor @Sendable (VideoFrame) -> Void)?
-        /// The latest chosen picture not yet handed to the sink; only the newest is kept.
-        var systemScrubPending: VideoFrame?
-        var systemScrubDeliveryScheduled = false
-        /// The last picture handed to the system layer, for the turn limit in place of `drawn`.
-        var systemScrubShown: Double?
-        var scrubNeedsUpdate = false
         var displayGeneration = 0
-        /// Bumped only when the picture is cleared, so a scrub's newer `display` calls
-        /// don't stop a presented drawable from becoming `drawn`.
+        /// Bumped only when the picture is cleared; a scrub's newer `display` calls must not stop a presented
+        /// drawable from becoming `drawn`.
         var clearGeneration = 0
         var queueGeneration = 0
         var stillEnhancementGeneration = 0
@@ -63,17 +49,13 @@ extension MetalVideoPresenter {
             awaitingReconstruction = nil
         }
 
-        /// Keeps the current and next queued picture during playback; the surface scrub
-        /// window supplies its own directional lookahead.
+        /// Keeps the current and next queued picture during playback.
         mutating func updatePictureRequests(using reconstructor: DolbyVisionReconstructor) {
             guard !isCovered else { return }
             guard !pictureRequests.isEmpty || current?.reconstruction != nil || queue.first?.reconstruction != nil
             else { return }
             var retained: [ObjectIdentifier: VideoPictureRequest] = [:]
-            var candidates = [current, queue.first].compactMap { $0 }
-            if let surfaceWindow, let current {
-                candidates += surfaceWindow.neighbours(of: current.presentationTime)
-            }
+            let candidates = [current, queue.first].compactMap { $0 }
             for frame in candidates {
                 guard let reconstruction = reconstruction(for: frame) else { continue }
                 let key = ObjectIdentifier(reconstruction)
@@ -104,11 +86,9 @@ extension MetalVideoPresenter {
         var frameRate = 0.0
         var adaptiveMaximumFPS: Float?
         var spaceWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
-        /// Clock starts waiting for the next refresh's presentation time, keeping the
-        /// display link running at the playback cadence.
+        /// Start waiters resolved at the next refresh's presentation time, keeping the link at playback cadence.
         var startWaiters: [UUID: CheckedContinuation<CFTimeInterval?, Never>] = [:]
-        /// Start waiters past `startSettleTimeout`, answered by the next refresh even
-        /// if the link has not yet settled on the playback cadence.
+        /// Start waiters past `startSettleTimeout`, answered on the next refresh regardless of link settling.
         var impatientStartWaiters: Set<UUID> = []
 
         var hints = VideoColorHints()
@@ -157,7 +137,6 @@ extension MetalVideoPresenter {
             }
             guard due > 0 else { return false }
             let next = queue[due - 1]
-            for frame in queue.prefix(due) { remember(frame) }
             current = next
             awaitingReconstruction = nil
             statistics.scheduledFrames += 1
@@ -165,64 +144,6 @@ extension MetalVideoPresenter {
                 statistics.droppedFrames += due - 1
             }
             queue.removeFirst(due)
-            return true
-        }
-
-        func recentFrameLimit(for frame: VideoFrame) -> Int {
-            let pixels = CVPixelBufferGetWidth(frame.pixelBuffer) * CVPixelBufferGetHeight(frame.pixelBuffer)
-            // Keep enough history behind the native-to-Metal lead to bridge a
-            // cold reverse GOP decode when a backward surface drag starts.
-            return min(8, max(2, 64_000_000 / max(1, pixels)))
-        }
-
-        mutating func trimRecentFrames() {
-            guard let sample = recentFrames.last else { return }
-            let limit = recentFrameLimit(for: sample)
-            if recentFrames.count > limit {
-                recentFrames.removeFirst(recentFrames.count - limit)
-            }
-        }
-
-        mutating func remember(_ frame: VideoFrame) {
-            guard recentFrames.last.map({ $0.presentationTime < frame.presentationTime }) ?? true else { return }
-            // Bound retained decoder surfaces, including on high-resolution sources.
-            let limit = recentFrameLimit(for: frame)
-            if recentFrames.count >= limit { recentFrames.removeFirst(recentFrames.count - limit + 1) }
-            recentFrames.append(frame)
-        }
-
-        /// Queues `current` for the system scrub sink; returns whether the caller must
-        /// schedule a delivery (an existing one picks up the newer picture).
-        mutating func queueSystemScrubPicture() -> Bool {
-            guard systemScrubSink != nil, isCovered, let current else { return false }
-            systemScrubPending = current
-            guard !systemScrubDeliveryScheduled else { return false }
-            systemScrubDeliveryScheduled = true
-            return true
-        }
-
-        mutating func endSystemScrub() {
-            systemScrubSink = nil
-            systemScrubPending = nil
-            systemScrubShown = nil
-        }
-
-        mutating func advanceScrub() -> Bool {
-            guard let window = surfaceWindow else { return false }
-            let now = ContinuousClock.now
-            // Sample for the upcoming refresh, staying within confirmed input.
-            let time = window.position(at: now + .seconds(refreshInterval))
-            var candidate = window.picture(at: time)
-            if let turn = turnPicture, now < turn.until,
-                window.backwards ? time > turn.time : time < turn.time {
-                candidate = window.picture(at: turn.time) ?? candidate
-            } else {
-                turnPicture = nil
-            }
-            guard let picture = candidate, current?.presentationTime != picture.presentationTime else { return false }
-            current = picture
-            awaitingReconstruction = nil
-            statistics.scheduledFrames += 1
             return true
         }
 
@@ -251,7 +172,7 @@ extension MetalVideoPresenter {
                 let drawnHeight = min(drawableSize.height, drawableSize.width / aspect)
                 if drawnHeight >= 1.5 * height { request.upscale = 2 }
             }
-            if processing.frameInterpolation, surfaceWindow == nil, frameRate > 0 {
+            if processing.frameInterpolation, frameRate > 0 {
                 let displayRate = adaptiveMaximumFPS.map(Double.init) ?? (1 / max(refreshInterval, 1 / 240))
                 let target = min(displayRate.rounded(), 120)
                 if target >= frameRate * 1.2 { request.interpolationRate = target }
@@ -259,8 +180,8 @@ extension MetalVideoPresenter {
             return GPUResourceBudget.shared.limit(request)
         }
 
-        /// Whether blending neighbouring frames helps: the refresh rate isn't a whole
-        /// multiple of the picture rate, so frames would otherwise be held unevenly.
+        /// Whether blending neighbouring frames helps: refresh rate isn't a whole multiple of picture rate,
+        /// so frames would be held unevenly.
         var smoothMotionHelps: Bool {
             guard picture.processing.smoothMotion, GPUResourceBudget.shared.pressure == .normal, pictureRate > 0, refreshInterval > 0 else { return false }
             let ratio = 1 / refreshInterval / pictureRate

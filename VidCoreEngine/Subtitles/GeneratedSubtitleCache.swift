@@ -15,26 +15,22 @@ public struct GeneratedTranscript: Sendable, Codable, Equatable {
 
     public var isComplete: Bool { duration > 0 && coveredSeconds >= duration - 1 }
 
-    /// Seconds of `range` already transcribed.
     public func coveredSeconds(in range: ClosedRange<Double>) -> Double {
         covered.reduce(0) { total, done in
             total + max(0, min(done.upperBound, range.upperBound) - max(done.lowerBound, range.lowerBound))
         }
     }
 
-    /// Whether `range` (the whole file when nil) is transcribed.
     public func isComplete(over range: ClosedRange<Double>?) -> Bool {
         guard let range else { return isComplete }
         let end = duration > 0 ? min(range.upperBound, duration) : range.upperBound
         return coveredSeconds(in: range) >= max(0, end - range.lowerBound) - 1
     }
 
-    /// The finished range containing `time`, if any.
     public func coveredRange(containing time: Double) -> ClosedRange<Double>? {
         covered.first { $0.contains(time) }
     }
 
-    /// Replaces the words in `range` with `newWords` and marks it finished.
     public mutating func merge(_ newWords: [TranscribedWord], over range: ClosedRange<Double>) {
         words.removeAll { $0.start >= range.lowerBound && $0.start < range.upperBound }
         let inserted = newWords.filter { $0.start >= range.lowerBound && $0.start < range.upperBound }

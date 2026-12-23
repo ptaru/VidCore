@@ -1,7 +1,6 @@
 import Foundation
 
-/// Shared bounded dispatch admission: waiting jobs suspend tasks rather than occupying threads,
-/// and bulk work leaves one worker available for demand.
+/// Bounded dispatch admission: waiting jobs suspend tasks; bulk work leaves one worker available for demand.
 actor EBMLBlockingWorkerPool {
     static let shared = EBMLBlockingWorkerPool(maximumWorkers: min(12, max(2, ProcessInfo.processInfo.activeProcessorCount)))
     @TaskLocal static var context: IndexingContext?
@@ -328,8 +327,8 @@ struct EBMLDataReader: EBMLVINTReading {
 
 // MARK: - Pipelined chunked reader
 
-/// Sendable: the parsing thread owns `offset` and the active chunk; byte-source callbacks touch
-/// only the shared chunk cache and pending request identities, under `lock`.
+/// Sendable: parsing thread owns `offset`/active chunk; callbacks touch only shared cache and pending request
+/// identities under `lock`.
 final class EBMLReader: EBMLVINTReading, @unchecked Sendable {
     let byteSource: MKVByteSource
     var offset: Int64 = 0
@@ -433,8 +432,8 @@ final class EBMLReader: EBMLVINTReading, @unchecked Sendable {
         }
     }
 
-    /// Eviction and all prefetch reservations share one lock. Byte-source calls
-    /// occur afterward because a source may invoke its completion synchronously.
+    /// Eviction and prefetch reservations share one lock; byte-source calls happen after unlocking since a
+    /// source may complete synchronously.
     private func prepareWindow(at position: Int64, prefetch: Bool) {
         if diagnosticsEnabled { chunkPreparationCount += 1 }
         let start = (position / Int64(chunkSize)) * Int64(chunkSize)
@@ -461,8 +460,8 @@ final class EBMLReader: EBMLVINTReading, @unchecked Sendable {
         }
         lock.unlock()
         preparedChunkStart = prefetch && position < fileSize ? start : nil
-        // Merge adjacent reservations into one source call. Keep each chunk's
-        // identity so a late batch cannot overwrite a newer seek's ownership.
+        // Merge adjacent reservations into one source call; keep per-chunk identities so a late batch cannot
+        // overwrite a newer seek.
         var index = 0
         while index < requests.count {
             let first = index

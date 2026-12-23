@@ -6,8 +6,7 @@ extension MediaPlayer {
         (videoInfo?.subtitleTracks ?? []) + externalSubtitleTracks.map(\.metadata)
     }
 
-    /// Text subtitle tracks AirPlay can offer (sidecars with cues, no bitmaps). Every track
-    /// carries the primary delay so the receiver can switch between them.
+    /// Text subtitle tracks AirPlay can offer (no bitmaps), each carrying primary delay for receiver track switching.
     public var airPlaySubtitleTracks: [AirPlaySubtitleTrack] {
         let selected = subtitleTracks.indices.contains(selectedSubtitleTrackIndex)
             ? subtitleTracks[selectedSubtitleTrackIndex].id : nil

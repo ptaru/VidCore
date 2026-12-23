@@ -1,12 +1,11 @@
-// CFPlugIn glue for the Spotlight importer, after Apple's Metadata Importer template:
-// mdworker asks the factory for an MDImporterInterface and ImporterImportData calls Swift.
+// CFPlugIn glue for the Spotlight importer: mdworker asks for MDImporterInterface; ImporterImportData calls Swift.
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreFoundation/CFPlugInCOM.h>
 #include <CoreServices/CoreServices.h>
 #include <stdlib.h>
 
-// Implemented in Swift with @_cdecl.
+// Implemented in Swift (`@_cdecl`).
 extern Boolean VidCoreSpotlightImport(CFMutableDictionaryRef attributes, CFStringRef contentTypeUTI, CFStringRef pathToFile);
 
 // Must match CFPlugInFactories in Support/SpotlightImporter.plist.

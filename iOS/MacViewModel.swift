@@ -2,18 +2,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VidCoreEngine
 
-// The Mac's track menus, subtitle controls and video adjustments compile into this target
-// with AppKit calls substituted. This file gives `PhoneSession` (aliased as `PlayerViewModel`)
-// the members those views read and stands in for the Mac-only types.
+// Mac track menus, subtitle controls and video adjustments compile here with AppKit calls substituted;
+// this supplies `PhoneSession` (aliased as `PlayerViewModel`) and Mac-only stand-ins.
 
-/// Settings shared views read on Mac; on iOS they use the same keys as `ProcessingProfiles`.
+/// Settings read by shared views; same keys as `ProcessingProfiles`.
 enum Preferences {
     static var processing: VideoProcessingSettings { load("defaultProcessing") ?? .init() }
     static var processingProfiles: [VideoProcessingProfile] { load("processingProfiles") ?? [] }
-
-    static var resumePlayback: Bool {
-        UserDefaults.standard.object(forKey: "resumePlayback") as? Bool ?? true
-    }
 
     /// Off makes the player plain: edits never mark the file edited or ask to be saved.
     static var warnAboutUnsavedEdits: Bool {
@@ -65,12 +60,11 @@ enum Preferences {
     }
 }
 
-/// Mac Settings presents sheets through this; on iOS the shared views use their own `.sheet`.
+/// Mac-only hook; on iOS shared views present their own `.sheet`.
 struct PresentSettingsSheetAction {
     @MainActor func callAsFunction(@ViewBuilder _ content: () -> some View) {}
 }
 
-/// Imports a shader, LUT or Core ML model; replaces the Mac's "Open … Folder" buttons.
 struct ImportAddOnAction {
     let run: @MainActor (PhoneImport) -> Void
     @MainActor func callAsFunction(_ kind: PhoneImport) { run(kind) }
@@ -79,9 +73,8 @@ struct ImportAddOnAction {
 extension EnvironmentValues {
     @Entry var presentSettingsSheet: PresentSettingsSheetAction?
     @Entry var importAddOn: ImportAddOnAction?
-    /// The player is too short for a regular-width popover above the controls: a short iPad window,
-    /// or the half below a tabletop iPhone Duo's fold. Menus and panels then present as sheets,
-    /// which size to the space and keep clear of the fold.
+    /// The player is too short for a regular-width popover above the controls (short iPad window,
+    /// or the half below a tabletop iPhone Duo's fold): sheets size to the space and keep clear of the fold.
     @Entry var prefersSheets = false
 }
 
@@ -97,7 +90,6 @@ extension PhoneSession {
         }
     }
 
-    /// Opens the trim bar on the whole file, starting from the current trim.
     func beginTrim() {
         guard canBeginTrim else { return }
         endVideoScrub()
@@ -107,7 +99,6 @@ extension PhoneSession {
         isTrimming = true
     }
 
-    /// Closes the trim bar, applying `range` as an undoable edit, or restoring the previous trim when nil.
     func endTrim(applying range: ClosedRange<Double>?, commits: Bool = true) {
         guard isTrimming else { return }
         let previous = editRangeBeforeTrim
@@ -158,15 +149,22 @@ extension PhoneSession {
         let stream = player.audioTracks.indices.contains(index) ? player.audioTracks[index].streamIndex : nil
         guard await discMenu.approveTrack(streamIndex: stream, audio: true, viewModel: self) else { return }
         await player.selectAudioTrack(at: index)
+        if player.audioTracks.indices.contains(index) {
+            let track = player.audioTracks[index]
+            playlist.carriedTracks.audio = .init(language: track.language, title: track.title)
+        }
     }
 
-    /// Selects a subtitle track, telling the disc's navigation about primary choices.
     func selectSubtitleTrack(at index: Int, secondary: Bool = false) async {
         if !secondary {
             let stream = player.subtitleTracks.indices.contains(index) ? player.subtitleTracks[index].streamIndex : nil
             guard await discMenu.approveTrack(streamIndex: stream, audio: false, viewModel: self) else { return }
         }
         await player.selectSubtitleTrack(at: index, secondary: secondary)
+        if !secondary {
+            let track = player.subtitleTracks.indices.contains(index) ? player.subtitleTracks[index] : nil
+            playlist.carriedTracks.subtitle = .some(track.map { .init(language: $0.language, title: $0.title) })
+        }
     }
 
     var audioDelay: Double {
@@ -248,7 +246,7 @@ extension PhoneSession {
 
     // MARK: Processing profiles
 
-    /// The profile settings picked for this file, before changes made while it plays.
+    /// The profile's base settings, before changes made while playing.
     var effectiveBaseProcessing: VideoProcessingSettings {
         if let id = activeProfileID,
            let profile = Preferences.processingProfiles.first(where: { $0.id == id }) {
@@ -257,7 +255,6 @@ extension PhoneSession {
         return Preferences.processing
     }
 
-    /// Switches to a specific profile, or nil for the default, dropping changes made since.
     func selectProcessingProfile(_ profile: VideoProcessingProfile?) {
         activeProfileID = profile?.id
         let base = effectiveBaseProcessing

@@ -13,8 +13,7 @@ extension UIScreen {
     var maximumRefreshInterval: Double { 1 / 60 }
 }
 
-// iOS owns the output device; decline exclusive IEC 61937 sessions so the
-// worker uses decoded PCM or system compressed audio.
+// iOS owns the output device; decline IEC 61937 bitstream so the worker uses PCM or system compressed audio.
 final class BitstreamAudioOutput: Sendable {
     static let isEnabledByUser = false
     static let currentOutputDevice: AudioObjectID? = nil

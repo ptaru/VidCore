@@ -2,12 +2,13 @@ import AppKit
 import SwiftUI
 
 struct PlaybackWindowSizing: NSViewRepresentable {
+    let audioWindow: Bool
     let aspectRatio: Double?
     let naturalSize: CGSize?
     let sizeRequest: PlayerViewModel.WindowSizeRequest?
     let minimumSize: NSSize
-    /// Width of a pinned sidebar beside the video. Sizes and the aspect lock apply to the video
-    /// area alone. Opening and closing the sidebar also changes the window width.
+    /// Width of a pinned sidebar beside the video; sizes and aspect lock apply to the video area alone, while
+    /// opening/closing changes window width.
     let trailingInset: CGFloat
     let sidebarTransition: PinnedSidebarTransition
     @Binding var windowMinimumSize: NSSize
@@ -32,18 +33,25 @@ struct PlaybackWindowSizing: NSViewRepresentable {
         view.onFillsBounds = onFillsBounds
         view.naturalSize = naturalSize
         view.updateTrailingInset(trailingInset)
-        view.updateAspectRatio(aspectRatio)
+        view.updateAudioWindow(audioWindow)
+        view.updateAspectRatio(audioWindow ? nil : aspectRatio)
         view.apply(sizeRequest)
     }
 
     final class SizingView: NSView {
-        private let minimumSize: NSSize
+        private let videoMinimumSize: NSSize
+        private var minimumSize: NSSize {
+            // Narrow enough for a phone-like column; the audio layout fits down to 320 pt.
+            audioWindow ? NSSize(width: 320, height: 220) : videoMinimumSize
+        }
         private let sidebarTransition: PinnedSidebarTransition
         private let windowMinimumSize: Binding<NSSize>
         var onSidebarTransitionEnd: (Bool) -> Void
         var onFullScreenChange: (Bool) -> Void
         var onFillsBounds: (Bool) -> Void
         private enum HeldAxis { case width, height }
+        private var audioWindow = false
+        private var videoSize: NSSize?
         private var aspectRatio: Double?
         private var heldAxis: HeldAxis?
         private var needsFit = true
@@ -53,6 +61,7 @@ struct PlaybackWindowSizing: NSViewRepresentable {
         private var initialSize: NewWindowSize? = Preferences.newWindowSize
         /// A size from the Video menu, applied on the next fit.
         private var requestedSize: NSSize?
+        private var animatesRequestedSize = false
         private var lastRequestID: UUID?
         private var isAspectLocked = Preferences.lockAspectRatio
         private var trailingInset: CGFloat = 0
@@ -73,7 +82,7 @@ struct PlaybackWindowSizing: NSViewRepresentable {
             onFullScreenChange: @escaping (Bool) -> Void,
             onFillsBounds: @escaping (Bool) -> Void
         ) {
-            self.minimumSize = minimumSize
+            self.videoMinimumSize = minimumSize
             self.sidebarTransition = sidebarTransition
             self.windowMinimumSize = windowMinimumSize
             self.onSidebarTransitionEnd = onSidebarTransitionEnd
@@ -103,6 +112,7 @@ struct PlaybackWindowSizing: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if window == nil { stopSidebarAnimation() }
+            if audioWindow { applyAudioWindow() }
             (window?.delegate as? PlayerWindowController)?.trailingInset = trailingInset
             let isFullScreen = window?.styleMask.contains(.fullScreen) ?? false
             DispatchQueue.main.async { [weak self] in
@@ -110,6 +120,31 @@ struct PlaybackWindowSizing: NSViewRepresentable {
             }
             needsFit = true
             scheduleFit()
+        }
+
+        func updateAudioWindow(_ enabled: Bool) {
+            guard audioWindow != enabled else { return }
+            audioWindow = enabled
+            needsFit = true
+            scheduleFit()
+            applyAudioWindow()
+        }
+
+        // SwiftUI may deliver the first mode before attaching this sizing view.
+        private func applyAudioWindow() {
+            guard let window else { return }
+            guard !window.styleMask.contains(.fullScreen), (window.tabbedWindows?.count ?? 1) == 1 else { return }
+            if audioWindow {
+                guard videoSize == nil else { return }
+                var size = window.contentRect(forFrameRect: window.frame).size
+                size.width -= trailingInset
+                videoSize = size
+                // Tall enough for artwork or lyrics above the controls.
+                requestedSize = NSSize(width: 344, height: 600)
+            } else {
+                requestedSize = videoSize
+                videoSize = nil
+            }
         }
 
         func updateAspectRatio(_ ratio: Double?) {
@@ -147,8 +182,8 @@ struct PlaybackWindowSizing: NSViewRepresentable {
                 scheduleFit()
                 return
             }
-            // Only opening or closing adds or removes space outside the video.
-            // A divider drag redistributes the existing window width.
+            // Only opening or closing adds/removes space outside the video; a divider drag redistributes
+            // existing width.
             sidebarWidthChanged = !showsOrHides
             guard showsOrHides else {
                 stopSidebarAnimation()
@@ -203,8 +238,8 @@ struct PlaybackWindowSizing: NSViewRepresentable {
                 onSidebarTransitionEnd(trailingInset > 0)
                 return
             }
-            // Start on the first display tick. Limit catch-up after expensive AppKit layout
-            // so a single delayed update cannot skip most of the reveal or dismissal.
+            // Start on first display tick; limit catch-up after expensive layout so a delayed update can't
+            // skip most of the reveal.
             let now = CACurrentMediaTime()
             if let previousTick { elapsed += min(now - previousTick, 1.0 / 45) }
             previousTick = now
@@ -226,6 +261,18 @@ struct PlaybackWindowSizing: NSViewRepresentable {
         func apply(_ request: PlayerViewModel.WindowSizeRequest?) {
             guard let request, request.id != lastRequestID else { return }
             lastRequestID = request.id
+            if let minimumHeight = request.minimumHeight {
+                guard let window else { return }
+                var size = window.contentRect(forFrameRect: window.frame).size
+                size.width -= trailingInset
+                guard size.height < minimumHeight else { return }
+                size.height = minimumHeight
+                requestedSize = size
+                animatesRequestedSize = true
+                needsFit = true
+                scheduleFit()
+                return
+            }
             guard let naturalSize else { return }
             requestedSize = request.scale.isFinite
                 ? NSSize(width: naturalSize.width * request.scale, height: naturalSize.height * request.scale)
@@ -307,8 +354,10 @@ struct PlaybackWindowSizing: NSViewRepresentable {
                 if aspectRatio != nil || initialSize == .last || requestedSize != nil,
                     let target = takeTargetSize()
                 {
+                    let animate = animatesRequestedSize
+                    animatesRequestedSize = false
                     resize(window, toContentSize: NSSize(width: target.width + trailingInset, height: target.height),
-                           in: visibleFrame)
+                           in: visibleFrame, animate: animate)
                 }
                 return
             }
@@ -368,7 +417,7 @@ struct PlaybackWindowSizing: NSViewRepresentable {
             onFillsBounds(false)
         }
 
-        private func resize(_ window: NSWindow, toContentSize size: NSSize, in visibleFrame: NSRect) {
+        private func resize(_ window: NSWindow, toContentSize size: NSSize, in visibleFrame: NSRect, animate: Bool = false) {
             let available = window.contentRect(forFrameRect: visibleFrame).size
             let clamped = NSSize(
                 width: min(max(size.width, minimumSize.width), available.width),
@@ -378,7 +427,7 @@ struct PlaybackWindowSizing: NSViewRepresentable {
             var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: clamped))
             frame.origin.x = min(max(oldFrame.midX - frame.width / 2, visibleFrame.minX), visibleFrame.maxX - frame.width)
             frame.origin.y = min(max(oldFrame.midY - frame.height / 2, visibleFrame.minY), visibleFrame.maxY - frame.height)
-            window.setFrame(frame, display: true)
+            window.setFrame(frame, display: true, animate: animate)
         }
     }
 }

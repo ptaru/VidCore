@@ -2,8 +2,7 @@ import Foundation
 import QuartzCore
 
 public protocol VideoPresentationClock: AnyObject, Sendable {
-    /// The media time that will be current at `hostTime` (`CACurrentMediaTime()` base),
-    /// and the clock's rate.
+    /// The media time at `hostTime` (`CACurrentMediaTime()` base) and the clock's rate.
     func mediaTime(atHostTime hostTime: CFTimeInterval) -> (seconds: Double, rate: Double)
 }
 
@@ -26,15 +25,14 @@ public struct VideoRendererStatistics: Sendable {
     public var metalSubmittedFrames = 0
     /// Video drawables confirmed presented by Metal.
     public var presentedFrames = 0
-    /// Presented frames whose drawable reported no presentation time.
     public var presentedWithoutTimestamp = 0
     public var nativeSubmittedFrames = 0
     public var nativeInferredPresentedFrames = 0
     public var nativeBackpressureSkips = 0
     public var reconstructionMisses = 0
     public var droppedFrames = 0
-    /// Presentation time of the picture on screen (last presented Metal drawable or native
-    /// frame); nil before the first. Fed frames run ahead by the queue depth.
+    /// Presentation time of the picture on screen (last presented Metal or native frame); nil before the
+    /// first. Fed frames run ahead by queue depth.
     public var displayedPresentationTime: Double?
     public var renderMode = ""
     public var displayPeakNits: Float = 0

@@ -1,9 +1,7 @@
 import AVFoundation
 import os
 
-/// The APAC feed carries sound; a looping silent JOC programme requests the system Atmos
-/// route, which APAC alone does not select. Playback state can arrive before the first
-/// packet or concurrently with a flush.
+/// Silent looping JOC programme selects the system Atmos route APAC can't; state can arrive before packets or a flush.
 final class AtmosRoute: Sendable {
     private struct State {
         var playing = false

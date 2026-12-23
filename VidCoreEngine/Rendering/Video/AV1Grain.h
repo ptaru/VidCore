@@ -7,8 +7,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Owned and used serially by Dav1dPlaybackDecoder. Never writes reference pixels.
 @interface AV1Grain : NSObject
-// Setup is slow enough to drop decode-thread pictures, so `prepare` runs it once per
-// process in the background; until `isPrepared`, decoders synthesise grain on the CPU. Thread-safe.
+// Setup is slow enough to drop decode-thread pictures, so `prepare` runs it once per process in the
+// background; until `isPrepared`, decoders synthesise grain on CPU. Thread-safe.
 + (void)prepare;
 + (BOOL)isPrepared;
 + (void)waitUntilPrepared;

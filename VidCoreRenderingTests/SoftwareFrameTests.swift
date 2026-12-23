@@ -78,8 +78,8 @@ final class SoftwareFrameTests: XCTestCase {
         XCTAssertTrue(zip(direct, standard).allSatisfy { abs(Int($0) - Int($1)) <= 1 })
     }
 
-    // Each grain fixture joins the first picture of libaom --film-grain-test=1...16 at 8 fps;
-    // odd sizes exercise dav1d's CPU grain fallback. Compare all visible bytes with FFmpeg/libdav1d.
+    // Grain fixtures join the first picture of libaom --film-grain-test=1...16 at 8 fps; odd sizes exercise
+    // dav1d's CPU grain fallback.
     func testAV1DirectPlayback() async throws {
         for name in ["av1-10-grain0", "av1-odd-8-grain2", "av1-grain-8", "av1-grain-10"] {
             let directStorage = !name.contains("odd")
@@ -157,8 +157,7 @@ final class SoftwareFrameTests: XCTestCase {
         XCTAssertEqual(later.since(direct).convertedBytes, 10)
     }
 
-    // Direct pictures must match conventional conversion in samples and colour tags across
-    // decoders whose FFmpeg paths write into the pool through get_buffer2.
+    // Direct pictures must match conventional samples and colour tags across get_buffer2 decoders.
     func testDirectPicturesMatchConventionalAcrossCodecs() async throws {
         let cases: [(name: String, ext: String, transfer: CFString, format: OSType)] = [
             ("hevc-main10-hdr10", "mkv", kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
@@ -241,8 +240,8 @@ final class SoftwareFrameTests: XCTestCase {
         XCTAssertFalse(decoder.videoInfo.isHardwareAccelerated)
     }
 
-    // MPEG-2 through direct VideoToolbox: software decompression on Apple silicon must
-    // preserve 4:2:2, colour tags, seeking/reordering and interlaced field order.
+    // MPEG-2 via direct VideoToolbox on Apple silicon: software decode must preserve 4:2:2, tags, reordering
+    // and fields.
     func testMPEG2VideoToolboxPictures() async throws {
         for item in [("mpeg2-422", true, VideoFieldOrder.progressive),
                      ("mpeg2-interlaced", false, .topFirst)] {
@@ -300,8 +299,7 @@ final class SoftwareFrameTests: XCTestCase {
                         pixels, kCVImageBufferTransferFunctionKey, nil) as? String,
                         kCVImageBufferTransferFunction_ITU_R_709_2 as String, context)
                 }
-                // VT's software decoder uses a different IDCT from FFmpeg. Differences stay
-                // small around keyframes but grow along a long interlaced GOP.
+                // VT's IDCT differs from FFmpeg; differences grow along a long interlaced GOP, so skip mid-GOP.
                 let isInterlacedMidGOP =
                     item.0 == "mpeg2-interlaced" && abs(time - time.rounded()) > 0.001
                 if !isInterlacedMidGOP {
@@ -316,8 +314,7 @@ final class SoftwareFrameTests: XCTestCase {
         }
     }
 
-    // MPEG-2 VideoToolbox emits pictures in decode order; B pictures must return in
-    // presentation order with matching timestamps.
+    // VT emits pictures in decode order; B pictures must return in presentation order with matching timestamps.
     func testMPEG2VideoToolboxReordersBFrames() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "mpeg2-bframes", withExtension: "mkv"))
         var vtHardware = HardwareCodecs()
@@ -350,8 +347,7 @@ final class SoftwareFrameTests: XCTestCase {
         }
     }
 
-    // 160x96 VP9 for 1 s, then 128x72: the pool must be recreated at the change and stay
-    // bounded over many seeks across it.
+    // 160x96 VP9 for 1 s then 128x72; pools must recreate at the change and stay bounded across seeks.
     func testResolutionChangeAndRepeatedSeeksReusePool() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "vp9-resolution-change", withExtension: "mkv"))
         var hardware = HardwareCodecs()
@@ -394,8 +390,7 @@ final class SoftwareFrameTests: XCTestCase {
         XCTAssertEqual(decoder.softwareDecode.poolLive, 0, "closing releases every pooled picture")
     }
 
-    // LUMA and CHROMA hooks on direct 10/12-bit pictures scale planes on the GPU without CPU
-    // packing, matching the standard pictures they replace.
+    // LUMA/CHROMA hooks on direct 10/12-bit pictures scale on GPU without CPU packing, matching standard planes.
     func testPlaneHooksUseDirectPicturesWithoutPacking() async throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let directory = try ProcessingChecks.makeFixtureDirectory()
@@ -484,9 +479,8 @@ final class SoftwareFrameTests: XCTestCase {
         }
     }
 
-    // 96x64 testsrc2 at 8 fps, SVT-AV1 keyint 4. av1_metadata marks the sequence full range
-    // while the container says video range. av1-config-obus.mp4 removes in-band sequence
-    // headers and patches av1C to carry it; FFmpeg's libdav1d cannot decode it, so compare with the in-band source.
+    // 96x64 8 fps SVT-AV1 keyint 4; av1-config-obus.mp4 moves sequence headers to av1C (full range vs
+    // container video range); libdav1d can't decode it.
     func testAV1ConfigOBUsAndSequenceHeaderRange() async throws {
         let bundle = Bundle(for: Self.self)
         let url = try XCTUnwrap(bundle.url(forResource: "av1-config-obus", withExtension: "mp4"))

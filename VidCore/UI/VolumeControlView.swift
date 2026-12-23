@@ -1,7 +1,6 @@
 import SwiftUI
 import VidCoreEngine
 
-/// Mute button and volume slider shared by the Mac bar and iOS layouts.
 struct VolumeControlView: View {
     @Bindable var viewModel: PlayerViewModel
 
@@ -29,6 +28,7 @@ struct VolumeControlView: View {
                 step: 0.1,
                 change: { viewModel.volumeSlider = $0 }
             )
+            .id(viewModel.volumeControl.appOnly)
             .frame(minWidth: 48, maxWidth: PlayerControlsMetrics.volumeSliderWidth)
             #else
             Slider(value: $viewModel.volumeSlider, in: 0...1)

@@ -1,13 +1,13 @@
 import CoreGraphics
 import VidCoreEngine
 
-/// Pinch zoom on the phone stage: the picture first grows into the letterbox or pillarbox bars,
-/// then past the screen edges, with the point under the fingers staying under them.
+/// Pinch zoom: the picture grows into the letterbox bars, then past the screen edges, keeping the point under
+/// the fingers fixed.
 struct PhoneZoom {
     /// Within this fraction of the fill scale a pinch settles exactly on fill.
     static let fillDetent = 0.04
-    /// Within this many points of centre the picture snaps to the vertical centre, so a drag
-    /// sideways doesn't drift it up or down (black bars encoded in the picture make that obvious).
+    /// Snap to vertical centre within this many points so sideways drags don't drift (obvious with baked-in
+    /// black bars).
     static let centreDetent: CGFloat = 24
     /// A pinch released below this returns to fit.
     static let fitSnap = 1.05
@@ -27,9 +27,8 @@ struct PhoneZoom {
         VideoDisplayGeometry.framedRect(aspect: aspect, in: viewSize, framing: framing, flipped: true)
     }
 
-    /// The framing after a pinch that began at `start` with its centroid at `startCentroid`,
-    /// now at `centroid` and scaled by `magnification`. The picture point first under the fingers
-    /// stays under them, clamped so no axis the picture covers shows a bar.
+    /// Framing after a pinch from `start`/`startCentroid` to `centroid` at `magnification`; the picture point
+    /// under the fingers stays there, clamped so no axis the picture covers shows a bar.
     func framing(
         from start: VideoViewFraming, startCentroid: CGPoint, centroid: CGPoint, magnification: Double
     ) -> VideoViewFraming {
@@ -51,14 +50,12 @@ struct PhoneZoom {
             panY: panY)
     }
 
-    /// The framing to settle on when the fingers lift.
     func settled(_ framing: VideoViewFraming) -> VideoViewFraming {
         framing.scale < Self.fitSnap ? .fit : framing
     }
 
-    /// Keeps the framing's intent when the view or picture changes shape (rotation, folding or
-    /// unfolding an iPhone Duo, an open sheet): fit stays fit and fill stays fill; a custom zoom keeps
-    /// its scale relative to fill and the picture point at the centre of the view.
+    /// Keeps framing intent across shape changes: fit stays fit, fill stays fill, custom zoom keeps scale
+    /// relative to fill and centre point.
     func adapted(_ framing: VideoViewFraming, from previous: PhoneZoom) -> VideoViewFraming {
         guard !framing.isFit, aspect.isFinite, aspect > 0, viewSize.width > 0, viewSize.height > 0 else {
             return .fit

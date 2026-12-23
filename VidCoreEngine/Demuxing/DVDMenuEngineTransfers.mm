@@ -18,7 +18,7 @@ int audioBaseForCoding(int coding) {
   }
 }
 
-} // namespace
+}
 
 void Engine::saveResume(int cellOverride) {
   resume_.valid = true;
@@ -46,8 +46,7 @@ bool Engine::isUserOpProhibited(UserOp op) const {
   uint32_t bit = uint32_t(1) << int(op);
   if (hasPgc_ && (pgc_.prohibitedOps & bit))
     return true;
-  // VOBU_UOP_CTL only applies to the VOBU being presented, which the engine reads
-  // itself only in menu domains.
+  // VOBU_UOP_CTL applies only to the current VOBU; engine reads it only in menu domains.
   return isMenuDomain() && lastPci_ && (lastPci_->uopControl & bit);
 }
 
@@ -69,16 +68,14 @@ void Engine::doResume(int cellOverride) {
   int cell = cellOverride > 0 ? cellOverride
              : resume_.cellOverride > 0 ? resume_.cellOverride
                                        : resume_.cell;
-  // A resume cell (CallSS rsm_cell or RSM's own) restarts that cell; otherwise resume
-  // at the saved title position.
+  // A resume cell restarts that cell; otherwise resume at saved title position.
   p.cell = cellOverride > 0 || resume_.cellOverride > 0 ? cell : 0;
   p.program = resume_.program;
   p.isResume = true;
   p.resumePosition90k = resume_.position90k;
   if (p.cell == 0 && resume_.position90k == 0)
     p.cell = resume_.cell;
-  // RSM restores registers saved by CallSS (SPRM 1-8: streams, angle, title/PGC/PTT and
-  // highlighted button); SPRM 0 is a player setting and is left alone.
+  // RSM restores SPRM 1-8 (streams, angle, title/PGC/PTT, highlight); SPRM 0 is player setting.
   for (size_t i = 1; i < resume_.sprm.size(); ++i)
     vm_.sprm[i] = resume_.sprm[i];
   pending_ = p;
@@ -317,8 +314,7 @@ void Engine::syncStreams() {
   if (display && track < 32)
     activeSubp_ = subpictureTrackPhysical(track);
   if (isMenuDomain() && activeSubp_ < 0) {
-    // Menus need their sub-picture stream for button display even when SPRM 2 says none;
-    // use the first available track in the PGC.
+    // Menus need SPU for buttons even when SPRM 2 says none; use first PGC track.
     for (int tr = 0; tr < 32; ++tr) {
       int phys = subpictureTrackPhysical(tr);
       if (phys >= 0) {
@@ -331,8 +327,7 @@ void Engine::syncStreams() {
 }
 
 void Engine::syncNavTimer() {
-  // navTimerTracked_ holds the last armed SetNVTMR generation so countdown writes to
-  // SPRM 9 aren't mistaken for a new timer.
+  // Last armed SetNVTMR generation so SPRM 9 countdown writes aren't mistaken for a new timer.
   if (navTimerTracked_ == vm_.navTimerGeneration)
     return;
   navTimerTracked_ = vm_.navTimerGeneration;
@@ -447,7 +442,7 @@ UserOp menuCallOp(int menuType) {
   }
 }
 
-} // namespace
+}
 
 std::optional<Pgc> Engine::menuPgcForCall(int menuType) const {
   if (menuType == 2)
@@ -614,8 +609,7 @@ bool Engine::selectAngle(int angle) {
 }
 
 void Engine::updateTitleCellFromPosition() {
-  // Follow the player through the title so SPRM 7 and the resume cell stay right after
-  // seeks and as chapters pass.
+  // Follow player through title so SPRM 7 and resume cell stay right after seeks/chapters.
   if (!isTitleDomain() || mode_ != Mode::TitlePaused || effectiveCells_.empty())
     return;
   uint64_t position = uint64_t(std::max(0.0, titlePositionSeconds_) * 90000.0);
@@ -773,4 +767,4 @@ void Engine::skipStill() {
   }
 }
 
-} // namespace vidcore::dvdmenu
+}

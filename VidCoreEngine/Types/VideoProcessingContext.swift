@@ -1,6 +1,7 @@
 import Foundation
 
-/// Active video and display context so `VideoProcessingControls` shows only effective options; Settings and Profiles use `.all`.
+/// Active video/display context so `VideoProcessingControls` shows only effective options; Settings/Profiles
+/// use `.all`.
 public struct VideoProcessingContext: Equatable, Sendable {
     public var isAllOptions = true
     public var isExport = false

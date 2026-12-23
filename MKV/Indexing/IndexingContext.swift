@@ -1,4 +1,5 @@
 import Foundation
+import MediaReaderCore
 
 public enum IndexingIntent: Hashable, Sendable {
     case header
@@ -60,8 +61,8 @@ public final class IndexingCancellationToken: @unchecked Sendable {
     }
 }
 
-/// A coalesced request shares its admission priority across parser stages.
-/// Promotion changes scheduling only, never cancellation or sample evidence.
+/// Coalesced request admission priority shared across parser stages; promotion changes scheduling only, never
+/// cancellation or evidence.
 public final class IndexingWorkPriority: @unchecked Sendable {
     private let lock = NSLock()
     private var priority: Int
@@ -119,5 +120,15 @@ public struct IndexingContext: Sendable {
             )
             throw MKVProviderError.cancelled
         }
+    }
+}
+
+extension IndexingContext: MediaReadContext {
+    public func observeCancellation(_ callback: @escaping @Sendable () -> Void) -> UUID {
+        cancellationToken.observeCancellation(callback)
+    }
+
+    public func removeCancellationObserver(_ id: UUID) {
+        cancellationToken.removeCancellationObserver(id)
     }
 }

@@ -2,7 +2,6 @@ import CoreGraphics
 import Foundation
 import Vision
 
-/// Recognition accuracy for on-device Vision OCR of bitmap subtitles.
 public enum SubtitleOCRAccuracy: String, CaseIterable, Sendable {
     case fast
     case accurate
@@ -10,7 +9,6 @@ public enum SubtitleOCRAccuracy: String, CaseIterable, Sendable {
     /// `UserDefaults` key shared with the app settings; defaults to `fast`.
     public static let preferenceKey = "subtitleOCRRecognitionAccuracy"
 
-    /// The stored preference, or `fast` when it is unset or unrecognised.
     public static var current: Self {
         UserDefaults.standard.string(forKey: preferenceKey).flatMap(Self.init(rawValue:)) ?? .fast
     }
@@ -35,13 +33,11 @@ public struct SubtitleOCRProgress: Sendable, Equatable {
     }
 }
 
-/// On-device Vision OCR for PGS and VobSub bitmap subtitle frames.
 public enum SubtitleOCR {
     private static let canvasPadding = 12
     private static let bitmapSpacing = 12
     private static let batchSize = 20
 
-    /// Drops empty frames and merges consecutive frames with identical bitmap pixel buffers.
     public static func deduplicatedBitmapFrames(_ frames: [SubtitleFrame]) -> [SubtitleFrame] {
         let nonEmpty = frames.compactMap { frame -> (frame: SubtitleFrame, bitmaps: [SubtitleBitmap])? in
             guard case .bitmaps(let bitmaps) = frame.content else { return nil }

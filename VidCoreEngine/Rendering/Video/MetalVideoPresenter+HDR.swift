@@ -34,8 +34,7 @@ extension MetalVideoPresenter {
         let maxNits: Float
     }
 
-    /// Sets the layer up for HDR: native PQ/HLG with metadata that macOS maps to the display,
-    /// or extended linear Display P3 tone mapped into the display's headroom. Returns pixel format and colour space.
+    /// Configures the layer for HDR (native PQ/HLG, or extended linear Display P3 for VidCore tone mapping).
     @MainActor
     @discardableResult
     func applyHDROutput(

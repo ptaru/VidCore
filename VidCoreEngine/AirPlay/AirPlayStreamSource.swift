@@ -1,6 +1,5 @@
 import Foundation
 
-/// A materialised HTTP response body.
 struct AirPlayDataBody: Sendable {
     static let playlistContentType = "application/vnd.apple.mpegurl"
 

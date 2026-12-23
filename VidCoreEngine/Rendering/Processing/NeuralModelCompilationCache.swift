@@ -13,9 +13,8 @@ enum NeuralModelError: LocalizedError {
     }
 }
 
-/// Compiled `.mlmodelc` bundles of user models in Caches, keyed by source path, sizes,
-/// dates and OS version; entries are disposable and never touch the source. Compilation writes
-/// to a temporary directory and renames into place, so racing compiles lose harmlessly.
+/// Compiled `.mlmodelc` bundles in Caches, keyed by source path, sizes, dates and OS version;
+/// disposable and source-read-only, with temp-write + rename so racing compiles lose harmlessly.
 enum NeuralModelCompilationCache {
     private static let logger = Logger(subsystem: "VidCore", category: "NeuralModels")
 
@@ -57,8 +56,7 @@ enum NeuralModelCompilationCache {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    /// The compiled model for `source`, compiling it unless a current entry exists.
-    /// `replacing` names a damaged entry to discard first.
+    /// Compiles `source` unless cached; `replacing` discards a damaged entry first.
     static func compiled(
         _ source: URL, replacing damaged: URL? = nil, cacheDirectory: URL = directory
     ) async throws -> URL {
@@ -87,8 +85,7 @@ enum NeuralModelCompilationCache {
         return entry
     }
 
-    /// Removes bundles whose key is not in `keeping` (always preserving those in use) and
-    /// leftover temporary fallback bundles.
+    /// Removes bundles not in `keeping` (always preserving active ones) and leftover temp fallbacks.
     static func prune(keeping activeKeys: Set<String>, in cacheDirectory: URL = directory) {
         let protected = activeKeysLock.withLock { activeKeys.union($0) }
         let manager = FileManager.default

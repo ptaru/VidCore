@@ -248,11 +248,6 @@ final class SubtitleSearchModel {
         SubtitleSearch.playbackPosition(in: cues, at: currentTime - delay)
     }
 
-    func activeCueID(at currentTime: Double, delay: Double) -> Int? {
-        guard case .active(let id) = playbackPosition(at: currentTime, delay: delay) else { return nil }
-        return id
-    }
-
     func nearestCueID(to currentTime: Double, delay: Double) -> Int? {
         guard let index = SubtitleSearch.nearestCueIndex(in: cues, to: currentTime - delay) else { return nil }
         return cues[index].id

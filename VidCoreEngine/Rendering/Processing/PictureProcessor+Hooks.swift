@@ -111,10 +111,8 @@ extension PictureProcessor {
         return true
     }
 
-    /// Runs LUMA/CHROMA hooks on the planes; separate Cb/Cr are merged first, so planes come
-    /// back biplanar whenever chroma was hooked. Low-aligned high-depth planes (`sampleScale`
-    /// > 1) are scaled on the GPU into MSB-aligned float planes sharing one scale; `scaled`
-    /// is then true and the caller divides its conversion by `sampleScale` (no CPU repack).
+    /// Runs LUMA/CHROMA hooks; Cb/Cr merge first so hooked planes return biplanar. `sampleScale`
+    /// > 1 GPU-scales to MSB-aligned floats; `scaled` tells the caller to divide conversion by it.
     func encodePlaneHooks(
         _ hooks: [UserShaderCache.Shader], planes: [MTLTexture], layout: UInt32, sampleScale: Float = 1,
         drawnSize: SIMD2<Int>, transfer: UInt32, frameTimer: PassTimer.Frame?, into commandBuffer: MTLCommandBuffer

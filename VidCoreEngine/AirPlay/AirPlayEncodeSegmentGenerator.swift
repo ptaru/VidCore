@@ -41,8 +41,8 @@ final class AirPlayEncodeSegmentGenerator: AirPlaySegmentGenerator {
     private var stage = VideoStage()
     private(set) var initSegment: Data?
     private(set) var seekCount = 0
-    /// Source time minus encoder time: the encoder sees one continuous timeline across seeks, else rate control
-    /// treats a time jump as unspent bit budget and overshoots advertised `BANDWIDTH` many times over.
+    /// Source time minus encoder time: keeps timeline continuous across seeks so rate control doesn't
+    /// overshoot `BANDWIDTH`.
     private var encoderTimeShift = CMTime.zero
     /// Where the encoder's timeline has reached; nil before the first picture.
     private var encoderTimelineEnd: CMTime?
@@ -137,8 +137,8 @@ final class AirPlayEncodeSegmentGenerator: AirPlaySegmentGenerator {
         }
     }
 
-    /// GPU pictures submitted but not yet encoded; draws share the renderer's canvas in submission order, so one in flight
-    /// overlaps the next decode/draw. Each holds a 24 MB 4K 10-bit buffer; deeper measured no faster.
+    /// GPU pictures submitted but not yet encoded; draws share the renderer's canvas in submission order, so one in
+    /// flight overlaps the next decode/draw. Each holds a 24 MB 4K 10-bit buffer; deeper measured no faster.
     private static let picturesInFlight = 1
     /// Frames held to restore presentation order (a seek can yield overlapping frames).
     private static let reorderDepth = 4
@@ -150,8 +150,8 @@ final class AirPlayEncodeSegmentGenerator: AirPlaySegmentGenerator {
         let duration: CMTime
     }
 
-    /// Per-segment video path: frames reordered, deduplicated and thinned on arrival, held one frame for durations,
-    /// drawn, and encoded on GPU completion, so only a handful are alive at once.
+    /// Per-segment path: reorder/dedupe/thin frames, hold one for durations, then draw/encode on GPU
+    /// completion so few are alive.
     private struct VideoStage {
         var reorder: [VideoFrame] = []
         /// The pictures of the last frame passed on, drawn once the next frame is known.
@@ -307,8 +307,7 @@ final class AirPlayEncodeSegmentGenerator: AirPlaySegmentGenerator {
         }
     }
 
-    /// Emits frames in strictly increasing presentation time, thinned by time-based slot when rate is reduced
-    /// (so segments agree); draws the previous frame now its duration is known.
+    /// Emits frames in increasing PTS, thinned by time slot if rate reduced; draws previous once next is known.
     private func emit(_ frame: VideoFrame) async throws {
         let pts = frame.presentationTime
         guard pts > stage.lastEmitted + 1e-5 else { return }
@@ -360,8 +359,8 @@ final class AirPlayEncodeSegmentGenerator: AirPlaySegmentGenerator {
         }
         // A still is shown from its window's start, as the I-frame playlist's EXTINF says.
         let relStart = max(0, (stillTime ?? frame.presentationTime) - rangeOrigin)
-        // Last picture lasts one frame interval, not to the window's end (the final window spans audio),
-        // or stretching it reads as a frame rate change (validator 441010).
+        // Last picture lasts one frame interval, not to window end; stretching it reads as a frame rate
+        // change (validator 441010).
         let nextTime = stillTime.map { $0 + 1.0 / frameRate }
             ?? next?.presentationTime ?? (frame.presentationTime + 1.0 / frameRate)
         let nextRel = max(relStart + 1.0 / frameRate, nextTime - rangeOrigin)

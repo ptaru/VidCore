@@ -1,1 +1,0 @@
-../../MKVReader/Core/MEByteSourceAdapter.swift

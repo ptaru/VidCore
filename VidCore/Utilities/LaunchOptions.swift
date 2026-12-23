@@ -8,19 +8,20 @@ final class LaunchOptions {
     struct PendingLaunch {
         let seekSeconds: Double?
         let startPaused: Bool
-        /// Wall-clock seconds to play before reporting statistics.
+        /// Wall-clock seconds to play before reporting.
         let playSeconds: Double?
-        /// Where the playback statistics go, as JSON.
+        /// JSON playback statistics output path.
         let statsURL: URL?
-        /// Discrete seeks to time after playing, reported in the statistics.
+        /// Discrete timed seeks after playing, in statistics.
         let seekTestCount: Int
-        /// Five-second skips after playing, made as the transport buttons make them.
+        /// Five-second skips after playing, via transport buttons.
         let skipTestCount: Int
-        /// Wall-clock seconds to drive a 60 Hz scrub across the file, reporting frames shown.
+        /// Wall-clock seconds driving 60 Hz scrub, reporting frames shown.
         let scrubTestSeconds: Double?
-        /// Generate subtitles from speech with this schedule and report timings.
         let subtitleTest: SpeechSubtitleOptions.Schedule?
-        /// Play through the AirPlay preview on 127.0.0.1 and report the stream instead.
+        /// Wall-clock seconds playing with first stem muted, seeking halfway; reports separation.
+        let stemTestSeconds: Double?
+        /// Run loopback AirPlay preview and report stream instead.
         let airPlay: Bool
         /// With `airPlay`, re-encode even when the video could be copied.
         let airPlayReencode: Bool
@@ -31,7 +32,7 @@ final class LaunchOptions {
 
         var isAutomated: Bool {
             seekSeconds != nil || startPaused || playSeconds != nil || statsURL != nil || seekTestCount > 0 || skipTestCount > 0
-                || scrubTestSeconds != nil || subtitleTest != nil
+                || scrubTestSeconds != nil || subtitleTest != nil || stemTestSeconds != nil
                 || airPlay || screenshotURL != nil || quitAfterScreenshot || playlistTestCount > 0
         }
     }
@@ -49,6 +50,7 @@ final class LaunchOptions {
         var skipTestCount = 0
         var scrubTestSeconds: Double?
         var subtitleTest: SpeechSubtitleOptions.Schedule?
+        var stemTestSeconds: Double?
         var airPlay = false
         var airPlayReencode = false
         var screenshotURL: URL?
@@ -97,6 +99,11 @@ final class LaunchOptions {
                     subtitleTest = arguments[index + 1] == "around" ? .aroundPlayhead : .wholeFile
                     index += 1
                 }
+            case "--stem-test":
+                if index + 1 < arguments.count {
+                    stemTestSeconds = Double(arguments[index + 1]).flatMap { $0 > 0 ? $0 : nil }
+                    index += 1
+                }
             case "--airplay":
                 airPlay = true
             case "--airplay-reencode":
@@ -130,6 +137,7 @@ final class LaunchOptions {
             skipTestCount: skipTestCount,
             scrubTestSeconds: scrubTestSeconds,
             subtitleTest: subtitleTest,
+            stemTestSeconds: stemTestSeconds,
             airPlay: airPlay,
             airPlayReencode: airPlayReencode,
             screenshotURL: screenshotURL,

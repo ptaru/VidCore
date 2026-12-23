@@ -6,8 +6,8 @@ import QuartzCore
 import simd
 
 extension RenderingEngine {
-    /// Renders `frame` offscreen (extended linear Display P3 float16 for HDR, plus a BT.2390 SDR
-    /// render for gain-map/fallback formats) into a `CapturedScreenshot`.
+    /// Renders `frame` offscreen (extended linear Display P3 float16 for HDR, plus a BT.2390 SDR render) into
+    /// a `CapturedScreenshot`.
     public func captureScreenshot(
         _ frame: VideoFrame,
         geometry: VideoDisplayGeometry,
@@ -161,8 +161,8 @@ extension RenderingEngine {
 
     // MARK: - Core Image Fallback
 
-    /// Converts an unsupported pixel format into the target's colour space with Core Image,
-    /// then draws it through the packed-RGB pipeline.
+    /// Converts an unsupported pixel format into the target's colour space with Core Image, then draws it
+    /// through the packed-RGB pipeline.
     func renderWithCoreImage(
         _ pixelBuffer: CVPixelBuffer, to target: RenderTarget, aspect: Double,
         geometry: VideoDisplayGeometry, picture: VideoPictureAdjustments

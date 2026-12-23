@@ -1,7 +1,6 @@
 import Foundation
 
 public struct ProcessingLag: Equatable, Sendable {
-    /// What the frames go through: the processing chain and VideoToolbox enhancement.
     public var processing: String
     /// Share of frames dropped over the last few seconds, in percent.
     public var dropPercent: Int
@@ -66,7 +65,7 @@ struct ProcessingLoadMonitor {
         guard shown + lost > 0 else { return lag }
         let share = Double(lost) / Double(shown + lost)
         if share > Self.raiseShare || (lag != nil && share >= Self.clearShare) {
-            // Whole steps of 5%, so the notice doesn't change with every sample.
+            // 5% steps, so the notice doesn't change with every sample.
             lag = ProcessingLag(processing: processing, dropPercent: max(5, Int((share * 20).rounded()) * 5))
         } else {
             lag = nil

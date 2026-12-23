@@ -30,8 +30,8 @@ struct EncodedAPAC {
     let independent: Bool
 }
 
-/// Synchronous, owned by PlaybackWorker; each input block is consumed before returning.
-/// A temporary shortage must never signal end of stream to Core Audio.
+/// Synchronous, PlaybackWorker-owned; consumes each block before returning. A shortage must never signal EOS
+/// to Core Audio.
 final class APACEncoder {
     enum Failure: Error { case unavailable, conversion, invalidStream, encoder(OSStatus), renderer
         case missingSync, discontinuity(Double), decoder(Int) }
@@ -108,8 +108,7 @@ final class APACEncoder {
         else { throw Failure.unavailable }
         format = CompressedAudioFormat(description: description, sampleRate: Self.rate,
                                        framesPerPacket: Self.frames, isAtmos: false)
-        // APAC sync packets can exceed Core Audio's reported maximum (29 KB observed vs 24 KB).
-        // Reserve room for a full PCM block plus headers.
+        // APAC sync packets can exceed Core Audio's reported max (29 KB vs 24 KB); reserve a PCM block plus header.
         output = Array(repeating: 0, count: max(Int(maxPacket), channels * 1024 * 4 + 16384))
         converter = ref
         ready = true

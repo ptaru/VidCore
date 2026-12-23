@@ -3,9 +3,8 @@ import Foundation
 @preconcurrency import Metal
 import simd
 
-/// Draws export frames through playback's renderer and processor chain into a float canvas,
-/// then converts to the encoder's Y'CbCr. No display: fixed encoding, no adaptive quality,
-/// and neural upscaling waits for every prediction. Not thread-safe; owned by one exporter actor.
+/// Draws export frames through playback's renderer/processor chain into a float canvas, then encodes
+/// fixed Y'CbCr (no display/adaptive quality; neural upscaling waits). Not thread-safe; one exporter owns it.
 final class ExportFrameRenderer {
     enum Failure: LocalizedError {
         case metalUnavailable
@@ -56,11 +55,9 @@ final class ExportFrameRenderer {
         self.picture = Self.exportPicture(picture, plan: plan, offline: offline)
         directPath = Self.directPath(
             picture: self.picture, geometry: geometry, hints: hints, plan: plan)
-        // Every requested stage is applied to every picture in offline exports; live streaming
-        // allows adaptive quality under GPU load.
+        // Offline exports apply every stage to every picture; live streams allow adaptive quality under GPU load.
         engine.processor.offline = offline
-        // HDR is written as signalled (10,000 nits skips tone mapping); SDR is tone mapped
-        // to SDR reference white.
+        // HDR is written as signalled (10,000 nits skips tone mapping); SDR maps to SDR reference white.
         target = RenderTarget(
             texture: canvas,
             displayPeakNits: plan.color.isHDR ? 10000 : ToneMapping.sdrPeakNits,
@@ -69,8 +66,7 @@ final class ExportFrameRenderer {
             gamut: plan.gamut)
     }
 
-    /// Strips display-only playback settings (comparison view, adaptive quality, peak override)
-    /// and, for Dolby Vision, black-bar cropping its RPU can't follow.
+    /// Strips display-only settings (comparison, adaptive quality, peak override; no DoVi black-bar cropping).
     static func exportPicture(
         _ picture: VideoPictureAdjustments, plan: ExportVideoPlan, offline: Bool = true
     ) -> VideoPictureAdjustments {
@@ -89,8 +85,7 @@ final class ExportFrameRenderer {
 
     var canvas: MTLTexture { target.texture }
 
-    /// Reconstructs a Profile 5 or FEL frame on `engine`'s queue, returning it with the
-    /// uncommitted command buffer so `draw`/`encode` append without a CPU-GPU sync stall.
+    /// Reconstructs Profile 5/FEL on the engine queue; uncommitted buffer avoids a CPU-GPU sync stall.
     func reconstruct(_ frame: VideoFrame) throws -> (frame: VideoFrame, commandBuffer: MTLCommandBuffer?) {
         if frame.reconstructedSignal { return (frame, nil) }
         if frame.doviProfile == 5 {
@@ -107,8 +102,7 @@ final class ExportFrameRenderer {
         return (frame, nil)
     }
 
-    /// Draws `frame` into the canvas; `upcoming` frames start neural predictions meanwhile.
-    /// Throws when a requested stage fails rather than drawing without it.
+    /// Draws `frame` into the canvas (starting `upcoming` predictions); throws if a requested stage fails.
     func draw(
         _ frame: VideoFrame, upcoming: [VideoFrame], into existing: MTLCommandBuffer? = nil
     ) throws -> MTLCommandBuffer? {
@@ -127,8 +121,7 @@ final class ExportFrameRenderer {
         return commandBuffer
     }
 
-    /// Draws `frame` and converts to a new colour-tagged buffer in the plan's format. The
-    /// conversion dithers to the encoder's depth; pixels are valid once the command buffer completes.
+    /// Draws `frame`, dither-converting to a colour-tagged plan-format buffer valid once the command buffer completes.
     func encode(
         _ frame: VideoFrame, upcoming: [VideoFrame], into existing: MTLCommandBuffer? = nil
     ) throws -> EncodedPicture? {

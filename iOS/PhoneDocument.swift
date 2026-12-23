@@ -1,12 +1,19 @@
+import MediaCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import VidCoreEngine
 
-/// A media file or disc folder opened for playback. Replaces `UIDocument`'s default read (which
-/// loads the whole item into memory) with a reachability check; the player streams from `fileURL`.
-/// Ownership: `read(from:)` runs on UIDocument's background queue and touches no stored state;
-/// the read-only security scope lives from `init` to `deinit` (`accessingScope` is immutable).
+/// Media file or disc folder opened for playback. Replaces `UIDocument`'s default read (which loads the
+/// whole item into memory) with a reachability check; the player streams from `fileURL`.
+/// Ownership: `read(from:)` runs on UIDocument's background queue and touches no stored state; the
+/// read-only security scope lives from `init` to `deinit` (`accessingScope` is immutable).
+/// UIKit holds the launch view until `read(from:)` returns, so the read also opens the media in the player,
+/// waiting at most `presentationWait`.
 final class MediaDocument: UIDocument {
+    /// How long a slow open may hold the launch view before the player appears in its loading state.
+    private static let presentationWait: DispatchTimeInterval = .seconds(2)
+
     private let accessingScope: Bool
 
     override init(fileURL url: URL) {
@@ -20,6 +27,24 @@ final class MediaDocument: UIDocument {
 
     override func read(from url: URL) throws {
         guard try url.checkResourceIsReachable() else { throw CocoaError(.fileReadNoSuchFile) }
+        // The open runs on the main actor; waiting for it there would deadlock.
+        guard !Thread.isMainThread else { return }
+        let id = ObjectIdentifier(self)
+        let prepared = DispatchSemaphore(value: 0)
+        Task { @MainActor in
+            await PlayerDocumentViewController.prepareDocument(id)
+            prepared.signal()
+        }
+        _ = prepared.wait(timeout: .now() + Self.presentationWait)
+    }
+
+    /// Launch and drop URLs need their security scope examined to tell whether they are directories.
+    static func isFolder(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        if url.hasDirectoryPath { return true }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
     }
 
     override func contents(forType typeName: String) throws -> Any {
@@ -34,23 +59,36 @@ final class MediaDocument: UIDocument {
     }
 }
 
-/// Root controller: shows the system document launch view/browser until a file opens, then hosts
-/// the SwiftUI player. Each opened file/folder becomes the `MediaDocument` holding the access
-/// scope; going back hides the player, stops playback and clears the document.
+/// Hosts the player once a document opens; each opened file/folder becomes the `MediaDocument` holding access.
 @MainActor
-final class PlayerDocumentViewController: UIDocumentViewController {
+final class PlayerDocumentViewController: UIDocumentViewController, UIDocumentPickerDelegate {
     private let session = PhoneSession()
     private var host: PlayerHostingController?
     private var networkPresented = false
     private weak var loadedDocument: MediaDocument?
+    /// The document whose file the session was asked to open, before or after it was shown.
+    private weak var preparedDocument: MediaDocument?
+    /// Every scene's controller, so a document being read can find the one presenting it.
+    private static let controllers = NSHashTable<PlayerDocumentViewController>.weakObjects()
     private weak var presentedSettings: UIViewController?
-    private var playerVisible: UIViewController? { host?.view.isHidden == false ? host : nil }
+    /// A folder the app was launched with, opened once the launch view has appeared.
+    var launchFolder: URL?
+    /// The newest request to open something, so a slow folder scan cannot replace a later choice.
+    private var openRequest = UUID()
+    /// The player governs the status bar and home indicator only while a document is open, so the
+    /// launch view has its own while it returns. Network locations are presented, not documents.
+    private var playerVisible: UIViewController? {
+        guard let host, !host.view.isHidden, document != nil || networkPresented else { return nil }
+        return host
+    }
 
     /// Lets UIKit's undo gestures and Edit commands use the player's edit history.
     override var undoManager: UndoManager? { session.undoManager }
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // UIKit opens a launch document once the view appears, after this.
+        Self.controllers.add(self)
         session.closeDocument = { [weak self] in self?.closeDocument() }
         session.openDroppedDocument = { [weak self] url in self?.presentMedia(at: url) }
         session.pictureInPicture.onRestoreUserInterface = { [weak self] in
@@ -58,26 +96,53 @@ final class PlayerDocumentViewController: UIDocumentViewController {
             if self.host?.view.isHidden == true { self.setPlayerVisible(true) }
             self.view.layoutIfNeeded()
         }
-        launchOptions.title = "VidCore"
-        launchOptions.background.backgroundColor = UIColor(
-            red: 0x01 / 255, green: 0x4A / 255, blue: 0x99 / 255, alpha: 1)
-        launchOptions.backgroundAccessoryView = LaunchGradientView()
+        launchOptions.foregroundAccessoryView = LaunchSettingsAccessoryView { [weak self] in
+            self?.presentSettings()
+        }
         updateLaunchActions()
+        // The folder document type makes UIKit's default launch browser a folder picker, whose
+        // card uses a lighter material. A document browser uses the darker document landing card.
+        launchOptions.browserViewController = UIDocumentBrowserViewController(forOpening: nil)
         let browser = launchOptions.browserViewController
         browser.allowsDocumentCreation = false
         browser.allowsPickingMultipleItems = false
-        let settingsItem = UIBarButtonItem(
-            image: UIImage(systemName: "gearshape"),
-            style: .plain,
-            target: self,
-            action: #selector(presentSettings)
+        let openFolderItem = UIBarButtonItem(
+            title: "Open Folder",
+            image: UIImage(systemName: "folder"),
+            primaryAction: UIAction { [weak self, weak browser] _ in
+                guard let self, let browser else { return }
+                self.presentFolderPicker(from: browser)
+            }
         )
-        settingsItem.menuRepresentation = UIAction (
+        let networkItem = UIBarButtonItem(
+            title: "Open Network Location",
+            image: UIImage(systemName: "globe"),
+            primaryAction: UIAction { [weak self] _ in self?.promptForNetworkLocation() }
+        )
+        let settingsItem = UIBarButtonItem(
             title: "Settings",
-            image: UIImage(systemName: "gearshape")
-        ) { [weak self] _ in self?.presentSettings() }
-        browser.additionalLeadingNavigationBarButtonItems = [settingsItem]
+            image: UIImage(systemName: "gearshape"),
+            primaryAction: UIAction { [weak self] _ in self?.presentSettings() }
+        )
+        if #available(iOS 27.0, *) {
+            openFolderItem.visibilityPriority = .high
+            networkItem.visibilityPriority = .low
+            settingsItem.visibilityPriority = .low
+        }
+        browser.additionalTrailingNavigationBarButtonItems = [openFolderItem, networkItem, settingsItem]
         loadCurrentDocument()
+    }
+
+    private func presentFolderPicker(from presenter: UIViewController) {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
+        picker.delegate = self
+        picker.allowsMultipleSelection = false
+        presenter.present(picker, animated: true)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else { return }
+        presentMedia(at: url)
     }
 
     private func updateLaunchActions() {
@@ -154,6 +219,7 @@ final class PlayerDocumentViewController: UIDocumentViewController {
         networkPresented = true
         controller.view.backgroundColor = .black
         controller.view.isHidden = false
+        session.setPlayerOnScreen(true)
         controller.modalPresentationStyle = .fullScreen
         (presentedViewController ?? self).present(controller, animated: true) { [weak self] in
             Task { await self?.session.receive(url) }
@@ -162,28 +228,52 @@ final class PlayerDocumentViewController: UIDocumentViewController {
 
     #if DEBUG
     private var checkedLaunch = false
+    #endif
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if let folder = launchFolder {
+            launchFolder = nil
+            presentMedia(at: folder)
+        }
+        #if DEBUG
         guard !checkedLaunch else { return }
         checkedLaunch = true
         let args = ProcessInfo.processInfo.arguments
+        if args.contains("--stem-timing") {
+            Task { await PhoneSession.checkStemTiming() }
+        }
+        if args.contains("--karaoke-check") {
+            Task { await PhoneSession.checkKaraoke() }
+        }
+        if args.contains("--karaoke-fault-check") {
+            Task { await PhoneSession.checkKaraokeFaults() }
+        }
+        if args.contains("--suspension-check") {
+            Task { await PhoneSession.checkSuspension() }
+        }
         if let index = args.firstIndex(of: "--network-url"), args.indices.contains(index + 1),
            let url = Self.networkURL(args[index + 1]) {
             playNetworkLocation(url)
         }
+        #endif
     }
-    #endif
 
     private func continueWatching() {
         for recent in session.recents {
             let resolved = BookmarkManager.shared.resolveBookmark(for: recent, logMissing: false) ?? recent
-            presentMedia(at: resolved)
+            // Before a relaunch the list is still here, with any changes made to it.
+            if !session.playlist.contains(resolved), let folder = session.recentFolder {
+                presentMedia(at: folder, startingAt: resolved)
+            } else {
+                presentMedia(at: resolved)
+            }
             return
         }
         updateLaunchActions()
     }
 
-    @objc private func presentSettings() {
+    private func presentSettings() {
         if let presentedSettings, presentedSettings.presentingViewController != nil { return }
         let panel = PlayerPanel(session: session, panel: .settings)
             .onDisappear { [weak self] in self?.updateLaunchActions() }
@@ -201,24 +291,100 @@ final class PlayerDocumentViewController: UIDocumentViewController {
         loadCurrentDocument()
     }
 
-    /// Makes `url` the current document. Repeating the open document is ignored unless it failed to load.
-    func presentMedia(at url: URL) {
-        if networkPresented {
-            closeNetworkLocation { [weak self] in self?.presentMedia(at: url) }
+    /// Called from `MediaDocument.read(from:)` while UIKit still shows the launch view (or the
+    /// previous file). A second read of the same document, such as a revert, opens nothing.
+    static func prepareDocument(_ id: ObjectIdentifier) async {
+        for controller in controllers.allObjects {
+            guard let document = controller.document as? MediaDocument,
+                  ObjectIdentifier(document) == id else { continue }
+            guard controller.preparedDocument !== document else { return }
+            controller.preparedDocument = document
+            await controller.session.prepare(document.fileURL)
             return
         }
-        guard !isPresenting(url) else { return }
+    }
+
+    /// Opens a file/disc, or an ordinary folder's media as a playlist starting at `start`; a missing start opens alone.
+    func presentMedia(at url: URL, startingAt start: URL? = nil) {
+        let request = UUID()
+        openRequest = request
+        guard MediaDocument.isFolder(url) else {
+            presentDocument(at: url)
+            return
+        }
+        // Held through the scan; the playlist or the disc's document then takes its own access.
+        let scoped = url.startAccessingSecurityScopedResource()
+        Task { @MainActor [weak self] in
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let expanded = await PlaylistLoader.expanding([url])
+            guard let self, self.openRequest == request else { return }
+            let listed = start?.standardizedFileURL
+            if let start, !expanded.entries.contains(where: { $0.location.standardizedFileURL == listed }) {
+                self.presentDocument(at: start)
+                return
+            }
+            guard let first = expanded.entries.first else {
+                self.showNothingToPlay(in: url)
+                return
+            }
+            // A disc folder expands to itself.
+            guard first.location != url else {
+                self.presentDocument(at: url)
+                return
+            }
+            self.presentDocument(at: listed ?? first.location.standardizedFileURL) { [session = self.session] in
+                session.playlist.holdAccess(to: url)
+                BookmarkManager.shared.saveBookmark(for: url)
+                session.playlist.replace(with: expanded, startingAt: listed)
+                session.playlist.sourceFolder = url
+                // Continuing keeps the folder's repeat and shuffle; opening it afresh starts with neither.
+                let modes = start == nil ? (repeat: .off, shuffled: false) : session.recentModes
+                session.playlist.restoreModes(repeat: modes.repeat, shuffled: modes.shuffled)
+            }
+        }
+    }
+
+    private func showNothingToPlay(in folder: URL) {
+        let alert = UIAlertController(title: "Nothing to play in “\(folder.lastPathComponent)”",
+                                      message: "VidCore found no video or audio files it can open.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        var presenter: UIViewController = self
+        while let next = presenter.presentedViewController, !next.isBeingDismissed { presenter = next }
+        presenter.present(alert, animated: true)
+    }
+
+    /// Makes `url` the current document. Repeating the open document is ignored unless it failed to
+    /// load. `willOpen` runs once `url` is certain to play, after any unsaved-edit prompt.
+    private func presentDocument(at url: URL, willOpen: (() -> Void)? = nil) {
+        if networkPresented {
+            closeNetworkLocation { [weak self] in self?.presentDocument(at: url, willOpen: willOpen) }
+            return
+        }
+        guard !isPresenting(url) else {
+            willOpen?()
+            session.playlist.noteOpened(url)
+            return
+        }
         guard session.warnsAboutEdits else {
+            willOpen?()
             document = MediaDocument(fileURL: url)
             return
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            guard await self.session.confirmDiscardingEdits(for: "opening another file") else { return }
+            guard await self.session.confirmDiscardingEdits(for: "opening another file") else {
+                self.session.playlist.selectionCancelled()
+                return
+            }
             // The prompt waited for the user; the same file may have opened, or a save or
             // load may have started, in the meantime.
-            guard !self.isPresenting(url), !self.session.busy else { return }
+            guard !self.isPresenting(url), !self.session.busy else {
+                self.session.playlist.selectionCancelled()
+                return
+            }
             self.session.discardEditHistory()
+            willOpen?()
             self.document = MediaDocument(fileURL: url)
         }
     }
@@ -237,6 +403,7 @@ final class PlayerDocumentViewController: UIDocumentViewController {
     private func closeNetworkLocation(completion: (() -> Void)? = nil) {
         guard let host, !host.isBeingDismissed else { return }
         networkPresented = false
+        session.setPlayerOnScreen(false)
         let closing = Task { await session.closePlayback() }
         host.presentingViewController?.dismiss(animated: true) { [weak self] in
             self?.host = nil
@@ -264,15 +431,35 @@ final class PlayerDocumentViewController: UIDocumentViewController {
             session.requestClose()
             return
         }
-        let closing = document
-        setPlayerVisible(false)
-        Task {
-            await session.closePlayback()
-            guard self.document === closing else { return }
-            loadedDocument = nil
-            document = nil
-            updateLaunchActions()
+        // Clearing the document makes UIKit shrink the player back into the file's icon, animating
+        // the player as it is now; leave it intact (paused) and tear down once the launch view returns.
+        session.player.pause()
+        host?.view.isUserInteractionEnabled = false
+        loadedDocument = nil
+        preparedDocument = nil
+        document = nil
+        updateLaunchActions()
+        // The launch view now owns the status bar and home indicator; see `playerVisible`.
+        refreshPlayerPreferences()
+        // UIKit starts the return transition on its launch view controller during this run-loop turn;
+        // tear down when it completes, or at once if the launch view is already up.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.document == nil else { return }
+            let launch = self.children.first { $0 !== self.host }
+            guard let transition = self.transitionCoordinator ?? launch?.transitionCoordinator else {
+                self.finishClosing()
+                return
+            }
+            transition.animate(alongsideTransition: nil) { [weak self] _ in self?.finishClosing() }
         }
+    }
+
+    /// Hides and empties the player under the returned launch view; a document opened meanwhile owns it instead.
+    private func finishClosing() {
+        host?.view.isUserInteractionEnabled = true
+        guard document == nil else { return }
+        setPlayerVisible(false)
+        Task { await session.closePlayback() }
     }
 
     private func loadCurrentDocument() {
@@ -281,6 +468,9 @@ final class PlayerDocumentViewController: UIDocumentViewController {
         loadedDocument = document
         embedPlayer()
         setPlayerVisible(true)
+        // Usually opened during the read; not if UIKit read it before this controller existed.
+        guard preparedDocument !== document else { return }
+        preparedDocument = document
         let url = document.fileURL
         Task { await session.receive(url) }
     }
@@ -301,6 +491,11 @@ final class PlayerDocumentViewController: UIDocumentViewController {
         guard let host else { return }
         host.view.isHidden = !visible
         if visible { view.bringSubviewToFront(host.view) }
+        session.setPlayerOnScreen(visible)
+        refreshPlayerPreferences()
+    }
+
+    private func refreshPlayerPreferences() {
         setNeedsStatusBarAppearanceUpdate()
         setNeedsUpdateOfHomeIndicatorAutoHidden()
         setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
@@ -312,7 +507,6 @@ final class PlayerDocumentViewController: UIDocumentViewController {
     override var childForScreenEdgesDeferringSystemGestures: UIViewController? { playerVisible }
 }
 
-/// Hosts the player and gives UIKit undo gestures and Edit commands the session's undo history.
 @MainActor
 private final class PlayerHostingController: UIHostingController<PhonePlayer> {
     private let session: PhoneSession
@@ -333,6 +527,14 @@ private final class PlayerHostingController: UIHostingController<PhonePlayer> {
 @main
 @MainActor
 final class PhoneAppDelegate: UIResponder, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        ResumePlayback.migrate()
+        return true
+    }
+
     func application(
         _ application: UIApplication,
         configurationForConnecting connectingSceneSession: UISceneSession,
@@ -363,8 +565,13 @@ final class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
             launchURL = Bundle.main.url(forResource: "hevc-srt.mkv", withExtension: nil)
         }
         #endif
+        // A folder may be a playlist rather than a document, which takes a scan to tell.
+        let launchFolder = launchURL.flatMap { MediaDocument.isFolder($0) ? $0 : nil }
+        if launchFolder != nil { launchURL = nil }
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = PlayerDocumentViewController(document: launchURL.map(MediaDocument.init(fileURL:)))
+        let controller = PlayerDocumentViewController(document: launchURL.map(MediaDocument.init(fileURL:)))
+        controller.launchFolder = launchFolder
+        window.rootViewController = controller
         self.window = window
         window.makeKeyAndVisible()
     }
@@ -397,93 +604,26 @@ final class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 }
 
-/// Launch-view backdrop: app icon blue darkened so the light title and action tint stay readable,
-/// with soft glows drifting slowly; glows hold still under Reduce Motion.
-private final class LaunchGradientView: UIView {
-    override class var layerClass: AnyClass { CAGradientLayer.self }
-
-    /// Size relative to the longer side, closed unit-coordinate drift path, and duration.
-    private static let glowSpecs: [(scale: CGFloat, path: [CGPoint], duration: CFTimeInterval)] = [
-        (1.1, [CGPoint(x: 0.15, y: 0.1), CGPoint(x: 0.45, y: 0.25), CGPoint(x: 0.3, y: 0.45), CGPoint(x: 0.15, y: 0.1)], 48),
-        (0.9, [CGPoint(x: 0.9, y: 0.55), CGPoint(x: 0.65, y: 0.8), CGPoint(x: 0.85, y: 0.95), CGPoint(x: 0.9, y: 0.55)], 60),
-        (0.7, [CGPoint(x: 0.7, y: 0.05), CGPoint(x: 0.95, y: 0.3), CGPoint(x: 0.6, y: 0.35), CGPoint(x: 0.7, y: 0.05)], 40),
-    ]
-
-    private let glows: [CAGradientLayer]
-
-    override init(frame: CGRect) {
-        glows = Self.glowSpecs.map { _ in
-            let glow = CAGradientLayer()
-            glow.type = .radial
-            glow.startPoint = CGPoint(x: 0.5, y: 0.5)
-            glow.endPoint = CGPoint(x: 1, y: 1)
-            return glow
-        }
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        let gradient = layer as! CAGradientLayer
-        gradient.locations = [0, 0.45, 1]
-        gradient.startPoint = CGPoint(x: 0.2, y: 0)
-        gradient.endPoint = CGPoint(x: 0.8, y: 1)
-        glows.forEach(layer.addSublayer)
-        applyPalette()
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(motionPreferenceChanged),
-            name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil
-        )
+/// Launch-view Settings button in the top trailing corner (launch view offers only two actions; touches pass through).
+private final class LaunchSettingsAccessoryView: UIView {
+    init(action: @escaping () -> Void) {
+        super.init(frame: .zero)
+        var configuration = UIButton.Configuration.glass()
+        configuration.image = UIImage(systemName: "gearshape")
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .title3)
+        configuration.cornerStyle = .capsule
+        let button = UIButton(configuration: configuration, primaryAction: UIAction { _ in action() })
+        button.accessibilityLabel = "Settings"
+        button.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(button)
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: 48),
+            button.heightAnchor.constraint(equalTo: button.widthAnchor),
+            button.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -20),
+            button.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 8),
+        ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    private func applyPalette() {
-        let gradient = layer as! CAGradientLayer
-        let stops: [UIColor] = [
-            UIColor(red: 0x0A / 255, green: 0x5C / 255, blue: 0xB8 / 255, alpha: 1),
-            UIColor(red: 0x01 / 255, green: 0x4A / 255, blue: 0x99 / 255, alpha: 1),
-            UIColor(red: 0x00 / 255, green: 0x0D / 255, blue: 0x24 / 255, alpha: 1),
-        ]
-        let glowColours: [(colour: UIColor, alpha: CGFloat)] = [
-            (UIColor(red: 0x2E / 255, green: 0xA8 / 255, blue: 0xFF / 255, alpha: 1), 0.55),
-            (UIColor(red: 0x6A / 255, green: 0x4C / 255, blue: 0xFF / 255, alpha: 1), 0.35),
-            (UIColor(red: 0x00 / 255, green: 0xD4 / 255, blue: 0xE8 / 255, alpha: 1), 0.25),
-        ]
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        gradient.colors = stops.map(\.cgColor)
-        for ((glow, _), entry) in zip(zip(glows, Self.glowSpecs), glowColours) {
-            let colour = entry.colour.withAlphaComponent(entry.alpha)
-            glow.colors = [colour.cgColor, colour.withAlphaComponent(0).cgColor]
-        }
-        CATransaction.commit()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        layoutGlows()
-    }
-
-    @objc private func motionPreferenceChanged() { layoutGlows() }
-
-    private func layoutGlows() {
-        let side = max(bounds.width, bounds.height)
-        guard side > 0 else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for (glow, spec) in zip(glows, Self.glowSpecs) {
-            let points = spec.path.map { CGPoint(x: $0.x * bounds.width, y: $0.y * bounds.height) }
-            glow.bounds = CGRect(x: 0, y: 0, width: side * spec.scale, height: side * spec.scale)
-            glow.position = points[0]
-            glow.removeAnimation(forKey: "drift")
-            guard !UIAccessibility.isReduceMotionEnabled else { continue }
-            let drift = CAKeyframeAnimation(keyPath: "position")
-            drift.values = points.map { NSValue(cgPoint: $0) }
-            drift.calculationMode = .cubic
-            drift.duration = spec.duration
-            drift.repeatCount = .infinity
-            drift.isRemovedOnCompletion = false
-            glow.add(drift, forKey: "drift")
-        }
-        CATransaction.commit()
-    }
 }

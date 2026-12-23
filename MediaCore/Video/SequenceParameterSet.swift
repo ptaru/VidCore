@@ -1,6 +1,5 @@
 import Foundation
 
-/// The shape of a sample (pixel), as `sar_width:sar_height`.
 public struct SampleAspectRatio: Equatable, Hashable, Sendable {
     public var horizontal: Int
     public var vertical: Int
@@ -10,8 +9,7 @@ public struct SampleAspectRatio: Equatable, Hashable, Sendable {
         self.vertical = vertical
     }
 
-    /// The predefined ratios of `aspect_ratio_idc` 1...16 (H.264/H.265 Table E-1, H.273
-    /// `SampleAspectRatio`); 255 (`EXTENDED_SAR`) carries its ratio explicitly.
+    /// Predefined ratios for `aspect_ratio_idc` 1...16 (H.264/H.265 Table E-1); 255 (`EXTENDED_SAR`) carries explicit.
     public init?(aspectRatioIDC idc: Int) {
         let table = [
             (1, 1), (12, 11), (10, 11), (16, 11), (40, 33), (24, 11), (20, 11), (32, 11),
@@ -22,7 +20,7 @@ public struct SampleAspectRatio: Equatable, Hashable, Sendable {
     }
 }
 
-/// A cropping window in luma samples: AVC frame cropping or the HEVC conformance window.
+/// Crop window in luma samples: AVC frame cropping or HEVC conformance window.
 public struct CropWindow: Equatable, Hashable, Sendable {
     public var left = 0
     public var right = 0
@@ -38,7 +36,7 @@ public struct CropWindow: Equatable, Hashable, Sendable {
 
     public var isEmpty: Bool { left == 0 && right == 0 && top == 0 && bottom == 0 }
 
-    /// AVC crop units (H.264 7.4.2.1.1, equations 7-19 to 7-22).
+    /// AVC crop units (H.264 7.4.2.1.1, eqs 7-19 to 7-22).
     static func avcUnits(chromaFormatIDC: Int, frameMbsOnly: Bool) -> (x: Int, y: Int) {
         let fields = frameMbsOnly ? 1 : 2
         switch chromaFormatIDC {
@@ -48,7 +46,7 @@ public struct CropWindow: Equatable, Hashable, Sendable {
         }
     }
 
-    /// HEVC conformance window units: SubWidthC and SubHeightC (H.265 Table 6-1).
+    /// HEVC conformance window units: SubWidthC/SubHeightC (H.265 Table 6-1).
     static func hevcUnits(chromaFormatIDC: Int) -> (x: Int, y: Int) {
         switch chromaFormatIDC {
         case 1: (2, 2)
@@ -57,8 +55,7 @@ public struct CropWindow: Equatable, Hashable, Sendable {
         }
     }
 
-    /// The clean aperture as Core Media describes it: cropped size and centre offset from the
-    /// picture's centre. Nil without cropping.
+    /// Core Media clean aperture (cropped size, centre offset); nil without cropping.
     public func cleanAperture(width: Int, height: Int)
         -> (width: Int, height: Int, horizontalOffset: Double, verticalOffset: Double)?
     {
@@ -71,30 +68,29 @@ public struct CropWindow: Equatable, Hashable, Sendable {
 
 public struct VideoUsabilityInfo: Equatable, Hashable, Sendable {
     public enum BitstreamRestriction: Equatable, Hashable, Sendable {
-        /// Not signalled; decoders infer the bound.
+        /// Not signalled; decoders infer bound.
         case absent
         case present(maxNumReorderFrames: Int)
-        /// The VUI ended before the restriction could be read.
+        /// VUI ended before restriction could be read.
         case unknown
     }
 
     public var sampleAspectRatio: SampleAspectRatio?
     public var fullRange: Bool?
     public var color: ColorDescription?
-    /// `chroma_sample_loc_type_top_field` and `_bottom_field` (H.273 chroma location
-    /// 0...5), when the VUI signals them.
+    /// `chroma_sample_loc_type_{top,bottom}_field` (H.273 0...5) when VUI signals them.
     public var chromaSampleLocation: (top: Int, bottom: Int)? {
         get { chromaSampleLocationTop.map { ($0, chromaSampleLocationBottom ?? $0) } }
         set { chromaSampleLocationTop = newValue?.top; chromaSampleLocationBottom = newValue?.bottom }
     }
     private var chromaSampleLocationTop: Int?
     private var chromaSampleLocationBottom: Int?
-    /// AVC only; HEVC carries its reorder depth in the SPS.
+    /// AVC only; HEVC carries reorder depth in SPS.
     public var bitstreamRestriction: BitstreamRestriction = .unknown
 
     public init() {}
 
-    /// Fields are kept as far as the data reaches.
+    /// Keeps fields as far as data reaches.
     mutating func parseCommon(_ r: inout BitReader) {
         if r.consume(1) == 1 {
             let idc = r.consume(8)
@@ -130,7 +126,7 @@ public struct VideoUsabilityInfo: Equatable, Hashable, Sendable {
 
 public struct AVCSequenceParameterSet: Equatable, Hashable, Sendable {
     public var profileIDC = 0
-    /// `constraint_set0_flag` to `constraint_set5_flag` and the reserved bits.
+    /// `constraint_set0_flag`...`constraint_set5_flag` plus reserved bits.
     public var constraintFlags = 0
     public var levelIDC = 0
     public var chromaFormatIDC = 1
@@ -145,8 +141,7 @@ public struct AVCSequenceParameterSet: Equatable, Hashable, Sendable {
 
     static let highProfiles: Set<Int> = [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135]
 
-    /// Parses an SPS NAL unit, header included. Fails if data ends before the cropping fields;
-    /// the VUI keeps whatever precedes its end.
+    /// Parses SPS NAL (header included); fails before cropping fields, VUI keeps what precedes its end.
     public init?(nal: Data) {
         guard nal.count > 4 else { return nil }
         var r = BitReader(data: RBSP.decode(nal), bitOffset: 8)
@@ -222,8 +217,8 @@ public struct AVCSequenceParameterSet: Equatable, Hashable, Sendable {
         if !r.overrun { vui.bitstreamRestriction = .present(maxNumReorderFrames: reorder) }
     }
 
-    /// `max_num_reorder_frames`, capped at 16, or the H.264 E.2.1 inferred bound: zero for intra
-    /// profiles, otherwise 16 as FFmpeg defaults. Nil when the VUI ends before saying.
+    /// `max_num_reorder_frames` capped at 16, or H.264 E.2.1 inferred bound (0 intra, else 16 as FFmpeg); nil
+    /// if VUI ends.
     public var maxNumReorderFrames: Int? {
         let inferred = [44, 86, 100, 110, 122, 244].contains(profileIDC) && constraintFlags & 0x10 != 0 ? 0 : 16
         guard let vui else { return inferred }
@@ -264,14 +259,12 @@ public struct HEVCSequenceParameterSet: Equatable, Hashable, Sendable {
     /// Decoded picture size in luma samples, before cropping.
     public var width = 0
     public var height = 0
-    /// The conformance window.
     public var crop = CropWindow()
-    /// `sps_max_num_reorder_pics` of the highest sub-layer.
+    /// `sps_max_num_reorder_pics` of highest sub-layer.
     public var maxNumReorderPics = 0
     public var vui: VideoUsabilityInfo?
 
-    /// Parses an SPS NAL unit, header included. Fails if data ends before the sub-layer ordering
-    /// info; the VUI keeps whatever precedes its end.
+    /// Parses SPS NAL (header included); fails before sub-layer ordering info, VUI keeps what precedes its end.
     public init?(nal: Data) {
         guard nal.count > 3 else { return nil }
         var r = BitReader(data: RBSP.decode(nal), bitOffset: 16)

@@ -1,7 +1,6 @@
 import Foundation
 
-/// Codec setup implied by a Matroska track but not stored, built as libavformat's Matroska
-/// demuxer builds it so such files stay on `MKVDemuxer`.
+/// Codec setup implied by Matroska tracks, built as libavformat does so files stay on MKVDemuxer.
 enum MatroskaCodecSetup {
     /// ISO/IEC 14496-3 sampling-frequency indices.
     private static let aacSampleRates: [Double] = [
@@ -13,8 +12,7 @@ enum MatroskaCodecSetup {
         aacSampleRates.firstIndex { $0 <= rate } ?? aacSampleRates.count
     }
 
-    /// AudioSpecificConfig for an AAC track without CodecPrivate. Object type comes from a legacy
-    /// CodecID (`A_AAC/MPEG4/LC/SBR`…), defaulting to LC; SBR adds explicit HE-AAC with output rate.
+    /// AudioSpecificConfig for AAC without CodecPrivate; legacy CodecID picks object type (LC), SBR adds HE-AAC.
     static func aacAudioSpecificConfig(
         codecID: String, samplingFrequency: Double?, outputSamplingFrequency: Double?, channels: UInt32?
     ) -> Data? {
@@ -34,8 +32,7 @@ enum MatroskaCodecSetup {
         return config
     }
 
-    /// 22-byte `TTA1` header libavcodec's TTA decoder reads as extradata; sample count (sizes the
-    /// final frame) comes from Segment duration.
+    /// 22-byte TTA1 header as libavcodec expects; sample count from Segment duration.
     static func ttaHeader(channels: UInt32?, bitDepth: UInt32?, sampleRate: Double?, durationNanoseconds: Int64?) -> Data? {
         guard let channels, (1...UInt32(UInt16.max)).contains(channels),
               let bitDepth, (1...UInt32(UInt16.max)).contains(bitDepth),
@@ -64,15 +61,13 @@ enum MatroskaCodecSetup {
         return header
     }
 
-    /// True for an hvcC record that declares no parameter-set arrays.
     static func hevcConfigurationLacksParameterSets(codecID: String, extradata: Data?) -> Bool {
         guard codecID == "V_MPEGH/ISO/HEVC", let extradata, extradata.count >= 23 else { return false }
         return extradata[extradata.startIndex + 22] == 0
     }
 
-    /// Sequence header and its extensions from the start of an MPEG-2 packet, for Matroska
-    /// V_MPEG2 tracks without CodecPrivate (as FFmpeg's Matroska muxer writes). Nil when the
-    /// packet reaches its picture or slices without a sequence header.
+    /// MPEG-2 sequence header/extensions from packet start for V_MPEG2 without CodecPrivate; nil if
+    /// picture/slices come first.
     static func mpeg2SequenceExtradata(fromPacket packet: Data) -> Data? {
         let bytes = [UInt8](packet)
         var start: Int?
@@ -99,8 +94,7 @@ enum MatroskaCodecSetup {
         return nil
     }
 
-    /// hvcC header with VPS/SPS/PPS arrays added from a length-prefixed packet; nil if packet
-    /// lacks an SPS or PPS.
+    /// Adds VPS/SPS/PPS arrays from length-prefixed packet to hvcC header; nil without SPS or PPS.
     static func hevcConfiguration(_ header: Data, addingParameterSetsFrom packet: Data) -> Data? {
         let header = Data(header.prefix(23))
         guard header.count == 23 else { return nil }

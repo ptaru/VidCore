@@ -6,13 +6,10 @@ public enum FrameStepDirection: Sendable {
 }
 
 extension MediaDecoder {
-    /// A seek shows the picture on screen at the target like QuickTime: the last picture
-    /// starting at or before it. The tolerance keeps exact-timestamp requests on that picture
-    /// after timescale rounding.
+    /// QuickTime-style seek shows last picture starting at/before target; tolerance absorbs timescale rounding.
     static let seekTimestampTolerance = 0.001
 
-    /// The picture on screen at `target` in presentation order, or nil until a later one
-    /// shows where the covering picture ends.
+    /// Picture on screen at `target`, or nil until a later picture shows where coverage ends.
     static func pictureShowing(_ target: Double, in frames: [FFmpegVideoFrame]) -> FFmpegVideoFrame? {
         guard let next = frames.firstIndex(where: { $0.presentationTime > target + seekTimestampTolerance })
         else { return nil }
@@ -49,7 +46,6 @@ extension MediaDecoder {
             bytesRemaining = (preview ? 32 : 256) * 1_024 * 1_024
         }
 
-        /// Whether an optional search can run and still leave the seek its own budget.
         var hasHeadroom: Bool {
             if preview {
                 return ContinuousClock.now + .milliseconds(120) < deadline
@@ -66,8 +62,7 @@ extension MediaDecoder {
             guard ContinuousClock.now < deadline, packetsRemaining > 0, bytesRemaining > 0
             else { throw MediaPlayerError.seekFailed }
             guard let packet = try await demuxer.demuxNextPacket(videoOnly: videoOnly, audioEndFloor: audioEndFloor) else { return nil }
-            // Interleaved audio can have thousands of small packets per GOP; in a committed
-            // seek its scan is bounded by byte and time budgets.
+            // Interleaved audio has thousands of small packets per GOP; committed seek bounds it by bytes/time.
             if countsAllPackets || packet.isVideo { packetsRemaining -= 1 }
             bytesRemaining -= packet.size
             guard bytesRemaining >= 0 else { throw MediaPlayerError.seekFailed }
@@ -108,14 +103,6 @@ extension MediaDecoder {
     func seek(
         to seconds: Double, preview: Bool, frameStep: FrameStepDirection? = nil
     ) async throws -> VideoFrame? {
-        try await seekWithHistory(to: seconds, preview: preview, frameStep: frameStep, keepHistory: false).frame
-    }
-
-    /// A paused seek can hand its last few preroll pictures to the gesture without moving the
-    /// demuxer or holding extra surfaces during playback.
-    func seekWithHistory(
-        to seconds: Double, preview: Bool = false, frameStep: FrameStepDirection? = nil, keepHistory: Bool
-    ) async throws -> (frame: VideoFrame?, previous: [VideoFrame]) {
         guard seconds.isFinite else { throw MediaPlayerError.seekFailed }
         let target = frameStep == nil ? max(0, seconds) : seconds
         let started = withLock {
@@ -142,10 +129,8 @@ extension MediaDecoder {
             performUnderLock { isSeeking = false }
         }
 
-        var previous: [VideoFrame] = []
         let frame: VideoFrame? = try await withTaskCancellationHandler {
-            // Recover long cues from before the video keyframe without decoding earlier video;
-            // bound this scan separately from the seek.
+            // Recover long cues before video keyframe without decoding earlier video; separate bounded scan.
             var subtitlePreroll: [FFmpegDemuxerPacket] = []
             if !preview, withLock({ !subtitleDecoders.isEmpty }) {
                 demuxerActor.setSeekTimeout(0.2)
@@ -203,7 +188,7 @@ extension MediaDecoder {
                 anchor: anchor, target: target, preview: preview,
                 audioPreroll: audioPreroll, budget: &budget, retained: &retained,
                 decoder: decoder, frameStep: frameStep, decodedFrames: &decodedFrames,
-                skippedFrames: &skippedFrames, keepHistory: keepHistory, previous: &previous
+                skippedFrames: &skippedFrames
             )
             breakdown.decodeMilliseconds = decodeStart.millisecondsElapsed
             breakdown.decodedFrames = decodedFrames
@@ -224,7 +209,7 @@ extension MediaDecoder {
         if !preview {
             try await seekExternalAudio(to: withLock { seekAudioFloor } ?? target)
         }
-        return (frame, previous)
+        return frame
     }
 
     func scrubAnchor(
@@ -262,8 +247,7 @@ extension MediaDecoder {
         var previousPosition: Double?
         var lastSeekError: DemuxError?
         for backoff in [0.0, 0.25, 2, 10, 30, 120] {
-            // Some demuxers seek by DTS: the first keyframe's DTS can precede elapsed zero
-            // even though its PTS is in the visible range.
+            // DTS-based demuxers can have first keyframe DTS before elapsed zero though PTS is visible.
             let position = max(-1, target - backoff)
             guard position != previousPosition else { break }
             previousPosition = position
@@ -290,8 +274,7 @@ extension MediaDecoder {
                     continue
                 }
 
-                // Some demuxers land on a timestamp without a decodable video packet; retry
-                // earlier before committing to a keyframe past the target.
+                // Some demuxers land without decodable video; retry earlier before a keyframe past target.
                 let lastAttempt = position == -1 || backoff == 120
                 if packet.isKeyframe {
                     let reachesTarget = precedingKeyframe
@@ -311,9 +294,8 @@ extension MediaDecoder {
         return nil
     }
 
-    /// A Profile 7 enhancement layer can place IRAPs apart from base. When `anchor` does not
-    /// start both layers, finds the latest base keyframe before it followed/coinciding with an
-    /// enhancement IRAP before `anchor` for its residual; else keeps `anchor` (earlier show base only).
+    /// P7 EL can place IRAPs apart from base; if anchor lacks both, seek to latest base keyframe before an EL
+    /// IRAP, else keep anchor.
     private func enhancementLayerAnchor(
         before anchor: FFmpegDemuxerPacket,
         target: Double,
@@ -372,14 +354,12 @@ extension MediaDecoder {
     private func seekDecodedVideo(
         anchor: FFmpegDemuxerPacket, target: Double, preview: Bool, audioPreroll: Double,
         budget: inout SeekBudget, retained: inout [FFmpegDemuxerPacket], decoder: DecoderActor,
-        frameStep: FrameStepDirection?, decodedFrames: inout Int, skippedFrames: inout Int,
-        keepHistory: Bool, previous: inout [VideoFrame]
+        frameStep: FrameStepDirection?, decodedFrames: inout Int, skippedFrames: inout Int
     ) async throws -> VideoFrame? {
         let threshold = preview ? -Double.infinity : target
         var selected: FFmpegVideoFrame?
         var lastFrame: FFmpegVideoFrame?
         var followingFrames: [FFmpegVideoFrame] = []
-        var preceding: [FFmpegVideoFrame] = []
 
         func consider(_ frame: FFmpegVideoFrame) {
             decodedFrames += 1
@@ -388,8 +368,7 @@ extension MediaDecoder {
                 return
             }
             let time = frame.presentationTime
-            // An ordinary seek keeps the picture covering the target, known once a later picture
-            // arrives; frame steps and previews use their own rules.
+            // Ordinary seek keeps covering picture known once a later picture arrives; frame steps/previews differ.
             let showsCoveringPicture = frameStep == nil && !preview
             let reachedTarget = frameStep == .forward ? time > threshold
                 : showsCoveringPicture ? time > threshold + Self.seekTimestampTolerance
@@ -400,10 +379,6 @@ extension MediaDecoder {
             } else if reachedTarget {
                 selected = frame
             } else {
-                if keepHistory, let lastFrame {
-                    if preceding.count == 4 { preceding.removeFirst() }
-                    preceding.append(lastFrame)
-                }
                 lastFrame = frame
             }
         }
@@ -416,20 +391,16 @@ extension MediaDecoder {
             retained.append(anchor)
         }
 
-        // A picture superseded before the target is never shown by an ordinary seek, so skip
-        // unreferenced ones. Two frame durations keep the covering picture (six when a paused
-        // surface also needs its four immediate predecessors).
+        // Skip unreferenced pictures superseded before target; two frame durations keep covering picture.
         let skipCutoff = frameStep == nil && !preview && videoInfo.frameRate > 0
-            ? target - (keepHistory ? 6 : 2) / videoInfo.frameRate : -Double.infinity
+            ? target - 2 / videoInfo.frameRate : -Double.infinity
         if skipCutoff.isFinite, anchor.isVideo {
             await decoder.beginSkippingUnreferenced(from: anchor)
         }
         var reachedEOF = false
         let audioEndFloor = frameStep == .backward ? .nan : target - audioPreroll
         let latestPTS = target + Self.seekTimestampTolerance
-        // Paired FEL output can arrive in decode order; a later reference picture alone cannot
-        // close a gap before the release target. Allow the same four-picture reorder window as
-        // dense scrub previews.
+        // Paired FEL output arrives in decode order; allow same four-picture reorder window as dense scrub previews.
         func awaitingReorderedPicture() -> Bool {
             guard let candidate = selected, candidate.enhancementPixelBuffer != nil,
                 frameStep == nil, !preview, videoInfo.frameRate > 0,
@@ -480,26 +451,14 @@ extension MediaDecoder {
         if let candidate = selected, candidate.enhancementPixelBuffer != nil, frameStep == nil, !preview,
             followingFrames.contains(where: { $0.presentationTime <= latestPTS })
         {
-            let ordered = (preceding + [candidate] + followingFrames).sorted { $0.presentationTime < $1.presentationTime }
+            let ordered = ([candidate] + followingFrames).sorted { $0.presentationTime < $1.presentationTime }
             if let index = ordered.lastIndex(where: { $0.presentationTime <= latestPTS }) {
                 selected = ordered[index]
-                if keepHistory { preceding = Array(ordered[..<index].suffix(4)) }
                 followingFrames = Array(ordered[(index + 1)...])
             }
         }
         guard let frame = selected ?? lastFrame else { throw MediaPlayerError.seekFailed }
         try Task.checkCancellation()
-        if keepHistory {
-            var remaining = 96 * 1024 * 1024
-            for picture in preceding.reversed() {
-                let cost = DecodedScrubSession.bufferSize(picture.pixelBuffer)
-                    + (picture.enhancementPixelBuffer.map(DecodedScrubSession.bufferSize) ?? 0)
-                guard cost <= remaining else { break }
-                previous.append(makeVideoFrame(picture))
-                remaining -= cost
-            }
-            previous.reverse()
-        }
         let result = makeVideoFrame(frame)
         let audioFloor: Double
         if frameStep != nil {
@@ -522,8 +481,7 @@ extension MediaDecoder {
         return result
     }
 
-    /// Decodes forward through queued video packets for a short forward seek without touching
-    /// the demuxer; nil if they do not reach past `target`.
+    /// Decodes buffered video for a short forward seek without touching demuxer; nil if not past `target`.
     func seekForwardInBufferedPackets(
         to target: Double,
         videoPackets: inout [FFmpegDemuxerPacket]
@@ -559,8 +517,7 @@ extension MediaDecoder {
             if canJump {
                 videoPackets.removeFirst(kfIdx)
                 await decoder.flushCodecBuffers()
-                // Only start reference tracking at a fresh random access point. Keep the
-                // covering packet even across a long gap in variable-frame-rate video.
+                // Start reference tracking only at fresh RAP; keep covering packet across long VFR gap.
                 if !decodesEL, videoInfo.frameRate > 0 {
                     let latest = target + Self.seekTimestampTolerance
                     var covering = -Double.infinity
@@ -572,9 +529,8 @@ extension MediaDecoder {
                             throughTarget += 1
                         }
                     }
-                    // Aim to get the first picture past the target plus VideoToolbox's
-                    // four-picture reorder window in one submission. Bound the work
-                    // between cancellation checks and the number of live surfaces.
+                    // Fetch past target plus VT four-picture reorder window; bound cancellation checks and
+                    // live surfaces.
                     firstBatch = min(18, throughTarget + 5)
                     if covering.isFinite {
                         skipCutoff = min(covering, target - 2 / videoInfo.frameRate)

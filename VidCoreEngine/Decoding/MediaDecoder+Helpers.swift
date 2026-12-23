@@ -2,8 +2,7 @@ import CoreVideo
 import Foundation
 
 extension MediaDecoder {
-    /// Wraps a decoded frame, snapping its timestamp to the stream's rational frame grid
-    /// when within rounding distance.
+    /// Wraps a decoded frame, snapping its timestamp to the rational frame grid when within rounding tolerance.
     func makeVideoFrame(_ frame: FFmpegVideoFrame) -> VideoFrame {
         recordDecodedVideoFrame(frame.pixelBuffer)
         var presentationTime = frame.presentationTime

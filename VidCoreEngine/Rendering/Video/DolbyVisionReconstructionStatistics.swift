@@ -104,8 +104,8 @@ final class DolbyVisionReconstructionStatistics: Sendable {
     #endif
 }
 
-/// Debug-build measurements of surfaces referenced by pending work and reconstructed values; byte
-/// estimates can double-count shared surfaces and omit buffers owned only by the system renderer.
+/// Debug-build surface accounting; byte estimates can double-count shared surfaces and omit
+/// system-renderer-owned buffers.
 public struct DolbyVisionReconstructionMetrics: Sendable {
     public internal(set) var pending = 0
     public internal(set) var peakPending = 0

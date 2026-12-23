@@ -1,8 +1,7 @@
 import XCTest
 @testable import VidCoreEngine
 
-/// Codec setup `MKVDemuxer` builds for tracks that store none, compared with what
-/// libavformat's Matroska demuxer writes.
+/// `MKVDemuxer` codec setup for tracks storing none, matching libavformat's output.
 final class MatroskaCodecSetupTests: XCTestCase {
     func testAACConfigFromLegacyCodecIDs() {
         XCTAssertEqual(MatroskaCodecSetup.aacAudioSpecificConfig(

@@ -1,6 +1,5 @@
-// Estimates a static translucent watermark's alpha matte, colour and compositing gamma from
-// sampled frames in a user-selected ROI: temporal median spatial gradients (rejecting moving
-// content) -> 2D FFT Poisson shape M in [0, 1] -> joint (gamma, alphaMax, C) blend fit.
+// Estimates a static translucent watermark's alpha, colour and gamma from sampled ROI frames:
+// temporal median gradients -> 2D FFT Poisson shape M in [0,1] -> joint (gamma, alphaMax, C) fit.
 
 import Accelerate
 import CoreVideo
@@ -52,8 +51,7 @@ public struct WatermarkMatte: Sendable, Equatable {
 }
 
 public enum WatermarkMatteEstimator {
-    /// Samples `sampleCount` frames across `url` and estimates a translucent watermark inside
-    /// `normalizedROI` (top-left origin, [0, 1] in both axes).
+    /// Samples `sampleCount` frames across `url` and estimates a watermark in top-left `normalizedROI`.
     @concurrent
     public static func estimate(
         url: URL,
@@ -95,8 +93,7 @@ public enum WatermarkMatteEstimator {
             try Task.checkCancellation()
             let t = startT + Double(i) * step
             do {
-                // Keyframe-only sampling: seek to nearest keyframe and decode just the first
-                // picture instead of decoding every frame up to exact `t`.
+                // Keyframe-only sampling: seek to keyframe and decode first picture instead of exact `t`.
                 try await decoder.demuxerActor.seek(to: t)
                 await decoder.videoDecoderActor?.flushCodecBuffers()
                 var sampled: VideoFrame?
@@ -177,9 +174,8 @@ public enum WatermarkMatteEstimator {
         )
     }
 
-    /// Pure-math estimator from luma float frames (`[y, ...]` in `[0, 1]`). `channels`, when given,
-    /// holds per-channel stacks (`channels[c][frame][pixel]`) in the removal kernel's space
-    /// (R'G'B') for the blend fit; Y'/averages are not power-law and can fit a tinted gamma.
+    /// Pure-math estimator from luma frames (`[y, ...]` in `[0, 1]`); `channels` holds stacks
+    /// (`channels[c][frame][pixel]`) in R'G'B' for the blend fit (Y' can fit a tinted gamma).
     public static func estimate(
         fromLumaFrames lumas: [[Float]],
         width: Int,
@@ -235,9 +231,8 @@ public enum WatermarkMatteEstimator {
         positiveValues.sort()
         let scale = max(positiveValues[Int(Double(positiveValues.count - 1) * 0.95)], 1e-4)
 
-        // Flatten the upper ~15% of the Poisson plateau so solid letter interiors are uniform 1.0,
-        // and smoothly zero out anything below 0.15 so Poisson low-frequency drift outside the
-        // letters never creates dark blotches on near-black scenes.
+        // Flatten the upper ~15% of the Poisson plateau so letter interiors are uniform 1.0, and
+        // fade out anything below 0.25 (zero below 0.15) so drift can't blotch near-black scenes.
         let plateauScale = max(scale * 0.85, 1e-4)
         var shapeM = [Float](repeating: 0, count: pixelCount)
         for i in 0..<pixelCount {
@@ -251,17 +246,14 @@ public enum WatermarkMatteEstimator {
             }
         }
 
-        // A translucent overlay (opacity below the 0.85 ceiling) lets at least 15% of the
-        // background through, so pixels under it vary over time like those around it. A static
-        // opaque scene feature does not vary, and cannot be inverted: report nothing for it.
+        // A translucent overlay (opacity < 0.85) lets >= 15% of the background vary through it;
+        // a static opaque scene feature cannot be inverted, so report nothing for it.
         guard showsBackgroundThrough(lumas: lumas, shape: shapeM) else { return nil }
 
         var bestGamma: Float = 2.2
         var bestAlpha: Float = 0.1
         var bestColor: Float = 1.0
-        // 3. Prefer a blend fit from flat background patches when enough exist: the edge-correlation
-        // fallback is noisy for faint (alpha < ~5%) overlays and under-estimates opacity. Search
-        // gamma too, since overlays are often blended near 1.8, not pure signal or 2.2 linear light.
+        // Prefer flat-patch blend fits: edge fallback is noisy for faint overlays (<~5%); gamma may sit near 1.8.
         var bestFlatError: Float = .greatestFiniteMagnitude
         let flatPairs = collectFlatPatchPairs(
             channels: channels ?? [lumas], shapeM: shapeM, width: width, height: height
@@ -285,7 +277,7 @@ public enum WatermarkMatteEstimator {
         }
 
         if bestFlatError == .greatestFiniteMagnitude {
-            // 4. Fallback when too few flat patches exist: collect strong edge pixels of M for joint (gamma, alphaMax, C) fitting.
+            // Fallback: collect strong edge pixels of M for joint (gamma, alphaMax, C) fitting.
             var edgeIndices: [Int] = []
             var edgeMgx: [Float] = []
             var edgeMgy: [Float] = []
@@ -325,14 +317,13 @@ public enum WatermarkMatteEstimator {
                 edgeMgy = subGy
             }
 
-            // 5. Joint search over gamma in [1.0, 2.2] and alphaMax in [0.025, 0.45].
+            // Joint search over gamma in [1.0, 2.2] and alphaMax in [0.025, 0.45].
             var bestScore: Float = .greatestFiniteMagnitude
 
             let edgeCount = edgeIndices.count
             var dotU = [Float](repeating: 0, count: n)
 
             for gamma in [Float(1.0), Float(2.2)] {
-                // Pre-apply gamma to luma frames and compute std for normalization.
                 var gammaFrames: [[Float]] = []
                 gammaFrames.reserveCapacity(n)
                 var sum: Double = 0

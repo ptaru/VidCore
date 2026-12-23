@@ -1,40 +1,6 @@
 import Foundation
 import OSLog
-
-public enum SeekContinuationDirection: Int, Sendable {
-    case backward = -1
-    case forward = 1
-}
-
-public enum SeekTargetSelection: Sendable { case floor, ceiling }
-
-public struct SeekRequest: Sendable {
-    public let targetSelection: SeekTargetSelection
-    public let anchorOffset: Int64?
-    public let operationID: String?
-    public let remainingCount: Int64?
-    public let trackIndex: Int
-    public let timeline: MKVSampleCoverageTimeline
-    public let targetSeconds: Double?
-    public let snapshotAnchorSeconds: Double?
-
-    public let forceReload: Bool
-    public let continuationDirection: SeekContinuationDirection?
-
-    public init(trackIndex: Int, timeline: MKVSampleCoverageTimeline, targetSeconds: Double?, snapshotAnchorSeconds: Double?, forceReload: Bool, continuationDirection: SeekContinuationDirection?, anchorOffset: Int64? = nil, operationID: String? = nil, remainingCount: Int64? = nil, targetSelection: SeekTargetSelection = .floor) {
-        self.targetSelection = targetSelection
-        self.anchorOffset = anchorOffset
-        self.operationID = operationID
-        self.remainingCount = remainingCount
-        self.trackIndex = trackIndex
-        self.timeline = timeline
-        self.targetSeconds = targetSeconds
-        self.snapshotAnchorSeconds = snapshotAnchorSeconds
-
-        self.forceReload = forceReload
-        self.continuationDirection = continuationDirection
-    }
-}
+import MediaReaderCore
 
 public struct SeekResult: Sendable {
     public let operationProof: SeekOperationProof
@@ -74,8 +40,7 @@ public actor SeekSession {
     private static let continuationAdaptiveStreakThreshold: Int = 3
     private static let continuationAdaptiveNonMonotonicToleranceSeconds: Double = 0.250
 
-    /// Bound to one immutable request and owned by one resolve, including terminal probes.
-    /// A revision change invalidates records and all boundary/reorder evidence even if ingestion adds no samples.
+    /// Per-resolve evaluation for one request (including terminal probes); any revision change invalidates it.
     struct ResolveEvaluation {
         let request: SeekRequest
         private var entry: (revision: Int, loadedRange: Range<Int64>?, outcome: SeekOperationOutcome)?

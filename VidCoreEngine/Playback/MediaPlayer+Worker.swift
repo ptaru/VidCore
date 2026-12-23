@@ -6,6 +6,7 @@ protocol PlaybackWorkerDelegate: AnyObject, Sendable {
     func workerDidDecodeSubtitle(_ subtitle: SubtitleFrame)
     func workerDidChangeSpatialLayout(session: UUID) async
     func workerDidDetectAudio()
+    func workerDidRouteAudio(decoded: Bool)
     func workerDidFailDemux(_ message: String)
     func workerDidSubmitEndOfStream(at time: Double?)
     func workerRefreshDebugStats(videoPTS: Double?) async
@@ -40,6 +41,10 @@ extension MediaPlayer: PlaybackWorkerDelegate {
               !isScrubbing, !isSwitchingVideoTrack, playbackDirection == .forward,
               state == .playing || state == .paused else { return }
         await performDiscreteSeek(to: currentTime, forceDecode: true)
+    }
+
+    func workerDidRouteAudio(decoded: Bool) {
+        decodesAudio = decoded
     }
 
     func workerDidDetectAudio() {

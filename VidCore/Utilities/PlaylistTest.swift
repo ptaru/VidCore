@@ -2,40 +2,47 @@ import AppKit
 import Foundation
 import VidCoreEngine
 
-/// `--playlist-test <n>`: lets `n` playlist items end by themselves and reports each hand-over:
-/// how long from the end of one item to the next item's first picture, and whether the window
-/// ever showed no picture in between.
+/// `--playlist-test <n>`: lets `n` items end naturally and reports hand-over latency and blank polls between.
 @MainActor
 enum PlaylistTest {
     struct Transition: Encodable {
         var from: String
         var to: String?
-        /// From the outgoing item finishing to the incoming item's first picture.
+        /// Outgoing end to incoming first picture.
         var secondsToFirstFrame: Double?
-        /// Polls (every 4 ms) at which neither player had a picture on screen.
+        /// 4 ms polls where neither player had a picture.
         var blankPolls: Int
         var upNextShown: Bool
+        /// With `--airplay`: next item also cast.
+        var isCasting: Bool
     }
 
     struct Report: Encodable {
         var transitions: [Transition]
     }
 
-    static func run(_ context: PlayerWindowContext, transitions count: Int, output: URL?) async {
+    static func run(_ context: PlayerWindowContext, transitions count: Int, airPlay: Bool = false, output: URL?) async {
         let playlist = context.playlist
+        if airPlay {
+            do {
+                try await context.viewModel?.airPlay.startLocalSession(showWindow: false, loopbackOnly: true)
+            } catch {
+                print("playlist test: AirPlay failed to start: \(error.localizedDescription)")
+            }
+        }
         var results: [Transition] = []
         for _ in 0..<count {
             guard let viewModel = context.viewModel, let fromID = playlist.currentID,
                   let from = playlist.current?.title else { break }
             await waitUntil(timeout: 10) { viewModel.player.hasCurrentFrame && viewModel.duration > 0 }
-            // Twelve seconds from the end, so the Up Next card has its full lead.
+            // Seek to 12 s before end so Up Next card gets full lead.
             await viewModel.seek(to: max(0, viewModel.duration - 12))
             viewModel.play()
             var upNextShown = false
             await waitUntil(timeout: 20) {
                 let remaining = viewModel.duration - viewModel.currentTime
                 if remaining <= 10, remaining > 0, playlist.nextItem != nil { upNextShown = true }
-                return viewModel.playbackState == .finished || playlist.currentID != fromID
+                return viewModel.playbackState == .finished || viewModel.airPlay.isFinished || playlist.currentID != fromID
             }
             let ended = ContinuousClock.now
             var blank = 0
@@ -47,12 +54,14 @@ enum PlaylistTest {
                 return playlist.currentID != fromID && !context.isHandingOver
                     && incoming.map { $0 !== viewModel && $0.player.hasCurrentFrame } == true
             }
+            if airPlay { await waitUntil(timeout: 10) { context.viewModel?.isPlaying == true } }
             let elapsed = ContinuousClock.now - ended
             let arrived = playlist.currentID != fromID
             results.append(Transition(
                 from: from, to: arrived ? playlist.current?.title : nil,
                 secondsToFirstFrame: arrived ? Double(elapsed.components.attoseconds) / 1e18 + Double(elapsed.components.seconds) : nil,
-                blankPolls: blank, upNextShown: upNextShown))
+                blankPolls: blank, upNextShown: upNextShown,
+                isCasting: context.viewModel?.airPlay.isActive == true && context.viewModel?.isPlaying == true))
             guard arrived else { break }
         }
         let line = "playlist test: " + results.map {

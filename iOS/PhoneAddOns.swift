@@ -4,7 +4,7 @@ import UIKit
 import UniformTypeIdentifiers
 import VidCoreEngine
 
-/// Outcome of a batch import; Sendable to cross back from `@concurrent` helpers.
+/// Sendable to cross back from `@concurrent` import helpers.
 struct PhoneAddOnImportResult: Sendable {
     var imported: [String] = []
     var failures: [String] = []
@@ -14,11 +14,11 @@ struct PhoneAddOnImportResult: Sendable {
     }
 }
 
-/// Installs, scans and deletes user add-ons. File work runs off the main actor in `@concurrent`
-/// helpers so large models never block the interface.
+/// File work runs off the main actor in `@concurrent` helpers so large models never block the interface.
 enum PhoneAddOnInstaller {
     struct Lists: Sendable {
         var models: [NeuralModelInfo]
+        var stemModels: [StemModelInfo]
         var shaders: [UserShaderInfo]
         var luts: [String]
     }
@@ -37,6 +37,7 @@ enum PhoneAddOnInstaller {
         CalibrationLUTLibrary.prepareDirectory()
         return Lists(
             models: NeuralModelLibrary.availableModels(),
+            stemModels: StemModelLibrary.availableModels(),
             shaders: UserShaderLibrary.availableShaders(),
             luts: CalibrationLUTLibrary.availableLUTs()
         )
@@ -53,9 +54,11 @@ enum PhoneAddOnInstaller {
         }
         for source in urls {
             let name = source.lastPathComponent
-            guard modelExtensions.contains(source.pathExtension.lowercased()) else {
+            // A separation model's manifest travels beside it.
+            let isStemManifest = name.lowercased().hasSuffix(".stems.json")
+            guard isStemManifest || modelExtensions.contains(source.pathExtension.lowercased()) else {
                 result.failures.append(
-                    "“\(name)” isn’t a Core ML model (.mlpackage, .mlmodelc or .mlmodel).")
+                    "“\(name)” isn’t a Core ML model (.mlpackage, .mlmodelc or .mlmodel) or a .stems.json manifest.")
                 continue
             }
             do {
@@ -73,7 +76,7 @@ enum PhoneAddOnInstaller {
         return result
     }
 
-    /// Imports a folder and its nested model hierarchy, for example `CuNNy/DS/…` under Models.
+    /// Imports a folder's nested model hierarchy (e.g. `CuNNy/DS/…` under Models).
     @concurrent static func importModelFolder(_ url: URL) async -> PhoneAddOnImportResult {
         let name = url.lastPathComponent
         if modelExtensions.contains(url.pathExtension.lowercased()) {
@@ -109,15 +112,17 @@ enum PhoneAddOnInstaller {
                         throw PhoneAddOnInstallerError.noModelsInFolder(name)
                     }
 
-                    // Bring matching companion shaders along with their models.
+                    // Bring matching companion shaders and separation manifests along with their models.
                     var relatives = modelRelatives
                     let fm = FileManager.default
                     for modelRelative in modelRelatives {
-                        let companionRelative = (modelRelative as NSString).deletingPathExtension + ".metal"
-                        let companionSource = root.appendingPathComponent(companionRelative)
-                        if fm.fileExists(atPath: companionSource.path),
-                           !relatives.contains(companionRelative) {
-                            relatives.append(companionRelative)
+                        let base = (modelRelative as NSString).deletingPathExtension
+                        for companionRelative in [base + ".metal", base + ".stems.json"] {
+                            let companionSource = root.appendingPathComponent(companionRelative)
+                            if fm.fileExists(atPath: companionSource.path),
+                               !relatives.contains(companionRelative) {
+                                relatives.append(companionRelative)
+                            }
                         }
                     }
 
@@ -281,8 +286,7 @@ enum PhoneAddOnInstaller {
         return staged
     }
 
-    /// Moves a staged item into place, keeping a backup of any previous item until the swap
-    /// succeeds so a failed import can't destroy the existing file or folder.
+    /// Moves a staged item into place, keeping a backup of the old item until the swap succeeds.
     private static func installItem(_ staged: URL, at destination: URL) throws {
         let fm = FileManager.default
         let parent = destination.deletingLastPathComponent()
@@ -351,7 +355,7 @@ struct PhoneAddOnsSettingsView: View {
         var allowedContentTypes: [UTType] {
             switch self {
             case .modelFiles:
-                [AddOnContentTypes.mlpackage, AddOnContentTypes.mlmodelc, AddOnContentTypes.mlmodel]
+                [AddOnContentTypes.mlpackage, AddOnContentTypes.mlmodelc, AddOnContentTypes.mlmodel, .json]
             case .modelFolder:
                 [.folder]
             case .shaderFiles, .companionShader:
@@ -398,9 +402,11 @@ struct PhoneAddOnsSettingsView: View {
 
     private enum PendingRemoval {
         case model(NeuralModelInfo)
+        case stemModel(StemModelInfo)
         case shader(UserShaderInfo)
         case lut(String)
         case pack(ModelPack)
+        case unlistedPack(UnlistedModelPack)
     }
 
     private var bundledModels: [NeuralModelInfo] {
@@ -409,6 +415,12 @@ struct PhoneAddOnsSettingsView: View {
 
     private var userModels: [NeuralModelInfo] {
         models.filter { !$0.isBundled && !store.owns($0.name, in: .models) }
+    }
+
+    @State private var stemModels: [StemModelInfo] = []
+
+    private var userStemModels: [StemModelInfo] {
+        stemModels.filter { !store.owns($0.name, in: .models) }
     }
 
     private var bundledShaders: [UserShaderInfo] {
@@ -433,6 +445,7 @@ struct PhoneAddOnsSettingsView: View {
                 }
             }
             downloadsSection
+            unlistedSection
             bundledModelsSection
             yourModelsSection
             bundledShadersSection
@@ -523,6 +536,30 @@ struct PhoneAddOnsSettingsView: View {
     }
 
     @ViewBuilder
+    private var unlistedSection: some View {
+        if !store.isLoadingManifest, !store.unlisted.isEmpty {
+            Section {
+                ForEach(store.unlisted) { pack in
+                    HStack(spacing: 12) {
+                        Text(pack.title)
+                        Spacer(minLength: 0)
+                        Button("Remove", role: .destructive) {
+                            pendingRemoval = .unlistedPack(pack)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                    }
+                }
+            } header: {
+                Text("Other Installed Add-ons")
+            } footer: {
+                Text("Installed add-ons that aren’t in the download list.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
     private var manifestPlaceholder: some View {
         if store.isLoadingManifest {
             HStack(spacing: 8) {
@@ -556,7 +593,12 @@ struct PhoneAddOnsSettingsView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Version \(pack.version) · \(pack.destination == .shaders ? "Shader" : "Model") · \(ByteCountFormatter.string(fromByteCount: pack.size, countStyle: .file))")
+            if let stems = pack.stemsTitle {
+                Text(stems)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Text("Version \(pack.version) · \(pack.typeTitle) · \(ByteCountFormatter.string(fromByteCount: pack.size, countStyle: .file))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack(spacing: 16) {
@@ -573,7 +615,7 @@ struct PhoneAddOnsSettingsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if !pack.isCompatible, let minimum = pack.minimumAppVersion {
+            if !pack.isCompatible, let minimum = pack.minimumAppVersionTitle {
                 Text(store.isInstalled(pack)
                      ? "VidCore \(minimum) or later is needed for the latest version."
                      : "Requires VidCore \(minimum) or later.")
@@ -612,6 +654,12 @@ struct PhoneAddOnsSettingsView: View {
                 ProgressView().controlSize(.small)
                 Text("Installing…").font(.callout).foregroundStyle(.secondary)
             }
+        case .preparing:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Preparing…").font(.callout).foregroundStyle(.secondary)
+            }
+            .help("Compiling the model for this device so it starts at once when first used")
             .padding(.top, 2)
         case .idle, .failed:
             HStack(spacing: 10) {
@@ -624,6 +672,9 @@ struct PhoneAddOnsSettingsView: View {
                         pendingRemoval = .pack(pack)
                     }
                     .buttonStyle(.bordered)
+                    // The destructive role alone sometimes draws in the accent colour after the
+                    // button replaces Download in place.
+                    .tint(.red)
                 } else {
                     Button("Download") { store.install(pack) }
                         .buttonStyle(.borderedProminent)
@@ -649,8 +700,32 @@ struct PhoneAddOnsSettingsView: View {
 
     private var yourModelsSection: some View {
         Section {
-            if userModels.isEmpty {
+            if userModels.isEmpty && userStemModels.isEmpty {
                 Text("No models of your own yet.").foregroundStyle(.secondary)
+            }
+            ForEach(userStemModels) { info in
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(info.displayName, systemImage: "waveform")
+                    if let problem = info.problem {
+                        Text(problem).font(.caption).foregroundStyle(.orange)
+                    } else {
+                        Text("Stem separation").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(role: .destructive) {
+                        pendingRemoval = .stemModel(info)
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                }
+                .contextMenu {
+                    Button(role: .destructive) {
+                        pendingRemoval = .stemModel(info)
+                    } label: {
+                        Label("Delete Model", systemImage: "trash")
+                    }
+                }
             }
             ForEach(userModels) { info in
                 modelRow(info, isUserModel: true)
@@ -685,7 +760,7 @@ struct PhoneAddOnsSettingsView: View {
         } header: {
             Text("Your Models")
         } footer: {
-            Text("Supports .mlpackage, .mlmodelc and .mlmodel files. Import a folder to keep its subfolders, such as CuNNy/DS. Use the ••• menu on a model to add or replace a companion .metal shader.")
+            Text("Supports .mlpackage, .mlmodelc and .mlmodel. Stem separation models need their .stems.json manifest and are used by Karaoke. Use the ••• menu to add or replace a companion shader.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -955,11 +1030,15 @@ struct PhoneAddOnsSettingsView: View {
         switch pendingRemoval {
         case .model(let info):
             "Delete “\(info.displayName)”?"
+        case .stemModel(let info):
+            "Delete “\(info.displayName)”?"
         case .shader(let info):
             "Delete “\(info.name)”?"
         case .lut(let name):
             "Delete “\(name)”?"
         case .pack(let pack):
+            "Remove “\(pack.title)”?"
+        case .unlistedPack(let pack):
             "Remove “\(pack.title)”?"
         case .none:
             "Delete item?"
@@ -968,13 +1047,13 @@ struct PhoneAddOnsSettingsView: View {
 
     private func removalActionTitle(_ removal: PendingRemoval) -> String {
         switch removal {
-        case .model:
+        case .model, .stemModel:
             "Delete Model"
         case .shader:
             "Delete Shader"
         case .lut:
             "Delete LUT"
-        case .pack:
+        case .pack, .unlistedPack:
             "Remove"
         }
     }
@@ -985,12 +1064,16 @@ struct PhoneAddOnsSettingsView: View {
             info.hasCompanionShader
                 ? "The model and its companion shader are permanently deleted from VidCore. You can’t undo this."
                 : "The model is permanently deleted from VidCore. You can’t undo this."
+        case .stemModel:
+            "The model and its .stems.json manifest are permanently deleted from VidCore. You can’t undo this."
         case .shader:
             "The shader is permanently deleted from VidCore. You can’t undo this."
         case .lut:
             "The LUT is permanently deleted from VidCore. You can’t undo this."
         case .pack:
             "Its installed files are permanently deleted. You can download it again later."
+        case .unlistedPack:
+            "Its installed files are permanently deleted. It isn’t in the download list, so you might not be able to download it again."
         }
     }
 
@@ -1001,6 +1084,18 @@ struct PhoneAddOnsSettingsView: View {
                 let error = await PhoneAddOnInstaller.deleteModel(info)
                 if let error {
                     errorMessage = "Couldn’t delete “\(info.displayName)”.\n\(error)"
+                }
+                await reload()
+                announceModelPacksDidChange()
+            }
+        case .stemModel(let info):
+            Task {
+                var errors: [String] = []
+                for url in [info.url, info.manifestURL] {
+                    if let error = await PhoneAddOnInstaller.deleteItem(at: url) { errors.append(error) }
+                }
+                if !errors.isEmpty {
+                    errorMessage = "Couldn’t delete “\(info.displayName)”.\n" + errors.joined(separator: "\n")
                 }
                 await reload()
                 announceModelPacksDidChange()
@@ -1026,27 +1121,32 @@ struct PhoneAddOnsSettingsView: View {
                 announceModelPacksDidChange()
             }
         case .pack(let pack):
-            removePack(pack)
+            removePack(id: pack.id, destination: pack.destination, items: pack.items)
+        case .unlistedPack(let pack):
+            removePack(id: pack.id, destination: pack.record.destination, items: pack.record.items)
         }
     }
 
-    private func removePack(_ pack: ModelPack) {
+    private func removePack(id: String, destination: ModelPack.Destination, items: [String]) {
         // Drop the pack's rows before `store.remove` forgets it owns them, so they don't flash
         // under Your Models or Your Shaders while the rescan runs.
-        switch pack.destination {
+        switch destination {
         case .models:
+            stemModels.removeAll { info in
+                items.contains(info.name.split(separator: "/").first.map(String.init) ?? info.name)
+            }
             models.removeAll { info in
                 guard !info.isBundled else { return false }
                 let top = info.name.split(separator: "/").first.map(String.init) ?? info.name
-                return pack.items.contains(top)
+                return items.contains(top)
             }
         case .shaders:
             shaders.removeAll { info in
                 !UserShaderLibrary.bundledShaderNames.contains(info.name)
-                    && pack.items.contains(info.name)
+                    && items.contains(info.name)
             }
         }
-        store.remove(pack)
+        store.remove(id: id)
     }
 
     // MARK: - Reloading
@@ -1057,6 +1157,7 @@ struct PhoneAddOnsSettingsView: View {
         let lists = await PhoneAddOnInstaller.scan()
         guard generation == reloadGeneration else { return }
         models = lists.models
+        stemModels = lists.stemModels
         shaders = lists.shaders
         luts = lists.luts
     }

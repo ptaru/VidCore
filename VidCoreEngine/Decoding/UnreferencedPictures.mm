@@ -7,7 +7,7 @@
 
 namespace {
 
-/// Visits each length-prefixed NAL unit, header included.
+/// Visits length-prefixed NALs, header byte included.
 template <typename Visit>
 void forEachLengthPrefixedNAL(const uint8_t *data, size_t size, int lengthSize, Visit &&visit) {
   if (!data || lengthSize < 1 || lengthSize > 4) return;
@@ -138,14 +138,13 @@ std::optional<AV1Sequence> parseSequenceHeader(bitstream::Bytes payload) {
   return sequence;
 }
 
-/// Whether this frame header refreshes no reference slot; nil when it cannot tell.
+/// Whether frame header refreshes no reference slot; nil when unparseable.
 std::optional<bool> frameRefreshesNothing(
     const AV1Sequence &sequence, bitstream::Bytes payload, uint32_t temporalID, uint32_t spatialID) {
   // A reduced still picture is a shown key frame, refreshing every slot.
   if (sequence.reducedStillPicture) return false;
   bitstream::BitReader reader(payload);
-  // show_existing_frame: showing a key frame refreshes every slot; which kind it shows is
-  // decoder state.
+  // show_existing_frame refreshes all slots if it shows a key frame (kind is decoder state).
   if (reader.read(1)) return false;
   const uint32_t frameType = reader.read(2);
   const bool showFrame = reader.read(1);
@@ -219,7 +218,7 @@ bool forEachOBU(const uint8_t *data, size_t size, Visit &&visit) {
   return true;
 }
 
-} // namespace
+}
 
 int FFmpegH264NALLengthSize(const uint8_t *extradata, size_t size) {
   return extradata && size >= 7 && extradata[0] == 1 ? (extradata[4] & 3) + 1 : 0;

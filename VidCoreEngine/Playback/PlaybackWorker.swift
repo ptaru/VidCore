@@ -17,20 +17,29 @@ actor PlaybackWorker {
     private var videoTask: Task<Void, Never>?
     private var audioTask: Task<Void, Never>?
     private var externalAudioTask: Task<Void, Never>?
-    private var hasSignaledAudio = false
-    /// Set when the system renderer rejects compressed audio; FFmpeg decodes from then on.
+    var hasSignaledAudio = false
+    /// Set when system renderer rejects compressed audio; FFmpeg decodes from then on; last value given to
+    /// `workerDidRouteAudio`.
+    var reportedDecodedAudio = false
     private var compressedAudioFailed = false
+    var stemMixer: StemMixer?
+    var liveStem: String?
+    #if os(macOS)
+    /// Seconds ahead of playhead to replace queued audio from; renderer refusals try further ahead.
+    var splitLead = PlaybackWorker.minimumSplitLead
+    #endif
+    /// Keep decoded audio close to the playhead even before the first karaoke tap.
+    var karaokeClock: PlaybackClock?
     var spatial: SpatialAudioSession?
     private var spatialSource = SpatialSourceHistory()
     private var spatialStarted = false
     var routeState = SpatialRouteState()
 
-    /// The source the receiver is currently taking, if bitstreaming.
-    private var bitstreamSource: BitstreamSource?
+    var bitstreamSource: BitstreamSource?
     /// Sources the receiver could not take, so they are decoded instead.
-    private var rejectedBitstreamSource: BitstreamSource?
+    var rejectedBitstreamSource: BitstreamSource?
     /// The output device that rejected it; a different default output gets another try.
-    private var rejectedBitstreamDevice: AudioObjectID?
+    var rejectedBitstreamDevice: AudioObjectID?
 
     private var videoFinished = false
     private var audioFinished = false
@@ -38,8 +47,8 @@ actor PlaybackWorker {
     private var needsVideoPrime = false
     private var needsAudioPrime = false
     private var videoPrimed = false
-    private var audioPrimed = false
-    private var primedAudioDuration: Double = 0
+    var audioPrimed = false
+    var primedAudioDuration: Double = 0
     private var primeWaiters: [(UUID, CheckedContinuation<Void, Never>)] = []
 
     private var lastStatsRefresh: ContinuousClock.Instant?
@@ -85,7 +94,9 @@ actor PlaybackWorker {
 
     func updateDecoder(_ decoder: MediaDecoder?) {
         self.decoder = decoder
+        karaokeClock = nil
         hasSignaledAudio = false
+        reportedDecodedAudio = false
         resetSpatial()
         compressedAudioFailed = false
         rejectedBitstreamSource = nil
@@ -120,8 +131,7 @@ actor PlaybackWorker {
     }
 
     func resetQueues() async {
-        // A completed reader retains its task handle even while the renderer has video left;
-        // retire old loops before reopening queues so resumeFromSeek starts fresh readers.
+        // Completed reader retains task handle even with renderer video left; retire old loops before reopening queues.
         if isPausedForSeek {
             let videoClosed = await packetQueue.isClosedQueue
             let audioClosed = await audioPacketQueue.isClosedQueue
@@ -208,6 +218,7 @@ actor PlaybackWorker {
         // Wake up any blocked producers/consumers so they can observe cancellation.
         await suspend()
         await audioOutput.flush()
+        stemMixer?.reset()
         resolvePrimeWaiters()
 
         await demuxTask?.value
@@ -233,14 +244,13 @@ actor PlaybackWorker {
         resolveResumeWaiters()
     }
 
-    /// Pauses active worker loops at a safe boundary without tearing down tasks or clearing queues.
     func quiesceForSeek() async {
         guard hasActiveTasks else { return }
         isPausedForSeek = true
         decoder?.requestDemuxAbort()
         await suspend()
-        // Clock is paused, so interrupt audio waiting for the renderer and flush video waiting
-        // for queue space; this also drops stale frames after the seek's own flush.
+        // Clock paused: interrupt audio waiting for renderer and flush video waiting; drops stale frames
+        // after seek flush.
         await audioOutput.setWaitsInterrupted(true)
         await renderer?.flush()
         if inFlightLoops > 0 && !Task.isCancelled {
@@ -256,6 +266,10 @@ actor PlaybackWorker {
     }
 
     func resumeFromSeek(resetQueues: Bool, primeVideo: Bool, primeAudio: Bool) async {
+        stemMixer?.reset()
+        #if os(macOS)
+        splitLead = Self.minimumSplitLead
+        #endif
         resetSpatial()
         compressedAudioFailed = false
         if resetQueues {
@@ -296,9 +310,10 @@ actor PlaybackWorker {
         guard let lastVideoPTS = await packetQueue.lastPresentationTime, lastVideoPTS >= target + 0.05 else {
             return nil
         }
-        let needsContainerAudio = hasAudio && !decoder.usesExternalAudio
-        let audioPreroll = needsContainerAudio ? await decoder.demuxerActor.audioSeekPreroll() : 0
-        if needsContainerAudio {
+        // External audio has independent reader/queue possibly at EOF; rebuild both from same target via decoder seek.
+        guard !decoder.usesExternalAudio else { return nil }
+        let audioPreroll = hasAudio ? await decoder.demuxerActor.audioSeekPreroll() : 0
+        if hasAudio {
             guard let firstAudioPTS = await audioPacketQueue.firstPresentationTime,
                 firstAudioPTS <= target - audioPreroll + 0.001
             else {
@@ -310,14 +325,18 @@ actor PlaybackWorker {
         guard let frame = try await decoder.seekForwardInBufferedPackets(to: target, videoPackets: &videoPackets) else {
             return nil
         }
+        // Read-ahead may consume needed picture; later picture is not covering frame, so fall back to fresh seek.
+        guard frame.presentationTime <= target + MediaDecoder.seekTimestampTolerance else { return nil }
         await packetQueue.prepend(videoPackets)
-        if needsContainerAudio {
+        if hasAudio {
             let audioFloor = decoder.withLock { decoder.seekAudioFloor } ?? target
             let cutoff = audioFloor - audioPreroll
             await audioPacketQueue.dropPackets { packet in
                 packet.presentationTime.isFinite && packet.presentationTime + max(0, packet.durationSeconds) < cutoff
             }
         }
+        // Closed producer may have exited with one consumer; retire task handles without discarding remainder.
+        if hasActiveTasks, await packetQueue.isClosedQueue { await stop() }
         return frame
     }
 
@@ -382,7 +401,7 @@ actor PlaybackWorker {
             && (!needsAudioPrime || audioPrimed || audioFinished)
     }
 
-    private func checkPrimeSatisfied() {
+    func checkPrimeSatisfied() {
         if isPrimeSatisfied {
             resolvePrimeWaiters()
         }
@@ -419,12 +438,8 @@ actor PlaybackWorker {
 
         // External audio has its own reader, which ends the audio queue.
         let readsAudio = !decoder.usesExternalAudio
-        var pendingAudioBatch: [FFmpegDemuxerPacket] = []
-        var pendingVideoBatch: [FFmpegDemuxerPacket] = []
         while !Task.isCancelled {
             if isPausedForSeek {
-                pendingAudioBatch.removeAll()
-                pendingVideoBatch.removeAll()
                 await waitForSeekResume()
                 continue
             }
@@ -435,14 +450,6 @@ actor PlaybackWorker {
 
             inFlightLoops += 1
             defer { finishLoopStep() }
-            if !pendingAudioBatch.isEmpty {
-                pendingAudioBatch = await audioPacketQueue.pushBatch(pendingAudioBatch)
-                if !pendingAudioBatch.isEmpty { continue }
-            }
-            if !pendingVideoBatch.isEmpty {
-                pendingVideoBatch = await packetQueue.pushBatch(pendingVideoBatch)
-                if !pendingVideoBatch.isEmpty { continue }
-            }
             do {
                 let packets = try await decoder.demuxNextPackets(maxCount: 32)
                 if packets.isEmpty {
@@ -454,7 +461,6 @@ actor PlaybackWorker {
                     continue
                 }
                 try Task.checkCancellation()
-                if isPausedForSeek { continue }
 
                 var videoBatch: [FFmpegDemuxerPacket] = []
                 var audioBatch: [FFmpegDemuxerPacket] = []
@@ -472,10 +478,10 @@ actor PlaybackWorker {
                 }
 
                 if !audioBatch.isEmpty {
-                    pendingAudioBatch = await audioPacketQueue.pushBatch(audioBatch)
+                    await audioPacketQueue.pushDemuxBatch(audioBatch)
                 }
                 if !videoBatch.isEmpty {
-                    pendingVideoBatch = await packetQueue.pushBatch(videoBatch)
+                    await packetQueue.pushDemuxBatch(videoBatch)
                 }
             } catch is CancellationError {
                 break
@@ -615,7 +621,7 @@ actor PlaybackWorker {
 
             inFlightLoops += 1
             defer { finishLoopStep() }
-            let batch = await audioPacketQueue.popBatch(maxCount: 32)
+            let batch = await audioPacketQueue.popBatch(maxCount: audioBatchSize)
             if batch.isEmpty {
                 if isPausedForSeek { continue }
                 if await audioPacketQueue.suspended { continue }
@@ -637,7 +643,14 @@ actor PlaybackWorker {
 
             for packet in batch where packet.isAudio { audioBitrate.add(packet) }
             if await routeToReceiver(batch, decoder: decoder) {
+                await noteAudioRoute(decoded: false)
                 if spatial != nil { resetSpatial() }
+                continue
+            }
+
+            if karaokeClock != nil || stemMixer != nil {
+                await noteAudioRoute(decoded: true)
+                await processAudioBatch(await decoder.decodeAudioPackets(batch))
                 continue
             }
 
@@ -645,22 +658,26 @@ actor PlaybackWorker {
             if !compressedAudioFailed, audioOutput.supportsCompressedAudio,
                 let codec = spatial?.codec ?? decoder.spatialCodec {
                 local = await processSpatial(batch, decoder: decoder, codec: codec)
-                if local.isEmpty { continue }
+                if local.isEmpty {
+                    await noteAudioRoute(decoded: false)
+                    continue
+                }
             }
 
             if !compressedAudioFailed, audioOutput.supportsCompressedAudio,
                 let format = decoder.compressedAudioFormat(for: batch)
             {
                 let packets = decoder.compressedAudioPackets(batch, format: format)
-                if await processCompressedAudio(packets, format: format) { continue }
+                if await processCompressedAudio(packets, format: format) {
+                    await noteAudioRoute(decoded: false)
+                    continue
+                }
                 compressedAudioFailed = true
                 await audioOutput.flush()
             }
 
-            let frames = await decoder.decodeAudioPackets(local)
-            if !frames.isEmpty {
-                await processAudioBatch(frames)
-            }
+            await noteAudioRoute(decoded: true)
+            await processAudioBatch(await decoder.decodeAudioPackets(local))
         }
     }
 
@@ -754,7 +771,7 @@ actor PlaybackWorker {
         }
     }
 
-    private func recordPresentationEnd(_ time: Double) {
+    func recordPresentationEnd(_ time: Double) {
         guard time.isFinite else { return }
         presentationEnd = max(presentationEnd ?? time, time)
     }
@@ -782,56 +799,6 @@ actor PlaybackWorker {
         }
     }
 
-    /// Sends the batch to an HDMI receiver untouched when the selected stream is bitstreamed.
-    private func routeToReceiver(_ batch: [FFmpegDemuxerPacket], decoder: MediaDecoder) async -> Bool {
-        guard let source = decoder.bitstreamSource(for: batch) else {
-            if bitstreamSource != nil {
-                bitstreamSource = nil
-                await audioOutput.stopBitstream()
-            }
-            return false
-        }
-        if bitstreamSource != nil, await audioOutput.bitstreamNeedsReroute() {
-            // The receiver went away or the default output changed: try the current device.
-            bitstreamSource = nil
-            rejectedBitstreamSource = nil
-            await audioOutput.stopBitstream()
-        }
-        if rejectedBitstreamSource != nil, BitstreamAudioOutput.currentOutputDevice != rejectedBitstreamDevice {
-            rejectedBitstreamSource = nil
-        }
-        if source != bitstreamSource {
-            guard source != rejectedBitstreamSource else { return false }
-            if await audioOutput.prepareBitstream(source) {
-                bitstreamSource = source
-            } else {
-                bitstreamSource = nil
-                rejectedBitstreamSource = source
-                rejectedBitstreamDevice = BitstreamAudioOutput.currentOutputDevice
-                return false
-            }
-        }
-
-        let packets = decoder.bitstreamPackets(batch)
-        guard !packets.isEmpty else { return true }
-        guard await audioOutput.waitUntilReady(), !Task.isCancelled else { return true }
-        await audioOutput.enqueueBitstream(packets)
-        if !hasSignaledAudio {
-            hasSignaledAudio = true
-            await delegate?.workerDidDetectAudio()
-        }
-        for packet in packets where packet.presentationTime.isFinite {
-            let duration = max(0, packet.durationSeconds)
-            recordPresentationEnd(packet.presentationTime + duration)
-            if !audioPrimed { primedAudioDuration += duration }
-        }
-        if !audioPrimed, primedAudioDuration >= 0.10 {
-            audioPrimed = true
-            checkPrimeSatisfied()
-        }
-        return true
-    }
-
     /// Returns `false` only if the system rejected the stream, so the caller can decode instead.
     private func processCompressedAudio(
         _ packets: [CompressedAudioPacket], format: CompressedAudioFormat
@@ -847,7 +814,7 @@ actor PlaybackWorker {
         }
         for packet in packets {
             let start = packet.presentationTime + Double(packet.trimFrames) / format.sampleRate
-            let duration = Double(packet.frameCount - packet.trimFrames) / format.sampleRate
+            let duration = Double(packet.frameCount - packet.trimFrames - packet.endTrimFrames) / format.sampleRate
             recordPresentationEnd(start + duration)
             if !audioPrimed { primedAudioDuration += duration }
         }
@@ -861,6 +828,10 @@ actor PlaybackWorker {
     private func processAudioBatch(_ frames: sending [(AVAudioPCMBuffer, Double)]) async {
         guard audioOutput.isEnabled, !frames.isEmpty else { return }
         guard await audioOutput.waitUntilReady() else { return }
+        if let karaokeClock {
+            await waitForMixWindow(pts: frames[0].1, clock: karaokeClock, primed: audioPrimed, queue: audioPacketQueue)
+            guard !isPausedForSeek else { return }
+        }
         guard !Task.isCancelled else { return }
 
         // Read the spans before the buffers go to the renderer, which owns them after.
@@ -868,7 +839,7 @@ actor PlaybackWorker {
             guard buffer.format.sampleRate > 0 else { return nil }
             return (pts, Double(buffer.frameLength) / buffer.format.sampleRate)
         }
-        await audioOutput.enqueueBatch(frames, volume: Float(volume))
+        await enqueueMixedAudio(frames, volume: Float(volume))
         if !hasSignaledAudio {
             hasSignaledAudio = true
             await delegate?.workerDidDetectAudio()

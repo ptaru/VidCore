@@ -1,10 +1,10 @@
 import Foundation
 import MediaCore
 import os
+import MediaReaderCore
 
-// Sequential Matroska demuxing for the app's playback engine. Unlike the MediaExtension reader
-// (which indexes up front), the engine pulls one frame at a time in file order and seeks through
-// Cues; both share the EBML primitives and TrackEntry parser so codec/colour/Dolby Vision handling is identical.
+// Sequential Matroska demuxing for the playback engine: one frame at a time in file order, seeking via Cues,
+// sharing EBML primitives with the reader.
 
 public enum MKVDemuxError: Error, Sendable {
     case invalidData(String)
@@ -44,12 +44,11 @@ public struct MKVDemuxTrack: Sendable {
     public let videoMetadata: MKVVideoBitstreamMetadata?
 }
 
-/// One frame of a block: payload is `prefix` followed by `payloadSize` bytes at `payloadOffset`.
-/// `prefix` holds header-stripping bytes, or the whole inflated frame for zlib tracks (`payloadSize` 0).
+/// Block frame: `prefix` + `payloadSize` bytes at `payloadOffset`; zlib tracks put the whole inflated frame
+/// in `prefix` with size 0.
 public struct MKVDemuxFrame: Sendable {
     public let trackNumber: Int
-    /// Segment timestamp in nanoseconds, or nil for laced frames after the first when the
-    /// track has no default duration.
+    /// Segment timestamp in nanoseconds, or nil for laced frames after the first without a default duration.
     public let timestampNanoseconds: Int64?
     public let durationNanoseconds: Int64?
     public let isKeyframe: Bool
@@ -62,8 +61,7 @@ public struct MKVDemuxFrame: Sendable {
     public var size: Int { payloadSize + (prefix?.count ?? 0) }
 }
 
-/// One BlockMore: `id` is its BlockAddID (1 when absent), mapped by the track's
-/// BlockAdditionMapping; 4 is ITU-T T.35 metadata such as HDR10+.
+/// BlockMore: `id` is BlockAddID (default 1) mapped by BlockAdditionMapping; 4 is ITU-T T.35 metadata such as HDR10+.
 public struct MKVBlockAddition: Sendable, Equatable {
     public let id: UInt64
     public let data: Data
@@ -86,9 +84,9 @@ public struct MKVDemuxAttachment: Sendable {
     public let data: Data
 }
 
-/// Sequential Matroska demuxer over a local file.
-/// Sendable: one owner (the engine's `DemuxerActor`) calls every method except `requestAbort()`, `clearAbort()`
-/// and `setReadDeadline(seconds:)` serially, owning read position/cluster/lace state; those three touch only locked interruption state.
+/// Sendable: one owner (`DemuxerActor`) calls every method except `requestAbort()`, `clearAbort()` and
+/// `setReadDeadline(seconds:)` serially,
+/// owning read position/cluster/lace state; those three touch only locked interruption state.
 public final class MKVDemuxSession: @unchecked Sendable {
     enum ID {
         static let ebml: Int64 = 0x1A45DFA3
@@ -177,7 +175,6 @@ public final class MKVDemuxSession: @unchecked Sendable {
     let zlibTracks: Set<Int>
     private let defaultDurations: [Int: Int64]
     let subtitleTracks: Set<Int>
-    /// Offset of the Cues element, for `cuedTextBlocks()`.
     let cuesOffset: Int64?
     /// Text subtitle blocks located exactly by Cues, per track; parsed lazily by `cuedTextBlocks()` on the serial owner.
     var cuedTextBlockCache: [Int: [CuedSubtitleBlockLocation]]?
@@ -188,9 +185,7 @@ public final class MKVDemuxSession: @unchecked Sendable {
     // Read state, owned by the serial caller.
     var position: Int64
     private var clusterEnd: Int64?
-    /// Offset of the Cluster being read, for the keyframe index.
     private var clusterOffset: Int64 = 0
-    /// Video keyframes read so far, with their Clusters; see `keyframeIndex(track:)`.
     var observedKeyframes: [Int: [(time: Int64, cluster: Int64)]] = [:]
     /// Per video track, whether Cues list every keyframe: false on a missing read, true on a listed read or scan finding none missing.
     var cuesListEveryKeyframe: [Int: Bool] = [:]
@@ -311,7 +306,6 @@ public final class MKVDemuxSession: @unchecked Sendable {
             return ns.isFinite && ns > 0 && ns < Double(Int64.max) ? Int64(ns) : nil
         }
 
-        // Tracks, via the shared TrackEntry parser.
         guard let tracksPayload else { throw MKVDemuxError.invalidData("Missing Tracks") }
         let declared = try Self.children(of: tracksPayload).filter { $0.id == ID.trackEntry }.count
         let descriptors: [EBMLTrackParser.TrackDescriptor]
@@ -396,7 +390,6 @@ public final class MKVDemuxSession: @unchecked Sendable {
 
     // MARK: - Reading
 
-    /// The next frame in file order, or nil at the end of the Segment.
     public func nextFrame() throws -> MKVDemuxFrame? {
         while true {
             if pendingIndex < pending.count {
@@ -423,7 +416,7 @@ public final class MKVDemuxSession: @unchecked Sendable {
         return data
     }
 
-    /// Copies a frame's payload (prefix included) into `buffer`, which must hold `frame.size` bytes.
+    /// `buffer` must hold `frame.size` bytes.
     public func readPayload(of frame: MKVDemuxFrame, into buffer: UnsafeMutableRawBufferPointer) throws {
         guard buffer.count >= frame.size else { throw MKVDemuxError.invalidData("Payload buffer too small") }
         var start = 0
@@ -435,8 +428,8 @@ public final class MKVDemuxSession: @unchecked Sendable {
         MKVDemuxByteCounts.add(payload: Int64(frame.payloadSize))
     }
 
-    /// Positions reading at the latest known keyframe of `track` at or before `nanoseconds` (see `refinedKeyframe`)
-    /// and drops frames until it; returns its time.
+    /// Seeks to the latest keyframe at/before `nanoseconds` (see `refinedKeyframe`) and skips frames until
+    /// it; returns its time.
     @discardableResult
     public func seek(toNanoseconds nanoseconds: Int64, track: Int) throws -> Int64 {
         var landing: (time: Int64, cluster: Int64)
@@ -510,8 +503,8 @@ public final class MKVDemuxSession: @unchecked Sendable {
         skipTrack = nil
     }
 
-    /// After a seek, as libavformat does: drop audio/video blocks before the cue time until a keyframe at/after it;
-    /// subtitles pass so already-showing cues survive.
+    /// After a seek (like libavformat), drops A/V until a keyframe at/after the cue; subtitles pass so cue
+    /// display survives.
     private func shouldSkip(_ frame: MKVDemuxFrame) -> Bool {
         guard skipTrack != nil, !subtitleTracks.contains(frame.trackNumber) else { return false }
         if let time = frame.timestampNanoseconds, time < skipBefore { return true }
@@ -520,7 +513,7 @@ public final class MKVDemuxSession: @unchecked Sendable {
         return false
     }
 
-    /// Reads elements until one block is queued; false at the end of the Segment.
+    /// Reads until one block is queued; false at Segment end.
     func readNextBlock() throws -> Bool {
         while position < segmentEnd {
             if isAborted { throw MKVDemuxError.interrupted }
@@ -669,8 +662,7 @@ public final class MKVDemuxSession: @unchecked Sendable {
                 ? (blockDuration.map { $0 / Int64(sizes.count) } ?? defaultDuration)
                 : (blockDuration ?? defaultDuration)
             if zlibTracks.contains(track) {
-                // Inflate here so every caller sees a plain payload (compressed tracks are almost always small subtitle blocks);
-                // corrupt frames are dropped, as libavformat does, rather than ending the stream.
+                // Inflate here so callers see a plain payload; corrupt frames are dropped, as libavformat does.
                 let compressed = try file.read(at: offset, count: frameSize)
                 offset += Int64(frameSize)
                 guard let inflated = try? MKVZlib.inflate(compressed) else { continue }

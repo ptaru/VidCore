@@ -3,10 +3,8 @@ import os
 import Foundation
 import MediaCore
 
-/// Core Audio's `ec+3` (Atmos) decoder is unregistered until AVPlayer prepares an Atmos item;
-/// until then AVSampleBufferAudioRenderer plays only the `ec-3` channel bed. Register it by
-/// handing a temporary MP4 of the stream's own packets to a silent AVPlayer. JOC streams only;
-/// failed attempts retry so a plain E-AC-3 file opened first cannot block a later Atmos file.
+/// Core Audio's `ec+3` Atmos decoder is unregistered until AVPlayer prepares an Atmos item, so only the
+/// `ec-3` bed plays. Register it with a temporary MP4 played silently; JOC only, with retries for prior E-AC-3 opens.
 enum AtmosDecoderActivation {
     /// `ec+3`: E-AC-3 with Joint Object Coding.
     static let formatID: AudioFormatID = EAC3.atmosFormatID
@@ -27,7 +25,7 @@ enum AtmosDecoderActivation {
         return AudioComponentFindNext(nil, &description) != nil
     }
 
-    /// Starts registering the decoder in the background, using packets from an Atmos stream.
+    /// Starts background registration using Atmos packets.
     static func start(using samples: [CMSampleBuffer]) {
         _ = attempt(using: samples)
     }

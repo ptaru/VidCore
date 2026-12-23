@@ -2,14 +2,12 @@ import CoreMedia
 import CoreVideo
 import Foundation
 
-/// Packages a picture and its matching RPU for system presentation.
 enum DolbyVisionSample {
     // The attachment names are undocumented. Keep their use at the presentation boundary.
     private static var rpuKey: CFString { "DolbyVisionRPUData" as CFString }
     private static var compatibilityKey: CFString { "DolbyCompatibilityID" as CFString }
 
-    /// Native presentation needs an RPU matched to the processed pixels, independent of
-    /// whether the shared signal can be reconstructed.
+    /// Native presentation needs an RPU matched to the processed pixels, regardless of shared-signal reconstruction.
     static func prepare(
         _ frame: VideoFrame, orientation: VideoPixelOrientation, pictureValues: SIMD4<Float>,
         processing: VideoProcessingSettings = VideoProcessingSettings(),
@@ -50,7 +48,6 @@ enum DolbyVisionSample {
         return reconstructed.preparedForNative(pixels: pixels, orientation: orientation, rpu: outputRPU)
     }
 
-    /// The Profile 8.1 RPU describing `reconstructed`, resolved from the decoded `frame`.
     static func profile81RPU(
         for frame: VideoFrame, reconstructed: VideoFrame, allowBaseLayerFallback: Bool = true
     ) -> Data? {
@@ -67,9 +64,8 @@ enum DolbyVisionSample {
         return payload(from: frame)
     }
 
-    /// Whether the system renderer can show `frame` as decoded. VideoToolbox decodes Profile 5 as
-    /// Dolby Vision HEVC with the source RPU and a PQ tag on the IPT picture, and the system
-    /// reshapes it; pixel preparation works on R'G'B', so it needs the reconstructed picture.
+    /// Whether the system renderer can show `frame` as decoded; Profile 5 needs source RPU and PQ-tagged IPT
+    /// because pixel preparation works in R'G'B' and needs reconstruction.
     static func presentsProfile5Natively(
         _ frame: VideoFrame, orientation: VideoPixelOrientation, pictureValues: SIMD4<Float>,
         processing: VideoProcessingSettings = VideoProcessingSettings()

@@ -2,15 +2,12 @@ import CoreGraphics
 import Foundation
 
 public enum SubtitleContent: Sendable, Equatable {
-    /// Plain text or marked up text (e.g. ASS/SSA, SRT).
     case text(String)
-    /// Bitmap images for image-based subtitles (e.g. PGS, VobSub).
     case bitmaps([SubtitleBitmap])
-    /// Single full-frame image (e.g. rendered ASS).
     case image(ImageBox)
 }
 
-/// CGImage wrapper for Equatable/Sendable. Sendable: CGImage is immutable.
+/// CGImage wrapper; Sendable: CGImage is immutable.
 public struct ImageBox: @unchecked Sendable, Equatable {
     public let image: CGImage
 
@@ -28,7 +25,7 @@ public struct SubtitleBitmap: Sendable, Equatable {
     public let data: Data
     public let width: Int
     public let height: Int
-    /// Normalized frame (x, y, width, height) relative to video size (0.0-1.0).
+    /// Normalised frame rect (x, y, width, height) in 0.0–1.0 of video size.
     public let rect: CGRect
 
     public init(data: Data, width: Int, height: Int, rect: CGRect) {
@@ -44,7 +41,7 @@ public struct SubtitleFrame: Sendable, Equatable {
     public let isASS: Bool
     /// Start time in seconds.
     public let startTime: Double
-    /// End time in seconds, or nil if valid until the next event.
+    /// End time in seconds; nil means valid until the next event.
     public let endTime: Double?
     let streamIndex: Int?
     public var duration: Double? {

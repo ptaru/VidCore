@@ -73,7 +73,7 @@ void collectLanguages(const BLURAY_STREAM_INFO *streams, uint8_t count,
   }
 }
 
-} // namespace
+}
 
 @interface BluRayISOSession ()
 @property(nonatomic, readwrite) NSArray<DiscTitleDescriptor *> *titles;

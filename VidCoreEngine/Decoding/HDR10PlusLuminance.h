@@ -1,4 +1,3 @@
-// Project header, included only from Objective-C++ sources.
 #pragma once
 
 #include <algorithm>
@@ -7,9 +6,8 @@ extern "C" {
 }
 #include <objc/objc.h>
 
-/// Window-0 peak and average luminance in cd/m² from HDR10+ metadata, clamped for Dolby
-/// Vision 8.1 synthesis: peak 100–10,000, average 0–peak (peak/4 when absent). Peak is
-/// MaxSCL, else the highest MaxRGB percentile.
+/// Window-0 HDR10+ luminance (cd/m²) clamped for DV 8.1: peak 100–10,000 (MaxSCL else max MaxRGB), average
+/// 0–peak (else peak/4).
 static inline BOOL FFmpegHDR10PlusNits(const AVDynamicHDRPlus *hdrPlus, double *peakNits,
                                        double *averageNits) {
   if (!hdrPlus || hdrPlus->num_windows == 0)

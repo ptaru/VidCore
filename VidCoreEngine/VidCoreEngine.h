@@ -1,5 +1,3 @@
-// Umbrella header for VidCoreEngine.framework.
-
 #import <Foundation/Foundation.h>
 
 #import <VidCoreEngine/FFmpegDecoder.h>

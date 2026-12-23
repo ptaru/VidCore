@@ -29,12 +29,10 @@ public enum SubtitlePlainText {
             .filter { !$0.isEmpty }
     }
 
-    /// Whether a decoder name is a text format these rules read.
     public static func isText(codec: String) -> Bool {
         ["subrip", "srt", "ass", "ssa", "webvtt", "text", "mov_text", "tx3g"].contains(codec.lowercased())
     }
 
-    /// Clean plain text for display and search from a decoded `SubtitleTextCue`.
     public static func plainText(from cue: SubtitleTextCue) -> String {
         lines(from: Data(cue.text.utf8), codec: cue.isASS ? "ass" : "subrip").joined(separator: "\n")
     }

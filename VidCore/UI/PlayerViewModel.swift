@@ -11,6 +11,9 @@ class PlayerViewModel {
 
     let player = MediaPlayer(buffers: .auto)
     private(set) var url: URL
+    var albumCover: CGImage?
+    let lyrics = PlaybackLyrics()
+    var isAudioOnly: Bool { player.decoder.map { $0.selectedVideoStreamIndex < 0 } ?? false }
 
     // MARK: - UI State
 
@@ -26,8 +29,8 @@ class PlayerViewModel {
 
     // MARK: - Edits and Undo
 
-    /// The edits as last saved, or as loaded. Saving never reloads the file or clears undo;
-    /// undoing past a save makes the window edited again.
+    /// Edits as last saved or loaded; saving never reloads the file or clears undo, so undoing past a save
+    /// marks the window edited again.
     var cleanEdits = PlayerEdits()
     /// The edits as loaded, before any change.
     @ObservationIgnored var baselineEdits = PlayerEdits()
@@ -65,9 +68,9 @@ class PlayerViewModel {
     }
 
     var exportController: ExportController?
-    /// Save in progress from the save panel until it finishes, whether or not its sheet shows;
-    /// the window owns it so nothing else keeps it alive.
+    /// Save in progress from the save panel until finished; the window owns it so nothing else keeps it alive.
     var savingController: ExportController?
+    var stemExport: StemExport?
 
     var canExport: Bool {
         url.isFileURL && !discMenuActive && !isSwitchingDiscTitle && videoInfo != nil && duration.isFinite && duration > 0
@@ -99,7 +102,6 @@ class PlayerViewModel {
         if commits { commitEdits() }
     }
 
-    /// Removes the trim as an undoable edit.
     func revertTrim() {
         guard !isTrimming, player.editRange != nil else { return }
         player.setEditRange(nil)
@@ -129,8 +131,7 @@ class PlayerViewModel {
         get { airPlay.isActive ? airPlay.currentTime : player.currentTime }
         set { /* Only settable during scrubbing for UI purposes */ }
     }
-    /// The time the controls show: a skip's target from the click, before the decoder
-    /// has its picture, so rapid clicks register at once.
+    /// A skip's target from the click, before the decoder has its picture, so rapid clicks register at once.
     var displayedTime: Double { pendingSeekTarget ?? currentTime }
     var duration: Double { player.duration }
     var videoInfo: VideoInfo? { player.videoInfo }
@@ -309,6 +310,8 @@ class PlayerViewModel {
     struct WindowSizeRequest: Equatable {
         /// Multiple of the video size; `.infinity` fills the screen.
         let scale: Double
+        /// Audio windows: grow, animated, to at least this content height; `scale` is ignored.
+        var minimumHeight: Double? = nil
         let id = UUID()
     }
 
@@ -329,6 +332,10 @@ class PlayerViewModel {
         windowSizeRequest = WindowSizeRequest(scale: scale)
     }
 
+    func growWindow(toContentHeight height: Double) {
+        windowSizeRequest = WindowSizeRequest(scale: 1, minimumHeight: height)
+    }
+
     init(url: URL) {
         self.url = url
         if let volume = Preferences.initialVolume { player.volume = volume }
@@ -342,8 +349,8 @@ class PlayerViewModel {
 
     // MARK: - Live Settings
 
-    /// The Settings values this window last took on. A later change to Settings moves an
-    /// option only where the window still has this value, so changes made in the window stay.
+    /// Settings values this window last took on; later Settings changes move an option only where the window
+    /// still has this value.
     struct AppliedDefaults {
         var processing: VideoProcessingSettings
         var deinterlace: VideoDeinterlaceSettings
@@ -358,6 +365,8 @@ class PlayerViewModel {
         secondarySubtitles: Preferences.subtitleAppearance(secondary: true))
     @ObservationIgnored private var defaultsObserver: NSObjectProtocol?
     @ObservationIgnored private var defaultsChangePending = false
+    /// Stem model and compute units last handed to the player, so other settings changes skip the folder scan.
+    @ObservationIgnored private var appliedStemSettings: String?
 
     private func observeDefaults() {
         defaultsObserver = NotificationCenter.default.addObserver(
@@ -378,6 +387,11 @@ class PlayerViewModel {
 
     func applyDefaultsChange() {
         guard !didCleanup else { return }
+        let stemSettings = "\(StemPreferences.isEnabled)#\(StemPreferences.modelName ?? "")"
+        if stemSettings != appliedStemSettings {
+            appliedStemSettings = stemSettings
+            Task { await StemPreferences.apply(to: player) }
+        }
         resolveBaseProcessing()
         let new = AppliedDefaults(
             processing: effectiveBaseProcessing,
@@ -417,8 +431,8 @@ class PlayerViewModel {
         return baseProcessing
     }
 
-    /// Picks base settings: profile chosen in window, else first matching profile for loaded
-    /// video, else Settings. A profile deleted since falls back to Settings.
+    /// Precedence: profile chosen in window, else first matching profile for video, else Settings (deleted
+    /// profile falls back).
     private func resolveBaseProcessing() {
         let profiles = Preferences.processingProfiles
         let profile: VideoProcessingProfile?
@@ -435,7 +449,6 @@ class PlayerViewModel {
         processingProfileName = profile?.name
     }
 
-    /// Replaces the window's processing with its base, dropping changes made in the window.
     private func resetProcessingToBase() {
         resolveBaseProcessing()
         let base = effectiveBaseProcessing
@@ -481,9 +494,6 @@ class PlayerViewModel {
     var controlsClearance: CGFloat = 0
     /// True while the next item loads: this player keeps its last picture on screen, without controls.
     var isHandingOver = false
-
-    /// Whether Previous does anything: restart this item, or go back in the playlist.
-    var showsItemNavigation: Bool { playlist?.isActive == true }
 
     /// Previous restarts the item once it is a few seconds in, as music players do.
     func previousItem() {
@@ -631,8 +641,7 @@ class PlayerViewModel {
         }
     }
 
-    /// Transport skip: target taken and timeline shows it in the click itself; seek follows.
-    /// Faster clicks add up, and each new seek supersedes the one in flight.
+    /// Target is taken in the click itself; faster clicks add up and each new seek supersedes the one in flight.
     func skip(by delta: Double) {
         guard let generation = beginSkip(by: delta) else { return }
         Task { await finishSkip(generation) }
@@ -805,7 +814,6 @@ class PlayerViewModel {
         )
     }
 
-    /// Commits a trackpad scrub in progress, for example when the window loses focus.
     func cancelTrackpadScrub() {
         trackpadScrubber.finish(for: player) { [weak self] in
             if let self { NowPlayingManager.shared.update(from: self) }
@@ -852,6 +860,7 @@ class PlayerViewModel {
         savingController = nil
         exportController?.cancel()
         exportController = nil
+        endStemExport()
         undoManager?.removeAllActions(withTarget: self)
         trackpadScrubber.clear()
         discMenu.stop()

@@ -31,15 +31,12 @@ public struct SubtitleSearchMatch: Sendable, Equatable, Identifiable {
     }
 }
 
-/// Where playback currently sits relative to a sorted list of subtitle cues.
 public enum SubtitlePlaybackPosition: Sendable, Equatable {
-    /// Playback is currently inside the cue with `cueID`.
     case active(cueID: Int)
-    /// Playback is in a gap: immediately before `beforeCueID`, or after all cues when `nil`.
+    /// In a gap: immediately before `beforeCueID`, or after all cues when `nil`.
     case between(beforeCueID: Int?)
 }
 
-/// Pure-Swift subtitle cue search and nearest-cue lookup.
 public enum SubtitleSearch {
     /// Finds all cues matching `query`, case- and diacritic-insensitively across line breaks.
     public static func search(_ query: String, in cues: [SubtitleSearchCue]) -> [SubtitleSearchMatch] {
@@ -67,10 +64,8 @@ public enum SubtitleSearch {
         return matches
     }
 
-    /// Returns whether playback at `time` is inside a cue or in a gap between cues.
     public static func playbackPosition(in cues: [SubtitleSearchCue], at time: Double) -> SubtitlePlaybackPosition? {
         guard !cues.isEmpty else { return nil }
-        // Binary search for the first cue with startTime > time.
         var low = 0
         var high = cues.count
         while low < high {
@@ -93,10 +88,9 @@ public enum SubtitleSearch {
         return .between(beforeCueID: low < cues.count ? cues[low].id : nil)
     }
 
-    /// Index of the cue active at `time`, or the nearest cue to `time`.
+    /// Active cue at `time`, or nearest cue.
     public static func nearestCueIndex(in cues: [SubtitleSearchCue], to time: Double) -> Int? {
         guard !cues.isEmpty else { return nil }
-        // Binary search for the last cue starting at or before `time`.
         var low = 0
         var high = cues.count
         while low < high {
@@ -113,7 +107,6 @@ public enum SubtitleSearch {
         if active.startTime <= time && time < effectiveEnd {
             return candidate
         }
-        // Otherwise pick whichever of `candidate` or `candidate + 1` is closer to `time`.
         if candidate + 1 < cues.count {
             let next = cues[candidate + 1]
             return abs(next.startTime - time) < abs(time - active.startTime) ? candidate + 1 : candidate

@@ -3,10 +3,9 @@ import Foundation
 @preconcurrency import Metal
 import os
 
-/// Shared memory pressure for all optional picture stages, from system memory-pressure events and Metal
-/// allocations against `recommendedMaxWorkingSetSize`. Elevated drops frame interpolation, smooth motion's
-/// blend and neural upscaling; critical also drops super resolution, noise reduction and one quality step.
-/// Raising pressure bumps ``trimGeneration`` (engines release cached textures); stages query ``limit(_:)``.
+/// Shared pressure for optional picture stages from system events and Metal allocations against
+/// `recommendedMaxWorkingSetSize`: elevated drops interpolation, smooth motion and neural upscaling;
+/// critical adds super resolution, denoise and a quality step; rising pressure bumps `trimGeneration`.
 final class GPUResourceBudget: Sendable {
     enum Pressure: Int, Comparable, Sendable, CustomStringConvertible {
         case normal, elevated, critical
@@ -25,7 +24,7 @@ final class GPUResourceBudget: Sendable {
     static let shared = GPUResourceBudget(device: MTLCreateSystemDefaultDevice())
 
     private static let logger = VidCoreLog.logger("ResourceBudget")
-    /// Shares of the recommended working set at which GPU pressure rises, and the share it must fall below to ease.
+    /// Working-set shares at which pressure rises, and the share it must fall below to ease.
     static let elevatedShare = 0.85
     static let criticalShare = 0.95
     static let easeShare = 0.75

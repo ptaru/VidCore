@@ -1,13 +1,11 @@
-// Measures letterbox/pillarbox bars from per-row/column luma maxima on the GPU and reads
-// them back on completion. A crop is adopted once steady, or at once when the picture
-// grows past it, so dark scenes and fades never cut picture away.
+// GPU black-bar measurement; crops once steady or when picture grows, so dark scenes never cut picture away.
 
 @preconcurrency import Metal
 import os
 
 /// Sendable: immutable Metal objects; measurements arrive on completion threads and live in `state`.
 final class BlackBarDetector: @unchecked Sendable {
-    /// A crop as a normalized source rectangle (x, y, width, height).
+    /// Normalized source rectangle (x, y, width, height).
     typealias Crop = SIMD4<Float>
     static let uncropped = Crop(0, 0, 1, 1)
 
@@ -44,8 +42,7 @@ final class BlackBarDetector: @unchecked Sendable {
         }
     }
 
-    /// Measures every fourth new frame (or immediately when paused).
-    /// `blackLevel` is the normalized luma of black.
+    /// Samples every fourth new frame (or immediately when paused); `blackLevel` is normalized luma.
     func observe(
         luma: MTLTexture, frame: AnyObject, blackLevel: Float, sampleScale: Float = 1,
         immediate: Bool = false, onCropUpdated: (@Sendable () -> Void)? = nil,
@@ -102,8 +99,7 @@ final class BlackBarDetector: @unchecked Sendable {
         _ maxima: [Float], width: Int, height: Int, blackLevel: Float,
         generation: Int, immediate: Bool, onCropUpdated: (@Sendable () -> Void)?
     ) {
-        // Require at least 20% of a row/column to be lit so corner watermarks and
-        // small promos inside the letterbox bars are ignored.
+        // Require 20% of a row/column lit so corner watermarks and promos in bars are ignored.
         let coverageThreshold: Float = 0.20
         let rows = maxima[0..<height]
         let columns = maxima[height...]
@@ -113,7 +109,7 @@ final class BlackBarDetector: @unchecked Sendable {
               let right = columns.lastIndex(where: { $0 >= coverageThreshold }).map({ $0 - height })
         else { return }  // A dark frame says nothing about the bars.
 
-        // Ignore slivers, keep edges on even pixels, and never crop more than 40% per axis.
+        // Ignore slivers, keep edges even, and never crop more than 40% per axis.
         func edge(_ value: Int, _ total: Int, fromEnd: Bool) -> Int {
             let bar = fromEnd ? total - 1 - value : value
             guard bar >= max(4, total / 100) else { return 0 }
@@ -142,7 +138,7 @@ final class BlackBarDetector: @unchecked Sendable {
                 state.candidateCount = 0
                 return false
             }
-            // Picture beyond the current crop: uncrop at once.
+            // Picture beyond the crop: uncrop at once.
             let grows = measured.x < current.x - 2 || measured.y < current.y - 2
                 || measured.z < current.z - 2 || measured.w < current.w - 2
             if let candidate = state.candidate, near(candidate, measured) {

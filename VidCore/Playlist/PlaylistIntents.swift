@@ -2,8 +2,7 @@ import AppIntents
 import Foundation
 import VidCoreEngine
 
-// Shortcuts and Siri actions for playlists. Saved shortcuts replay these by type name, and
-// `PlaylistRepeatAppEnum` by raw value: rename or renumber neither once shipped.
+// Saved shortcuts replay intents by type name and `PlaylistRepeatAppEnum` by raw value: do not rename/renumber.
 
 enum PlaylistIntentError: Error, CustomLocalizedStringResourceConvertible {
     case noPlaylist
@@ -21,14 +20,12 @@ enum PlaylistIntentError: Error, CustomLocalizedStringResourceConvertible {
     }
 }
 
-/// The front window's playlist and player.
 @MainActor
 private func frontPlaylist() throws -> Playlist {
     guard let playlist = PlayerWindows.shared.activePlaylist else { throw PlaylistIntentError.noPlaylist }
     return playlist
 }
 
-/// Security-scoped file URLs for the files Shortcuts passes in.
 private func fileURLs(_ files: [IntentFile]) throws -> [URL] {
     let urls = files.compactMap(\.fileURL)
     guard !urls.isEmpty else { throw PlaylistIntentError.noFiles }

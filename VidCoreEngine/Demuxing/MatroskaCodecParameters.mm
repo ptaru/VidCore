@@ -21,8 +21,7 @@ struct CodecMapping {
   bool prefix;
 };
 
-// Mappings libavformat's Matroska demuxer uses, limited to codecs VidCore plays; anything
-// else sends the file back to libavformat.
+// Mappings from libavformat's Matroska demuxer for codecs VidCore plays; others fall back to libavformat.
 constexpr CodecMapping kCodecMappings[] = {
     {"V_MPEG4/ISO/AVC", AV_CODEC_ID_H264, false},
     {"V_MPEGH/ISO/HEVC", AV_CODEC_ID_HEVC, false},
@@ -57,6 +56,12 @@ constexpr CodecMapping kCodecMappings[] = {
     {"D_WEBVTT/", AV_CODEC_ID_WEBVTT, true},
     {"V_THEORA", AV_CODEC_ID_THEORA, false},
     {"V_PRORES", AV_CODEC_ID_PRORES, false},
+    // ISO base media codecs without a Matroska CodecID of their own, for `ISOBMFFDemuxer`.
+    {"V_MJPEG", AV_CODEC_ID_MJPEG, false},
+    {"V_H263", AV_CODEC_ID_H263, false},
+    {"V_DV", AV_CODEC_ID_DVVIDEO, false},
+    {"V_DNXHD", AV_CODEC_ID_DNXHD, false},
+    {"S_TEXT/TX3G", AV_CODEC_ID_MOV_TEXT, false},
     {"A_TTA1", AV_CODEC_ID_TTA, false},
 };
 
@@ -128,7 +133,7 @@ enum AVCodecID pcmCodec(const char *codec, int bitDepth) {
   return AV_CODEC_ID_NONE;
 }
 
-} // namespace
+}
 
 @implementation MatroskaCodecParameters
 
@@ -290,8 +295,7 @@ enum AVCodecID pcmCodec(const char *codec, int bitDepth) {
       data += used;
       remaining -= used;
     }
-    // A parser holds a picture until the next start code; flush so this packet's header
-    // (MPEG-2 picture coding extension) sets the field order.
+    // Flush parser so this packet's MPEG-2 picture coding extension sets field order (it holds until next start code).
     if (parser->field_order == AV_FIELD_UNKNOWN) {
       uint8_t *output = NULL;
       int outputSize = 0;
@@ -337,8 +341,7 @@ enum AVCodecID pcmCodec(const char *codec, int bitDepth) {
 
   int profile = AV_PROFILE_UNKNOWN;
   if (avcodec_open2(context, codec, NULL) == 0 && packets.count > 0) {
-    // The parser reports what a decoder can tell from headers alone (TrueHD's Atmos
-    // substream); decoding fills in the rest, as libavformat's probe does.
+    // Parser reports header-only facts (TrueHD Atmos substream); decoding fills the rest like libavformat's probe.
     AVCodecParserContext *parser = av_parser_init((enum AVCodecID)codecID);
     if (parser) {
       for (NSData *packet in packets) {

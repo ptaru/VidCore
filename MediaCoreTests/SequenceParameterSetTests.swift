@@ -53,8 +53,7 @@ final class SequenceParameterSetTests: XCTestCase {
         XCTAssertEqual(vui.color?.matrix, 9)
     }
 
-    /// Sub-layer profile without level, inter-predicted short-term sets and long-term
-    /// pictures with 6-bit POC LSBs, then an explicit SAR and PQ colour.
+    /// Synthetic SPS: sub-layer profile without level, inter-predicted/long-term refs, SAR and PQ VUI.
     func testHEVCSkipsReferenceSetsToReachVUI() throws {
         var w = BitWriter()
         func ue(_ value: Int) {

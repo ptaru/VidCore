@@ -10,7 +10,7 @@ struct AirPlaySettingsView: View {
             AirPlayLadderSection(ladder: $ladder)
             Section {
                 Toggle("Prepare re-encodes in advance", isOn: $warmFallback)
-                    .help("When the original is sent, also start encoding the first re-encoded version as the stream starts, so receivers that can't play the original start promptly instead of stepping down in quality or audio. Costs a few seconds of encoding otherwise.")
+                    .help("Also encodes the first re-encode while streaming the original, so receivers that can't play it start sooner. Costs a few seconds of encoding otherwise.")
                     .disabled(!ladder.offersOriginal)
             } footer: {
                 Text("Takes effect on the next stream.")
@@ -23,29 +23,20 @@ struct AirPlaySettingsView: View {
         }
         .onChange(of: ladder) {
             // One original, first: receivers start with the first version listed.
-            if let index = ladder.rungs.firstIndex(where: { $0.codec == .original }) {
-                var rungs = ladder.rungs
-                let original = rungs.remove(at: index)
-                rungs.removeAll { $0.codec == .original }
-                rungs.insert(original, at: 0)
-                if rungs != ladder.rungs { ladder.rungs = rungs; return }
-            }
+            let ordered = AirPlayLadderOptions.originalFirst(ladder)
+            if ordered != ladder { ladder = ordered; return }
             Preferences.airPlayLadder = ladder
         }
     }
 }
 
-/// Edits the offered versions, best first: original (when unchanged) and re-encodes.
-/// Only the standard list is checked against Apple's HLS tools.
+/// Edits offered versions, best first (original when unchanged, then re-encodes); only the standard list is
+/// checked against Apple's HLS tools.
 private struct AirPlayLadderSection: View {
     @Binding var ladder: AirPlayLadder
 
-    private static let heights: [Int?] = [nil, 2160, 1440, 1080, 720, 540, 480]
     private static let columnSpacing: CGFloat = 6
     private static let removeWidth: CGFloat = 16
-    private static let frameRates: [Double?] = [nil, 60, 50, 30, 25, 24]
-    private static let bitrates: [AirPlayLadderRung.Bitrate] = [.automatic, .reduced]
-        + [2, 4, 6, 8, 12, 16, 20, 25, 40].map { .fixed($0 * 1_000_000) }
 
     var body: some View {
         Section {
@@ -70,7 +61,7 @@ private struct AirPlayLadderSection: View {
                         .help(isOriginal ? "The video as it is, when the receiver can take it unchanged; always offered first." : "")
                         Group {
                         Picker("Size", selection: shown($rung.maximumHeight, isOriginal, nil)) {
-                            ForEach(Self.heights, id: \.self) { height in
+                            ForEach(AirPlayLadderOptions.heights, id: \.self) { height in
                                 Text(height.map { "\($0)p" } ?? String(localized: "Source")).tag(height)
                             }
                         }
@@ -83,13 +74,13 @@ private struct AirPlayLadderSection: View {
                         .disabled(rung.codec == .h264)
                         .help(rung.codec == .h264 ? "H.264 versions are always SDR." : "")
                         Picker("Bit rate", selection: shown($rung.bitrate, isOriginal, .automatic)) {
-                            ForEach(Self.bitrates, id: \.self) { bitrate in
-                                Text(Self.label(bitrate)).tag(bitrate)
+                            ForEach(AirPlayLadderOptions.bitrates, id: \.self) { bitrate in
+                                Text(AirPlayLadderOptions.bitrateLabel(bitrate)).tag(bitrate)
                             }
                         }
                         .frame(maxWidth: .infinity)
                         Picker("Frame rate", selection: shown($rung.maximumFrameRate, isOriginal, nil)) {
-                            ForEach(Self.frameRates, id: \.self) { rate in
+                            ForEach(AirPlayLadderOptions.frameRates, id: \.self) { rate in
                                 Text(rate.map { "\(Int($0)) fps" } ?? String(localized: "Source")).tag(rate)
                             }
                         }
@@ -136,13 +127,5 @@ private struct AirPlayLadderSection: View {
 
     private func shown<Value>(_ value: Binding<Value>, _ isOriginal: Bool, _ fixed: Value) -> Binding<Value> {
         Binding(get: { isOriginal ? fixed : value.wrappedValue }, set: { value.wrappedValue = $0 })
-    }
-
-    private static func label(_ bitrate: AirPlayLadderRung.Bitrate) -> String {
-        switch bitrate {
-        case .automatic: "Automatic"
-        case .reduced: "Reduced"
-        case .fixed(let value): "\(value / 1_000_000) Mbit/s"
-        }
     }
 }

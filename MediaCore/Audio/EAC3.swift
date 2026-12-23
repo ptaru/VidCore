@@ -1,21 +1,18 @@
 import Foundation
 
-/// AC-3/E-AC-3 headers and the `dec3` box Core Audio needs as the E-AC-3 magic cookie.
-/// Matroska carries no `dec3`; without it Core Audio treats Atmos (JOC) as a plain bed, so
-/// rebuild it from the JOC flag and complexity index in the independent substream's `addbsi`.
+/// AC-3/E-AC-3 headers and the `dec3` magic cookie Core Audio needs to decode Atmos (JOC).
 public enum EAC3 {
-    /// Core Audio's format ID for E-AC-3 with Joint Object Coding (Dolby Atmos), `ec+3`.
+    /// `ec+3`: Dolby Atmos (Joint Object Coding) format ID.
     public static let atmosFormatID: UInt32 = 0x6563_2B33
 
-    /// The fixed fields available from the first six bytes of an AC-3 or E-AC-3 syncframe.
+    /// Fields from the first six bytes of an AC-3/E-AC-3 syncframe.
     public struct SyncFrameHeader: Sendable {
         fileprivate let prefix: UInt64
         fileprivate let bsid: Int
         fileprivate let fscod: Int
         public let frameBytes: Int
 
-        /// Reads six big-endian bytes with the syncword in bits 47...32; callers validate the
-        /// declared length and substream layout against their packet.
+        /// Reads six big-endian bytes (syncword bits 47...32); callers validate length/layout.
         public init?(prefix: UInt64) {
             let bsid = Int((prefix >> 3) & 31)
             guard prefix >> 32 == 0x0B77, bsid <= 16 else { return nil }
@@ -43,15 +40,15 @@ public enum EAC3 {
         public var sampleRate: Int? { EAC3.sampleRate(bsid: bsid, fscod: fscod, fscod2: fscod2) }
     }
 
-    /// One syncframe header: E-AC-3 (bsid 11...16), or AC-3 (bsid <= 10).
+    /// Syncframe header; bsid 11...16 is E-AC-3, <= 10 is AC-3.
     public struct SyncFrame: Equatable, Sendable {
-        /// 0 independent, 1 dependent, 2 independent converted from AC-3. Always 0 for AC-3.
+        /// 0 independent, 1 dependent, 2 converted AC-3; always 0 for AC-3.
         public var streamType = 0
         public var frameBytes = 0
         public var fscod = 0
-        /// Reduced sample rate code, present when `fscod` is 3.
+        /// Reduced sample rate code when `fscod == 3`.
         public var fscod2: Int?
-        /// Audio blocks per syncframe; each block holds 256 samples.
+        /// Audio blocks per syncframe (256 samples each).
         public var blocks = 6
         public var bsid = 0
         public var bsmod = 0
@@ -108,7 +105,7 @@ public enum EAC3 {
         parse([UInt8](data), at: 0)
     }
 
-    /// Returns the `dec3` payload (the box body) for an access unit, or nil if it does not start with a syncframe.
+    /// `dec3` payload (box body) from an access unit; nil unless it starts with a syncframe.
     public static func dec3Payload(accessUnit data: Data) -> Data? {
         let bytes = [UInt8](data)
         var offset = 0
@@ -161,9 +158,8 @@ public enum EAC3 {
         return writer.data
     }
 
-    /// Maps a dependent substream's `chanmap` (bit 0 = MSB: L C R Ls Rs Lc/Rc Lrs/Rrs Cs Ts
-    /// Lsd/Rsd Lw/Rw Vhl/Vhr Vhc Lts/Rts LFE2 LFE) to `dec3`'s `chan_loc` (bit 0 = LSB: Lc/Rc
-    /// Lrs/Rrs Cs Ts Lsd/Rsd Lw/Rw Vhl/Vhr Vhc LFE2), matching Core Audio's reported layouts.
+    /// Maps dependent `chanmap` (bit 0 = MSB) to `dec3` `chan_loc` (bit 0 = LSB) for Core Audio:
+    /// Lc/Rc Lrs/Rrs Cs Ts Lsd/Rsd Lw/Rw Vhl/Vhr Vhc LFE2.
     public static func channelLocation(_ channelMap: Int) -> Int {
         func has(_ index: Int) -> Bool { (channelMap >> (15 - index)) & 1 == 1 }
         var location = 0
@@ -172,8 +168,7 @@ public enum EAC3 {
         return location
     }
 
-    /// Parses E-AC-3 (bsid 11...16) or an AC-3 core (bsid <= 10), as in Blu-ray 7.1 where
-    /// E-AC-3 dependent frames extend a 5.1 AC-3 frame.
+    /// Parses E-AC-3 (bsid 11...16) or AC-3 core (<= 10), including Blu-ray 7.1 dependent extension.
     static func parse(_ bytes: [UInt8], at offset: Int) -> SyncFrame? {
         guard offset + 6 <= bytes.count else { return nil }
         let prefix = bytes[offset..<(offset + 6)].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
@@ -277,16 +272,36 @@ public enum EAC3 {
         return Data(bytes: &size, count: 4) + Data("dec3".utf8) + payloadOrBox
     }
 
-    /// An ISO `ec-3` AudioSampleEntry containing `dec3`, for
-    /// `CMAudioFormatDescriptionCreateFromBigEndianSoundDescriptionData` (ISO flavor).
-    /// Returns nil for sample rates `dec3` cannot describe.
+    /// ISO `ec-3` sample entry with `dec3` for Core Media's big-endian sound description; nil for unsupported rates.
     public static func isoSampleEntry(dec3Payload: Data, sampleRate: Int) -> Data? {
-        guard [48_000, 44_100, 32_000].contains(sampleRate), dec3Payload.count >= 5 else { return nil }
+        guard dec3Payload.count >= 5 else { return nil }
+        return sampleEntry(type: "ec-3", box: dec3Box(dec3Payload), sampleRate: sampleRate)
+    }
+
+    /// ISO `ac-3` sample entry with `dac3`; Core Audio needs it for the speaker layout.
+    public static func ac3SampleEntry(accessUnit data: Data) -> Data? {
+        let bytes = [UInt8](data)
+        guard let frame = parse(bytes, at: 0), frame.isAC3, let sampleRate = frame.sampleRate else { return nil }
+        var writer = BitWriter()
+        writer.write(frame.fscod, bits: 2)
+        writer.write(frame.bsid, bits: 5)
+        writer.write(frame.bsmod, bits: 3)
+        writer.write(frame.acmod, bits: 3)
+        writer.write(frame.lfeon, bits: 1)
+        writer.write(Int(bytes[4] & 0x3F) >> 1, bits: 5)  // bit_rate_code
+        writer.write(0, bits: 5)  // reserved
+        let payload = writer.data
+        let box = Data([0, 0, 0, UInt8(8 + payload.count)]) + Data("dac3".utf8) + payload
+        return sampleEntry(type: "ac-3", box: box, sampleRate: sampleRate)
+    }
+
+    private static func sampleEntry(type: String, box: Data, sampleRate: Int) -> Data? {
+        guard [48_000, 44_100, 32_000].contains(sampleRate) else { return nil }
         var data = Data()
         func append32(_ value: UInt32) { withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) } }
         func append16(_ value: UInt16) { withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) } }
-        append32(UInt32(36 + dec3Payload.count + 8))
-        data.append(contentsOf: Array("ec-3".utf8))
+        append32(UInt32(36 + box.count))
+        data.append(contentsOf: Array(type.utf8))
         data.append(Data(repeating: 0, count: 6))  // reserved
         append16(1)  // data_reference_index
         append32(0)  // reserved
@@ -296,7 +311,7 @@ public enum EAC3 {
         append16(0)  // pre_defined
         append16(0)  // reserved
         append32(UInt32(sampleRate) << 16)
-        data.append(dec3Box(dec3Payload))
+        data.append(box)
         return data
     }
 }

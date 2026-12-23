@@ -15,8 +15,7 @@ enum DemuxError: LocalizedError {
     }
 }
 
-/// All format-context access goes through this actor; only the atomic I/O flag and deadline
-/// are accessible off-actor so tasks can interrupt it.
+/// All format-context access goes through this actor; only atomic I/O flag/deadline are off-actor.
 actor DemuxerActor {
     private struct Reference: Sendable {
         let demuxer: any MediaDemuxing
@@ -95,6 +94,7 @@ actor DemuxerActor {
                 await Task.yield()
             case .interrupted:
                 try Task.checkCancellation()
+                if !batch.isEmpty { return batch }
                 throw DemuxError.interrupted
             case .failed:
                 throw DemuxError.libavformat(code)
@@ -249,12 +249,14 @@ actor DecoderActor {
         autoreleasepool { decoder.drainVideoReorderWindow() }
     }
 
-    func decodeAudioPacket(withAllFrames packet: FFmpegDemuxerPacket) -> [FFmpegAudioFrame]? {
-        autoreleasepool { decoder.decodeAudioPacket(withAllFrames: packet) }
+    func decodeAudioPacket(withAllFrames packet: FFmpegDemuxerPacket, reducingLoudSounds: Bool) -> [FFmpegAudioFrame]? {
+        decoder.reducesLoudSounds = reducingLoudSounds
+        return autoreleasepool { decoder.decodeAudioPacket(withAllFrames: packet) }
     }
 
-    func decodeAudioPackets(_ packets: [FFmpegDemuxerPacket]) -> [FFmpegAudioFrame]? {
-        autoreleasepool { decoder.decodeAudioPackets(packets) }
+    func decodeAudioPackets(_ packets: [FFmpegDemuxerPacket], reducingLoudSounds: Bool) -> [FFmpegAudioFrame]? {
+        decoder.reducesLoudSounds = reducingLoudSounds
+        return autoreleasepool { decoder.decodeAudioPackets(packets) }
     }
 
     func flushMediaDecoder() {
@@ -304,8 +306,7 @@ actor DecoderActor {
         decoder.enhancementLayerEntry(for: packet)
     }
 
-    /// Parameter sets sent to the decoder since the seek began, so skipped access units only
-    /// repeat ones the decoder already has.
+    /// Parameter sets sent since seek began, so skipped AUs only repeat ones the decoder has.
     private var seekParameterSets = NSMutableSet()
 
     /// Starts tracking parameter sets for a seek that decodes from `anchor`.
@@ -314,8 +315,7 @@ actor DecoderActor {
         _ = decoder.isUnreferencedVideoPacket(anchor, knownParameterSets: seekParameterSets)
     }
 
-    /// Drops unreferenced packets showing before `cutoff` in decode order; kept packets add
-    /// their parameter sets.
+    /// Drops unreferenced packets shown before `cutoff`; kept packets add their parameter sets.
     func droppingUnreferenced(
         _ packets: [FFmpegDemuxerPacket], before cutoff: Double
     ) -> (kept: [FFmpegDemuxerPacket], dropped: Int) {

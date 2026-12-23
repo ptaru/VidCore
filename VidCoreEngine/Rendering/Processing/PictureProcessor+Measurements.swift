@@ -8,8 +8,7 @@ import os
 
 // MARK: - Adaptive Quality
 
-/// Steps built-in quality down while frames overrun the display budget; stays down until
-/// settings or drawn size change, so it never oscillates.
+/// Steps quality down after persistent overruns; stays down until settings/size change.
 struct AdaptiveQuality {
     private(set) var level = 0
     var overruns = 0
@@ -40,7 +39,6 @@ struct AdaptiveQuality {
 
 // MARK: - Frame Measurements
 
-/// Tracks directional luma changes from completed GPU samples.
 /// Sendable: all state is in `state`; samples arrive on completion threads.
 final class FadeDetector: @unchecked Sendable {
     struct State {
@@ -192,11 +190,9 @@ final class PeakDetector: @unchecked Sendable {
 
 // MARK: - Pass Timing
 
-/// Per-pass GPU timestamps through counter sample buffers sampled at encoder boundaries.
-/// Sendable: free buffers and calibration each have their own lock; neither is taken holding the other.
+/// Per-pass GPU timestamps at encoder boundaries. Sendable: `free` and `calibration` locks are never nested.
 final class PassTimer: @unchecked Sendable {
-    /// Sendable: `names` is filled while encoding on the render thread, then read only by the
-    /// completion handler once the command buffer has finished.
+    /// Sendable: `names` is filled on the render thread, then read only by the completion handler.
     final class Frame: @unchecked Sendable {
         let buffer: MTLCounterSampleBuffer
         var names: [String] = []

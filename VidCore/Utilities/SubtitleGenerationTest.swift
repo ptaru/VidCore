@@ -1,12 +1,8 @@
 import Foundation
 import VidCoreEngine
 
-/// `--subtitle-test <whole|around>`: generates subtitles from speech and prints one JSON line with timings.
-///
-/// Whole file: time to the first cue and to the end, with the video paused. Around the playhead: plays for a
-/// minute with a seek to the middle after 20 s, reporting how long cues took to appear after the start and
-/// after the seek. Settings come from the usual defaults, so `-speechSubtitleJobs 4` picks the job count;
-/// `-SubtitleTestKeepCache YES` keeps earlier results; `-SubtitleTestCues YES` adds the cues to the report.
+/// `--subtitle-test <whole|around>`: speech-subtitle timing JSON; whole pauses and times first cue/end, around plays
+/// a minute with a seek at 20 s. Options: `-speechSubtitleJobs`, `-SubtitleTestKeepCache`, `-SubtitleTestCues`.
 @MainActor
 enum SubtitleGenerationTest {
     static func run(_ viewModel: PlayerViewModel, schedule: SpeechSubtitleOptions.Schedule) async {

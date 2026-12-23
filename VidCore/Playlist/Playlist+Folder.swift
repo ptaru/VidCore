@@ -1,11 +1,10 @@
 import AppKit
 import VidCoreEngine
 
-/// "Play next in folder" on the Mac: the files beside a lone item, and asking for its folder.
+/// "Play next in folder" on Mac: sibling files beside a lone item and folder access.
 extension Playlist {
     // MARK: - Folder siblings
 
-    /// Adds the files beside `url` that follow it, once per folder, when it is the only item.
     func fillFromFolder(around url: URL) async {
         guard Preferences.playlistEndAction == .playNextInFolder, userItemCount <= 1 else { return }
         let folder = url.deletingLastPathComponent().standardizedFileURL
@@ -30,7 +29,20 @@ extension Playlist {
         appendFolderItems(siblings)
     }
 
-    /// Asks for read access to the folder of the current item, then adds its other files.
+    /// Restores skipped items once `folder` is granted; if current was missing, starts first recovered item.
+    func recoverMissing(in folder: URL) {
+        let missing = items.filter(\.isMissing)
+        let wasStopped = current?.isMissing == true
+        let recovered = missing.filter { FileManager.default.isReadableFile(atPath: $0.url.path) }
+        for item in recovered { update(item.id, isMissing: false) }
+        // Anything still unreadable under this folder is gone; elsewhere, another folder may help.
+        let root = folder.standardizedFileURL.path + "/"
+        folderNeedingAccess = missing.first { item in
+            !item.url.path.hasPrefix(root) && !recovered.contains { $0.id == item.id }
+        }?.url.deletingLastPathComponent()
+        if wasStopped, let first = recovered.first { play(first.id) }
+    }
+
     func requestFolderAccess(in window: NSWindow?) {
         guard let folder = folderNeedingAccess, let current else { return }
         let panel = NSOpenPanel()
@@ -45,6 +57,7 @@ extension Playlist {
             BookmarkManager.shared.saveBookmark(for: chosen)
             self.holdAccess(to: chosen)
             self.folderNeedingAccess = nil
+            self.recoverMissing(in: chosen)
             Task { await self.fillFromFolder(around: current.url) }
         }
         if let window { panel.beginSheetModal(for: window, completionHandler: handler) } else { panel.begin(completionHandler: handler) }

@@ -1,5 +1,4 @@
-// Clean-room DVD menu tests using synthetic IFO/NAV bytes derived from published DVD-Video
-// documentation; no disc fixtures exist, so fixtures are crafted in memory below.
+// Clean-room DVD menu tests: synthetic IFO/NAV bytes from published DVD-Video docs; no disc fixtures exist.
 #import <XCTest/XCTest.h>
 
 #import "../VidCoreEngine/Demuxing/DVDMenuEngine.h"
@@ -107,8 +106,7 @@ std::vector<uint8_t> buildNavSector(const std::vector<TestButton> &buttons, int 
 }
 
 std::vector<uint8_t> buildSpuData() {
-  // Minimal SPU packet our decoder accepts: 10x4 area at the origin,
-  // colour index 3, full alpha for index 3.
+  // Minimal SPU packet: 10x4 area at the origin, colour index 3, full alpha.
   std::vector<uint8_t> spu(31, 0);
   put16(spu, 0, 31); // total size
   put16(spu, 2, 8);  // command offset
@@ -443,7 +441,6 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   XCTAssertEqual(buttonNumberInDirection(hli, 3, Direction::Up), 1);
   // Geometric fallback: up from button 4 lands on button 2 above it.
   XCTAssertEqual(buttonNumberInDirection(hli, 4, Direction::Up), 2);
-  // Mouse selection.
   XCTAssertEqual(buttonNumberAtPoint(hli, 50, 70), 3);
   XCTAssertEqual(buttonNumberAtPoint(hli, 250, 20), 2);
   XCTAssertEqual(buttonNumberAtPoint(hli, 150, 200), 0);
@@ -532,9 +529,8 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
 }
 
 - (void)testButtonGeometryFromSpecLayout {
-  // A BTN_IT entry written out by hand from the published layout:
-  // colour 1, x 10..100, auto-action mode 1, y 300..400, up 2, down 3,
-  // left 4, right 5, then the 8-byte command.
+  // Hand-written BTN_IT from the spec layout: colour 1, x 10..100, auto-action 1, y 300..400, up 2, down 3,
+  // left 4, right 5.
   TestButton placeholder{0, 1, 0, 1, 0, 0, 0, 0, 1, false, rsmCommand()};
   auto sector = buildNavSector({placeholder}, 1, 1, 1, 1, 3);
   const uint8_t entry[10] = {0x40, 0xA0, 0x64, 0x52, 0xC1, 0x90, 0x02, 0x03, 0x04, 0x05};
@@ -589,8 +585,7 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   VmContext ctx;
   ctx.pgc = &pgc;
 
-  // Type 4 SetCLnk: G1 = G3 (register source in byte 3), then LinkNextPG
-  // if G1 == 4.
+  // Type 4 SetCLnk: G1 = G3 (register source in byte 3), then LinkNextPG if G1 == 4.
   {
     Vm vm;
     vm.gprm[3] = 4;
@@ -601,9 +596,7 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
     XCTAssertEqual(o.transfer.kind, TransferKind::SameDomainProgram);
     XCTAssertEqual(o.transfer.program, 2);
   }
-  // Type 5 CSetCLnk with a register set source: byte 3 is both the
-  // compare's left register and the set source; byte 2 is unused.
-  // If G3 == 5 then G2 += G3 and LinkTopPGC.
+  // Type 5 CSetCLnk: byte 3 is both compare and set source; byte 2 unused. If G3 == 5, G2 += G3 and LinkTopPGC.
   {
     Vm vm;
     vm.gprm[2] = 10;
@@ -630,8 +623,7 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
     XCTAssertEqual(vm.gprm[1], 300);
     XCTAssertFalse(o.hasTransfer);
   }
-  // Type 6 CSetLnk: set only when the compare holds (G3 == 2 is false),
-  // link always.
+  // Type 6 CSetLnk: set only when the compare holds (G3 == 2 is false); link always.
   {
     Vm vm;
     vm.gprm[3] = 8;
@@ -757,8 +749,7 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
 }
 
 - (void)testSyntheticDiscCallAndResume {
-  // The title PGC calls the VTSM root menu first; the menu's second
-  // button issues RSM, which must land back in the title.
+  // Title PGC calls the VTSM root menu; its second button issues RSM, which must land back in the title.
   auto disc = writeSyntheticDisc({callSsVtsmRoot()}, jumpVtsTt(1), rsmCommand());
   NSError *error = nil;
   DVDNavigation *nav = [[DVDNavigation alloc] initWithURL:disc.rootURL error:&error];
@@ -780,8 +771,7 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
 }
 
 - (void)testSyntheticDiscForceActionTimeout {
-  // foac_btnn = 1 with a 0.5 s button-selection window: the menu must
-  // activate button 1 by itself once the deadline passes.
+  // foac_btnn = 1 with a 0.5 s selection window: the menu must activate button 1 once the deadline passes.
   auto disc = writeSyntheticDisc({}, jumpVtsTt(1), rsmCommand(), 1, 45000);
   NSError *error = nil;
   DVDNavigation *nav = [[DVDNavigation alloc] initWithURL:disc.rootURL error:&error];
@@ -820,7 +810,6 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   [nav clickAtX:55.0 / 720.0 y:25.0 / 480.0];
   XCTAssertEqualObjects(nav.titleID, @"Title 1");
 
-  // Play to 42 s, call the menu, then RSM from its second button.
   [nav advanceToTime:42.0];
   [nav sendAction:HDMVMenuActionTopMenu];
   XCTAssertEqualObjects(nav.titleID, @"menu:1:0:3");
@@ -836,9 +825,8 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
 }
 
 - (void)testGoUpToFFFFResumesWhenAResumePointExists {
-  // Button 1 enters the title, whose pre-command calls the root menu back
-  // (saving a resume point). The menu's GoUp PGCN is 0xFFFF, so
-  // LinkGoUpPGC from button 2 returns to the title.
+  // Button 1's title pre-command calls the root menu back (saving a resume point); GoUp PGCN 0xFFFF resumes
+  // via button 2.
   auto disc = writeSyntheticDisc({callSsVtsmRoot()}, jumpVtsTt(1), linkGoUpPgc(), 0, 90000, 0,
                                  0xFFFF);
   NSError *error = nil;
@@ -939,7 +927,6 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   NSError *error = nil;
   DVDNavigation *nav = [[DVDNavigation alloc] initWithURL:disc.rootURL error:&error];
   XCTAssertNotNil(nav, @"%@", error);
-  // No chapter search from a menu.
   XCTAssertFalse([nav playChapter:1 operation:HDMVUserOperationChapterSearch]);
   [nav clickAtX:55.0 / 720.0 y:25.0 / 480.0];
   XCTAssertEqualObjects(nav.titleID, @"Title 1");
@@ -964,8 +951,7 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
 }
 
 - (void)testNavigatorHonoursMenuCallProhibition {
-  // The title PGC prohibits title and root menu calls (UOPs 10 and 11) and
-  // time/chapter search (UOP 5).
+  // Title PGC prohibits title/root menu calls (UOPs 10, 11) and time/chapter search (UOP 5).
   auto disc = writeSyntheticDisc({}, jumpVtsTt(1), rsmCommand(), 0, 90000, 0, 0,
                                  (1u << 10) | (1u << 11) | (1u << 5));
   NSError *error = nil;

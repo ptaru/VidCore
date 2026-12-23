@@ -52,7 +52,7 @@ bool registerType(const SoftwarePlanarFormat &layout, OSType type, bool full) {
   CVPixelFormatDescriptionRegisterDescriptionWithPixelFormatType((__bridge CFDictionaryRef)description, type);
   return true;
 }
-} // namespace
+}
 
 const SoftwarePlanarFormat *SoftwarePlanarFormat::forFrame(int format) {
   switch (format) {
@@ -84,9 +84,8 @@ OSType SoftwarePlanarFormat::registeredType(bool fullRange) const {
   return available[index][fullRange] ? type : 0;
 }
 
-// Only consumers needing conventional MSB-aligned planes pay for packing. Core Video offers
-// 16-bit video-range 422/444; where the deepest standard layout is 10-bit, round 12-bit
-// codes and saturate the upper endpoint.
+// Only standard-format consumers pay for packing; where the deepest standard layout is 10-bit, round/saturate
+// 12-bit codes.
 template<typename Sample>
 static void pack(CVPixelBufferRef source, CVPixelBufferRef target, int depth, bool narrow) {
   auto row = [](CVPixelBufferRef pixels, size_t plane, size_t y) {
@@ -97,8 +96,7 @@ static void pack(CVPixelBufferRef source, CVPixelBufferRef target, int depth, bo
     if (narrow) return std::min(1023, (value + 2) >> 2) << 6;
     return value << (sizeof(Sample) * 8 - depth);
   };
-  // Bands run concurrently: 4K pictures are tens of MB and consumers
-  // (VideoToolbox enhancement, neural input) wait for them.
+  // Bands run concurrently: 4K frames are tens of MB and consumers block on them.
   size_t lumaWidth = CVPixelBufferGetWidthOfPlane(source, 0);
   size_t lumaHeight = CVPixelBufferGetHeightOfPlane(source, 0);
   size_t chromaWidth = CVPixelBufferGetWidthOfPlane(source, 1);

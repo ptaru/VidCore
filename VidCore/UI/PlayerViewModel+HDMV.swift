@@ -3,7 +3,6 @@ import Foundation
 import Observation
 import VidCoreEngine
 
-/// What the disc's navigation currently offers, published to the UI after each update.
 struct DiscNavigationState: Equatable, Sendable {
     var isDVD = false
     var inMenu = false
@@ -12,7 +11,6 @@ struct DiscNavigationState: Equatable, Sendable {
     var popupMenuAvailable = false
     /// Actions the disc accepts right now (menu calls, Resume, Return, button moves).
     var available: Set<HDMVMenuAction> = []
-    /// Playback operations the disc currently allows.
     var allowed: Set<HDMVUserOperation> = []
 }
 
@@ -117,8 +115,8 @@ private actor DiscMenuSession {
     func notifyPlaybackFinished() { nav.notifyPlaybackFinished() }
 }
 
-/// Runs a disc's own navigation (Blu-ray HDMV or DVD) for a player. While it runs, the disc
-/// decides what plays; chapter, seek, track and angle controls go through it to follow or refuse.
+/// Runs disc navigation (Blu-ray HDMV or DVD); while it runs, the disc decides what plays and controls go
+/// through it to follow or refuse.
 @MainActor
 @Observable
 final class DiscMenuController {
@@ -140,7 +138,6 @@ final class DiscMenuController {
 
     // MARK: - Starting and stopping
 
-    /// Opens a disc into its own navigation, as a player would on insertion.
     func startIfSupported(for viewModel: PlayerViewModel) async -> Bool {
         guard task == nil, !viewModel.didCleanup else { return false }
         let folder = viewModel.url
@@ -159,8 +156,7 @@ final class DiscMenuController {
         return true
     }
 
-    /// Starts navigation from titles played directly, going straight to the disc's menu rather
-    /// than replaying First Play.
+    /// Starts navigation from titles played directly, going straight to the disc's menu rather than First Play.
     func start(for viewModel: PlayerViewModel) {
         launch(for: viewModel, openMenu: true)
     }
@@ -204,8 +200,8 @@ final class DiscMenuController {
         angle = 1
         task = Task { [weak self, weak viewModel] in
             guard let self, let viewModel else { return }
-            // Blu-ray starts at First Play; going straight to the top menu skips warnings, as a
-            // player's Menu button does. DVD navigation already opens at its menu.
+            // Blu-ray starts at First Play; opening top menu skips warnings as a player's Menu does; DVD
+            // already opens at its menu.
             if openMenu, await session.state().isDVD == false {
                 _ = await session.send(.topMenu)
             }
@@ -364,7 +360,6 @@ final class DiscMenuController {
         }
     }
 
-    /// Offers to continue the title last watched on this disc.
     func offerContinue(title id: String, at time: Double) {
         noticeTask?.cancel()
         let position = Duration.seconds(time).formatted(.time(pattern: .hourMinuteSecond))
@@ -460,8 +455,8 @@ final class DiscMenuController {
         if !(await session.playChapter(chapter, operation: operation)) { showRefusal() }
     }
 
-    /// Tells the disc about an audio/subtitle choice before switching; false (with a notice) if
-    /// refused. Tracks not on the disc, such as added files, need no permission.
+    /// Tells disc about audio/subtitle choice before switching; false with notice if refused. Tracks not on
+    /// disc need no permission.
     func approveTrack(streamIndex: Int?, audio: Bool, viewModel: PlayerViewModel) async -> Bool {
         guard let session else { return true }
         let pid: Int

@@ -1,7 +1,6 @@
 import Foundation
 
-/// A Dolby Vision decoder configuration record, as ISO BMFF and Matroska
-/// (`BlockAdditionMapping` extra data) carry it.
+/// Dolby Vision configuration record (ISO BMFF / Matroska `BlockAdditionMapping`).
 public struct DolbyVisionConfiguration: Equatable, Hashable, Sendable {
     public var versionMajor: Int
     public var versionMinor: Int
@@ -10,7 +9,7 @@ public struct DolbyVisionConfiguration: Equatable, Hashable, Sendable {
     public var rpuPresent: Bool
     public var enhancementLayerPresent: Bool
     public var baseLayerPresent: Bool
-    /// `dv_bl_signal_compatibility_id`: what the base layer decodes as on its own.
+    /// `dv_bl_signal_compatibility_id`: base layer's standalone decode mode.
     public var compatibilityID: Int
 
     public init(
@@ -46,7 +45,6 @@ public struct DolbyVisionConfiguration: Equatable, Hashable, Sendable {
         compatibilityID = Int(bytes[4] >> 4)
     }
 
-    /// Decodes the profile and level fields from bytes 2 and 3 of a record body.
     public static func profileAndLevel(profileByte: UInt8, levelByte: UInt8) -> (profile: Int, level: Int) {
         (Int(profileByte >> 1), Int(profileByte & 1) << 5 | Int(levelByte >> 3))
     }
@@ -106,8 +104,7 @@ public struct DolbyVisionConfiguration: Equatable, Hashable, Sendable {
         }
     }
 
-    /// The compatibility ID macOS presents a single-layer picture as Dolby Vision with, or nil:
-    /// profile 5, 8.1, 8.4, and profile 7 once its enhancement layer is folded into 8.1-style.
+    /// Compatibility ID macOS presents as Dolby Vision: profile 5, 8.1, 8.4, and folded profile 7; else nil.
     public static func systemCompatibilityID(profile: Int, compatibilityID: Int) -> Int? {
         switch (profile, compatibilityID) {
         case (5, 0), (7, 6), (8, 1): 1
@@ -116,8 +113,8 @@ public struct DolbyVisionConfiguration: Equatable, Hashable, Sendable {
         }
     }
 
-    /// Whether the system decoder handles the stream as Dolby Vision (`dvh1`) unaided:
-    /// a configuration it presents, with no enhancement layer to reconstruct.
+    /// Whether system decoder handles stream as Dolby Vision (`dvh1`) unaided (presentable config, no
+    /// enhancement layer).
     public var isSystemDecodable: Bool {
         !enhancementLayerPresent && profile != 7
             && Self.systemCompatibilityID(profile: profile, compatibilityID: compatibilityID) != nil

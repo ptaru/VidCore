@@ -1,7 +1,6 @@
 import Foundation
 
-/// Two reconstruction lanes. Speculation/bulk may occupy only one lane;
-/// adjacent demand retains a lane. Queued bulk work ages after eight grants.
+/// Two lanes: speculation/bulk may use only one, demand retains a lane; queued bulk work ages after eight grants.
 public actor MKVRefillScheduler {
     private struct Waiting {
         let key: String

@@ -3,54 +3,43 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Libavcodec side of a Matroska track parsed by `MKVDemuxer`: codec IDs, extradata layout,
-/// pixel formats, Dolby Vision records and decoder-only properties, matching libavformat's
-/// Matroska demuxer.
+/// Libavcodec side of a Matroska track: codec IDs, extradata, pixel formats, DoVi, decoder properties.
 @interface MatroskaCodecParameters : NSObject
 
 - (instancetype)init NS_UNAVAILABLE;
 
-/// `AVCodecID` for a Matroska CodecID, or 0 when unmapped. `bitDepth` selects the PCM sample
-/// format; `codecPrivate` carries the VfW/ACM header of `V_MS/VFW/FOURCC` or `A_MS/ACM` tracks.
+/// AVCodecID for a Matroska CodecID (0 unmapped); bitDepth selects PCM, codecPrivate carries VfW/ACM header.
 + (int)codecIDForMatroskaCodec:(NSString *)codecID
                      bitDepth:(int)bitDepth
                  codecPrivate:(nullable NSData *)codecPrivate;
 
-/// `avcodec_get_name`.
 + (NSString *)nameForCodecID:(int)codecID;
 
 /// The decoder libavcodec picks for the codec, or "unknown".
 + (NSString *)decoderNameForCodecID:(int)codecID;
 
-/// Extradata as libavcodec expects: CodecPrivate with ALAC's `alac` atom header added and the
-/// VfW/ACM header removed.
+/// Extradata as libavcodec expects: ALAC `alac` atom added, VfW/ACM header removed.
 + (nullable NSData *)extradataForMatroskaCodec:(NSString *)codecID
                                   codecPrivate:(nullable NSData *)codecPrivate;
 
-/// Planar YUV `AVPixelFormat` for bit depth and chroma format (0=4:0:0, 1=4:2:0, 2=4:2:2,
-/// 3=4:4:4), or AV_PIX_FMT_NONE.
+/// Planar YUV AVPixelFormat for bit depth/chroma (0=4:0:0, 1=4:2:0, 2=4:2:2, 3=4:4:4), or NONE.
 + (int)pixelFormatForBitDepth:(int)bitDepth chromaFormat:(int)chromaFormat;
 
-/// An `AVDOVIDecoderConfigurationRecord` from a `dvcC`/`dvvC` payload, or nil.
+/// AVDOVIDecoderConfigurationRecord from dvcC/dvvC payload, or nil.
 + (nullable NSData *)doviRecordFromConfiguration:(NSData *)configuration;
 
-/// Display transform libavformat derives from a Matroska Projection pose (degrees): roll
-/// rotates, yaw ±180° flips horizontally. NO for a pose that is not a 2D rotation or flip,
-/// which libavformat ignores too.
+/// Display transform from Matroska Projection pose (roll rotates, yaw ±180 flips); NO for unsupported poses.
 + (BOOL)displayTransformForProjectionYaw:(double)yaw
                                    pitch:(double)pitch
                                     roll:(double)roll
                                transform:(CGAffineTransform *)transform;
 
-/// Whether libavcodec's parser finds interlaced pictures in `packet` (its `field_order` as
-/// libavformat's probe reports it), or nil when the parser cannot tell.
+/// Whether libavcodec parser finds interlaced field order in `packet`, or nil if unknown.
 + (nullable NSNumber *)probeVideoInterlacedForCodecID:(int)codecID
                                             extradata:(nullable NSData *)extradata
                                                packet:(NSData *)packet;
 
-/// Parses and decodes first packets to learn what libavformat's probe reports (TrueHD's parser
-/// reports Atmos only after buffering from a major sync). Keys: `sampleRate`, `channels` (NSNumber,
-/// absent when unknown), `jointObjectCoding`, `dtsHDMasterAudio`, `trueHDAtmos` (NSNumber BOOL).
+/// Probes first packets like libavformat; keys: sampleRate, channels, jointObjectCoding, dtsHDMasterAudio, trueHDAtmos.
 + (NSDictionary<NSString *, NSNumber *> *)probeAudioCodecID:(int)codecID
                                                   extradata:(nullable NSData *)extradata
                                                  sampleRate:(int)sampleRate

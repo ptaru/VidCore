@@ -2,7 +2,6 @@ import AppKit
 import SwiftUI
 import VidCoreEngine
 
-/// Routes scroll and pinch events over the player to it before other views see them.
 struct TrackpadGestureMonitor: NSViewRepresentable {
     let onScroll: (NSEvent, Bool) -> Bool
     let onMagnify: (NSEvent, Bool) -> Bool
@@ -66,7 +65,6 @@ struct TrackpadGestureMonitor: NSViewRepresentable {
     }
 }
 
-/// Resizes the player window or toggles full screen for a trackpad pinch, per the chosen action.
 @MainActor
 final class TrackpadPinchController {
     private struct ResizeGesture {
@@ -177,7 +175,6 @@ final class TrackpadPinchController {
         }
     }
 
-    /// Scales the video area; a pinned sidebar beside it keeps its width.
     private func frame(for state: ResizeGesture, in window: NSWindow) -> NSRect? {
         let inset = state.trailingInset
         let start = state.startContentSize
@@ -524,7 +521,7 @@ struct HorizontalResizePointer: ViewModifier {
     }
 }
 
-/// Reports the height of the window's title bar area, including the tab bar while it is shown.
+/// Reads title bar height including the tab bar when shown.
 struct TitlebarHeightReader: NSViewRepresentable {
     @Binding var height: CGFloat
 

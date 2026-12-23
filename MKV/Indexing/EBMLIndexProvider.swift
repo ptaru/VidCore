@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import MediaReaderCore
 
 final class EBMLIndexProvider: @unchecked Sendable {
     @TaskLocal
@@ -29,8 +30,8 @@ final class EBMLIndexProvider: @unchecked Sendable {
     private var timecodeScale: UInt64 = 1_000_000
     private var durationSeconds: Double = 0
     private var segmentOffset: Int64 = 0
-    /// End of a known-size Segment's payload; scans starting inside never see its header, so bytes after it
-    /// would otherwise be parsed as top-level elements. Nil for unknown size.
+    /// Known-size Segment payload end (nil if unknown); scans starting inside need it to avoid parsing later
+    /// bytes as top-level.
     private var segmentDataEnd: Int64?
     private var trackBuilders: [Int: TrackBuilder] = [:]
     private var cachedHeaderClusterDescriptors: [ClusterDescriptor] = []
@@ -149,8 +150,8 @@ final class EBMLIndexProvider: @unchecked Sendable {
         }
     }
 
-    /// One awaited stage owns the reader/provider inputs at a time. Captured
-    /// context is restored on the dispatch worker before synchronous parsing.
+    /// One awaited stage owns the reader/provider inputs at a time; captured context is restored on the
+    /// dispatch worker.
     private func blockingWork<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
         let context = Self.activeContext
         return try await EBMLBlockingWorkerPool.shared.run(context: context, diagnosticsMode: MKVIndexingLog.mode) {
@@ -436,8 +437,8 @@ final class EBMLIndexProvider: @unchecked Sendable {
                 let stop = scanStop
                 let collected: (descriptors: [ClusterDescriptor], reachesEnd: Bool)
                 if canUseCachedCueRangeFastPath && (!reusingHeaderState || cachedHeaderLastClusterIndex == 0) {
-                    // Keep cue-derived context but consume each cluster before discovering the next; a descriptor-only
-                    // pass would seek ahead then return to the first payload.
+                    // Consume each cluster before discovering the next; a descriptor-only pass would seek
+                    // ahead then return to the first payload.
                     collected = try await parseCanonicalClustersForward(byteSource: byteSource,
                         startOffset: scanStart, stopAfter: stop, selectedTrackNumbers: selectedTrackNumbers())
                     parsedDuringDiscovery = true
@@ -724,6 +725,8 @@ final class EBMLIndexProvider: @unchecked Sendable {
                         MKVIndexingLog.emit(.cueFallback(reason: "cue.inline.parse.failed"))
                     }
                 case ID.cluster.rawValue:
+                    try await probePacketLayouts(clusterDataStart: reader.offset,
+                        end: isUnknownSize ? segmentEndLimit : dataEnd, byteSource: byteSource)
                     if firstClusterElementOffset == nil {
                         firstClusterElementOffset = reader.offset - Int64(sizeVINT.length) - Int64(idVINT.length)
                     }
@@ -883,10 +886,42 @@ final class EBMLIndexProvider: @unchecked Sendable {
                 samplesPerFrame: aacConfig?.coreSamplesPerFrame ?? builder.samplesPerFrame,
                 codec: builder.codec,
                 strippedHeader: builder.strippedHeader,
-                alacFrameLength: alacConfig?.frameLength
+                alacFrameLength: alacConfig?.frameLength,
+                flacBlockSize: builder.codec == "A_FLAC"
+                    ? builder.extradata.flatMap(MKVAudioFormatPolicy.flacFixedBlockSize) : nil,
+                pcmFrameBytes: builder.pcmFrameBytes,
+                packetGrid: alacConfig?.frameLength ?? builder.packetLayout.flatMap { $0.pcmFrames > 0 ? $0.pcmFrames : nil },
+                packetOrigin: builder.packetLayout?.origin ?? 0
             )
         }
         return result
+    }
+
+    /// Probes the PCM/ALAC packet grid once from the first cluster before publication, so every page uses the
+    /// same grid.
+    private func probePacketLayouts(clusterDataStart: Int64, end: Int64?, byteSource: MKVByteSource) async throws {
+        let numbers = Set(trackBuilders.filter {
+            $0.value.packetLayout == nil && ($0.value.codec == "A_ALAC" || $0.value.pcmFrameBytes != nil)
+        }.keys)
+        guard !numbers.isEmpty else { return }
+        let execution = sampleExecutionContext(trackInfo: makeTrackInfoByTrackNumber(selectedTrackNumbers: numbers))
+        var samples: [Int: [MKVSampleModel]] = [:]
+        _ = try await EBMLClusterExecutor(execution: execution).parseUnknownSizedClusterStreaming(
+            clusterDataStart: clusterDataStart, byteSource: byteSource, parentEnd: end) { track, sample in
+                if numbers.contains(track), samples[track, default: []].count < 9 { samples[track, default: []].append(sample) }
+            }
+        for number in numbers {
+            guard let builder = trackBuilders[number] else { continue }
+            // The last packet seen may be the track's short one.
+            let leading = (samples[number] ?? []).dropLast()
+            let stored = builder.strippedHeader?.count ?? 0
+            var frames = 0
+            if let bytes = builder.pcmFrameBytes, let first = leading.first?.size,
+               leading.allSatisfy({ $0.size == first }), (first + stored) % bytes == 0 {
+                frames = (first + stored) / bytes
+            }
+            builder.packetLayout = .init(origin: samples[number]?.first?.pts ?? 0, pcmFrames: frames)
+        }
     }
 
     private func parseClusterFast(
@@ -1054,8 +1089,8 @@ final class EBMLIndexProvider: @unchecked Sendable {
     }
 
     private var descriptorScanReachedEnd = false
-    /// One descriptor walk owns its byte window across source awaits; cluster payload parsing
-    /// completes before the next descriptor is consumed.
+    /// One descriptor walk owns its byte window across source awaits; cluster payload parsing completes
+    /// before the next descriptor.
     private final class ClusterDescriptorScan {
         let reader: EBMLStreamingRangeReader
         var segmentEndLimit: Int64?
@@ -1085,7 +1120,7 @@ final class EBMLIndexProvider: @unchecked Sendable {
     private func parseCanonicalClustersForward(byteSource: MKVByteSource, startOffset: Int64, stopAfter: Int64?,
                                               selectedTrackNumbers: Set<Int>?) async throws -> (descriptors: [ClusterDescriptor], reachesEnd: Bool) {
         let scan = try ClusterDescriptorScan(byteSource: byteSource, startOffset: startOffset, segmentDataEnd: segmentDataEnd)
-        let maxInFlight = max(1, byteSource.maxConcurrentClusterParses
+        let maxInFlight = max(1, byteSource.maxConcurrentRangeParses
             ?? (byteSource.preferredSequentialReadSize >= 256 * 1024 ? 6 : 1))
         let execution = sampleExecutionContext(
             trackInfo: makeTrackInfoByTrackNumber(selectedTrackNumbers: nil),

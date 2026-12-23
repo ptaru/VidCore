@@ -1,10 +1,34 @@
 import AppKit
+import MediaCore
 import SwiftUI
 import VidCoreEngine
+
+private struct AddOnFileActions: View {
+    let url: URL
+    let trash: () -> Void
+
+    var body: some View {
+        Button {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } label: {
+            Image(systemName: "magnifyingglass")
+        }
+        .buttonStyle(.borderless)
+        .help("Show in Finder")
+        .accessibilityLabel("Show in Finder")
+        Button(action: trash) {
+            Image(systemName: "trash")
+        }
+        .buttonStyle(.borderless)
+        .help("Move to Trash")
+        .accessibilityLabel("Move to Trash")
+    }
+}
 
 struct AddOnsSettingsView: View {
     @State private var store = ModelPackStore.shared
     @State private var confirmingRemoval: ModelPack?
+    @State private var confirmingUnlistedRemoval: UnlistedModelPack?
     @State private var confirmingTrash: NeuralModelInfo?
     @State private var models: [NeuralModelInfo] = []
     @State private var shaders: [UserShaderInfo] = []
@@ -14,6 +38,11 @@ struct AddOnsSettingsView: View {
     private var bundledModels: [NeuralModelInfo] { models.filter(\.isBundled) }
     private var userModels: [NeuralModelInfo] {
         models.filter { !$0.isBundled && !store.owns($0.name, in: .models) }
+    }
+    @State private var stemModels: [StemModelInfo] = []
+    @State private var confirmingStemTrash: StemModelInfo?
+    private var userStemModels: [StemModelInfo] {
+        stemModels.filter { !store.owns($0.name, in: .models) }
     }
     private var bundledShaders: [UserShaderInfo] {
         shaders.filter { UserShaderLibrary.bundledShaderNames.contains($0.name) }
@@ -39,6 +68,23 @@ struct AddOnsSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            if !store.isLoadingManifest, !store.unlisted.isEmpty {
+                Section {
+                    ForEach(store.unlisted) { pack in
+                        HStack(spacing: 12) {
+                            Text(pack.title)
+                            Spacer()
+                            Button("Remove") { confirmingUnlistedRemoval = pack }
+                        }
+                    }
+                } header: {
+                    Text("Other Installed Add-ons")
+                } footer: {
+                    Text("Installed add-ons that aren’t in the download list.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Section("Bundled Models") {
                 if bundledModels.isEmpty {
                     Text("No bundled models.").foregroundStyle(.secondary)
@@ -49,11 +95,14 @@ struct AddOnsSettingsView: View {
             }
 
             Section {
-                if userModels.isEmpty {
+                if userModels.isEmpty && userStemModels.isEmpty {
                     Text("No models of your own yet.").foregroundStyle(.secondary)
                 }
                 ForEach(userModels) { info in
                     modelRow(info, isUserModel: true)
+                }
+                ForEach(userStemModels) { info in
+                    stemModelRow(info)
                 }
                 if let trashError {
                     Text(trashError).font(.caption).foregroundStyle(.red)
@@ -61,7 +110,7 @@ struct AddOnsSettingsView: View {
             } header: {
                 Text("Your Models")
             } footer: {
-                Text("Drop .mlpackage, .mlmodelc or .mlmodel files into the Models folder. Place a matching .metal file beside a model to pair a companion shader.")
+                Text("Drop .mlpackage, .mlmodelc or .mlmodel files into the Models folder. Place a matching .metal file beside a model to pair a companion shader. A model with a matching .stems.json manifest separates stems for Karaoke in Audio settings.")
                     .foregroundStyle(.secondary)
             }
 
@@ -123,6 +172,15 @@ struct AddOnsSettingsView: View {
                  : "Windows already using it keep it until they close.")
         }
         .confirmationDialog(
+            "Move \(confirmingStemTrash?.displayName ?? "model") to the Trash?",
+            isPresented: Binding(get: { confirmingStemTrash != nil }, set: { if !$0 { confirmingStemTrash = nil } }),
+            presenting: confirmingStemTrash
+        ) { info in
+            Button("Move to Trash", role: .destructive) { trash(info) }
+        } message: { _ in
+            Text("Its .stems.json manifest goes to the Trash too. Windows already using it keep it until they close.")
+        }
+        .confirmationDialog(
             "Move \(confirmingShaderTrash?.name ?? "shader") to the Trash?",
             isPresented: Binding(get: { confirmingShaderTrash != nil }, set: { if !$0 { confirmingShaderTrash = nil } }),
             presenting: confirmingShaderTrash
@@ -140,10 +198,21 @@ struct AddOnsSettingsView: View {
         } message: { _ in
             Text("Its files are deleted. Windows already using it keep it until they close. You can download it again later.")
         }
+        .confirmationDialog(
+            "Remove \(confirmingUnlistedRemoval?.title ?? "pack")?",
+            isPresented: Binding(
+                get: { confirmingUnlistedRemoval != nil }, set: { if !$0 { confirmingUnlistedRemoval = nil } }),
+            presenting: confirmingUnlistedRemoval
+        ) { pack in
+            Button("Remove", role: .destructive) { store.remove(id: pack.id) }
+        } message: { _ in
+            Text("Its files are deleted. It isn’t in the download list, so you might not be able to download it again.")
+        }
     }
 
     private func reloadModels() async {
         models = await Self.scanModels()
+        stemModels = await StemPreferences.scan()
         shaders = await Self.scanShaders()
     }
 
@@ -175,23 +244,9 @@ struct AddOnsSettingsView: View {
             }
             Spacer()
             if isUserShader {
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting(
-                        [UserShaderLibrary.directory.appendingPathComponent(info.name)])
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                }
-                .buttonStyle(.borderless)
-                .help("Show in Finder")
-                .accessibilityLabel("Show in Finder")
-                Button {
+                AddOnFileActions(url: UserShaderLibrary.directory.appendingPathComponent(info.name)) {
                     confirmingShaderTrash = info
-                } label: {
-                    Image(systemName: "trash")
                 }
-                .buttonStyle(.borderless)
-                .help("Move to Trash")
-                .accessibilityLabel("Move to Trash")
             }
         }
     }
@@ -207,6 +262,35 @@ struct AddOnsSettingsView: View {
             Task { @MainActor in
                 trashError = error.map { "Couldn’t move \(info.displayName) to the Trash: \($0.localizedDescription)" }
                 await reloadModels()
+            }
+        }
+    }
+
+    private func trash(_ info: StemModelInfo) {
+        NSWorkspace.shared.recycle([info.url, info.manifestURL]) { _, error in
+            Task { @MainActor in
+                trashError = error.map { "Couldn’t move \(info.displayName) to the Trash: \($0.localizedDescription)" }
+                await reloadModels()
+            }
+        }
+    }
+
+    private func stemModelRow(_ info: StemModelInfo) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(info.displayName)
+                if let problem = info.problem {
+                    Text(problem).font(.caption).foregroundStyle(.orange)
+                } else if info.name != info.displayName {
+                    Text(info.name).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Label("Stems", systemImage: "waveform")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            AddOnFileActions(url: info.url) {
+                confirmingStemTrash = info
             }
         }
     }
@@ -228,22 +312,9 @@ struct AddOnsSettingsView: View {
                     .foregroundStyle(.secondary)
             }
             if isUserModel {
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([info.url])
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                }
-                .buttonStyle(.borderless)
-                .help("Show in Finder")
-                .accessibilityLabel("Show in Finder")
-                Button {
+                AddOnFileActions(url: info.url) {
                     confirmingTrash = info
-                } label: {
-                    Image(systemName: "trash")
                 }
-                .buttonStyle(.borderless)
-                .help("Move to Trash")
-                .accessibilityLabel("Move to Trash")
             }
         }
     }
@@ -280,8 +351,13 @@ struct AddOnsSettingsView: View {
                 Text(pack.summary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let stems = pack.stemsTitle {
+                    Text(stems)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 HStack(spacing: 4) {
-                    Text(pack.destination == .shaders ? "Shader" : "Model")
+                    Text(pack.typeTitle)
                     Text("·")
                     Text(ByteCountFormatter.string(fromByteCount: pack.size, countStyle: .file))
                     Text("·")
@@ -291,7 +367,7 @@ struct AddOnsSettingsView: View {
                 }
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-                if !pack.isCompatible, let minimum = pack.minimumAppVersion {
+                if !pack.isCompatible, let minimum = pack.minimumAppVersionTitle {
                     Text(store.isInstalled(pack)
                          ? "VidCore \(minimum) or later is needed for the latest version."
                          : "Requires VidCore \(minimum) or later.")
@@ -331,6 +407,12 @@ struct AddOnsSettingsView: View {
                 ProgressView().controlSize(.small)
                 Text("Installing…").font(.callout).foregroundStyle(.secondary)
             }
+        case .preparing:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Preparing…").font(.callout).foregroundStyle(.secondary)
+            }
+            .help("Compiling the model for this device so it starts at once when first used")
         case .idle, .failed:
             if store.isInstalled(pack) {
                 HStack(spacing: 8) {

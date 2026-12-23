@@ -14,8 +14,7 @@ extension VideoPresentationTarget {
         }
     }
 
-    /// Direct samples need no task; prepared samples own a cancellable request shared with
-    /// any other consumer of this frame's reconstruction.
+    /// Prepared samples own a cancellable request shared with other consumers of this frame's reconstruction.
     func nativeSample(
         _ frame: VideoFrame, immediately: Bool, orientation: VideoPixelOrientation?,
         pip: PictureInPictureSnapshot?

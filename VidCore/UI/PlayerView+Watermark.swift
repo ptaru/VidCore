@@ -3,58 +3,38 @@ import VidCoreEngine
 
 extension PlayerView {
     func watermarkProgressNotice(_ progress: Double) -> some View {
-        HStack(spacing: 8) {
-            ProgressView(value: progress)
-                .progressViewStyle(.circular)
-                .controlSize(.small)
-            Text("Removing watermark… \(Int((progress * 100).rounded()))%")
-                .font(.caption.weight(.medium))
-                .monospacedDigit()
-            Button {
-                viewModel.player.cancelWatermarkEstimation()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
+        PlayerNoticePill {
+            HStack(spacing: 8) {
+                ProgressView(value: progress)
+                    .progressViewStyle(.circular)
+                    .controlSize(.small)
+                Text("Removing watermark… \(Int((progress * 100).rounded()))%")
+                    .font(.caption.weight(.medium))
+                    .monospacedDigit()
+                PlayerNoticeDismissButton(label: "Cancel") {
+                    viewModel.player.cancelWatermarkEstimation()
+                }
             }
-            .buttonStyle(.borderless)
-            .help("Cancel watermark estimation")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .playbackControlBackground(in: Capsule())
     }
 
     func watermarkErrorNotice(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.yellow)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Couldn't remove the watermark")
-                    .font(.caption.weight(.semibold))
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+        PlayerNoticePill {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.yellow)
+                PlayerNoticeText(title: "Couldn't remove the watermark", detail: message)
+                Button("Try Again") {
+                    viewModel.player.watermarkError = nil
+                    viewModel.player.isSelectingWatermarkRegion = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                PlayerNoticeDismissButton(label: "Dismiss") {
+                    viewModel.player.watermarkError = nil
+                }
             }
-            Button("Try Again") {
-                viewModel.player.watermarkError = nil
-                viewModel.player.isSelectingWatermarkRegion = true
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            Button {
-                viewModel.player.watermarkError = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
-            }
-            .buttonStyle(.borderless)
-            .help("Dismiss")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .playbackControlBackground(in: Capsule())
-        .frame(maxWidth: 420)
     }
 
     var watermarkSelectionOverlay: some View {
@@ -123,7 +103,7 @@ extension PlayerView {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(.regularMaterial, in: Capsule())
+                .playbackControlBackground(in: Capsule())
                 .padding(.top, max(titlebarHeight + 8, 16))
                 .frame(maxWidth: .infinity, alignment: .top)
             }

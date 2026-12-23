@@ -1,5 +1,4 @@
-// Kernels of the picture-processing chain: separable resampling (optionally linear light),
-// sharpening, dynamic HDR peak histogram, chroma merge for plane hooks and black-bar maxima.
+// Picture-processing kernels: separable resampling, sharpening, peak histogram, chroma merge, bar measurement.
 
 #include <metal_stdlib>
 using namespace metal;
@@ -49,8 +48,7 @@ static float3 linearToSignal(float3 v) {
 
 // MARK: - Separable Resampling
 
-/// One axis of a separable resample. `positions[i]` holds output sample i's first tap and
-/// the source sample before its centre; `weights` holds `taps` normalized weights per sample.
+/// Separable resample axis; `positions[i]` gives first tap and pre-centre source, `weights[taps]` normalized.
 kernel void resampleAxis(
     texture2d<float, access::read> source [[texture(0)]],
     texture2d<float, access::write> destination [[texture(1)]],
@@ -96,8 +94,8 @@ kernel void resampleAxis(
 
 // MARK: - Dynamic Peak Detection
 
-/// Histogram of max(R, G, B) of a PQ signal over every `stride`-th pixel each way into
-/// `histogram` (VIDEO_PEAK_HISTOGRAM_BINS counters); requires exactly that many threads/group.
+/// Histogram of PQ max(R,G,B) over every `stride`-th pixel each way; requires exactly
+/// VIDEO_PEAK_HISTOGRAM_BINS threads per threadgroup.
 kernel void measurePeak(
     texture2d<float, access::read> source [[texture(0)]],
     device atomic_uint *histogram [[buffer(0)]],
@@ -199,8 +197,7 @@ kernel void scaleJinc(
 
 // MARK: - Sharpening
 
-/// AMD FidelityFX contrast-adaptive sharpening on R'G'B': weight falls with local contrast,
-/// so edges sharpen without halos and flat areas don't gain noise.
+/// AMD FidelityFX CAS on R'G'B': weight falls with local contrast, avoiding halos and noise.
 kernel void sharpenCAS(
     texture2d<float> source [[texture(0)]],
     texture2d<float, access::write> output [[texture(1)]],
@@ -229,8 +226,7 @@ static inline float3 fetchClamped(texture2d<float> source, int2 coord, int2 limi
     return source.read(uint2(clamp(coord, int2(0), limit))).rgb;
 }
 
-/// Edge-aware sharpening (AdaptiveSharpen-style): local gradient and neighbourhood bounds
-/// sharpen medium-contrast detail while flat areas and hard edges avoid noise and ringing.
+/// Edge-aware sharpening: gradient and neighbourhood bounds sharpen detail without noise/ringing.
 kernel void sharpenAdaptive(
     texture2d<float> source [[texture(0)]],
     texture2d<float, access::write> output [[texture(1)]],
@@ -279,7 +275,7 @@ kernel void sharpenAdaptive(
     output.write(float4(saturate(c11 + delta), 1.0), gid);
 }
 
-/// Samples a 16×16 luma grid and writes its mean to `meanOut[0]` for fade detection.
+/// 16×16 luma grid mean into `meanOut[0]` for fade detection.
 kernel void measureLumaMean(
     texture2d<float> luma [[texture(0)]],
     device float *meanOut [[buffer(0)]],
@@ -302,8 +298,7 @@ kernel void measureLumaMean(
 
 // MARK: - Black Bars
 
-/// Lit fraction along each row (first `height` threads) and column (rest), sampling every
-/// `stride`-th pixel, for black-bar detection.
+/// Lit fraction per row (first `height` threads) and column (rest), every `stride`-th pixel.
 kernel void measureBars(
     texture2d<float> luma [[texture(0)]],
     device float *maxima [[buffer(0)]],
@@ -334,8 +329,8 @@ kernel void measureBars(
 
 // MARK: - Plane Hooks
 
-/// Interleaves separate Cb and Cr planes, so chroma hooks see one two-channel texture.
-/// `scale` brings low-aligned high-depth samples to the MSB-aligned range hooks expect.
+/// Interleaves Cb/Cr so chroma hooks see one two-channel texture; `scale` lifts low-aligned
+/// high-depth samples to the MSB-aligned range hooks expect.
 kernel void mergeChroma(
     texture2d<float> cb [[texture(0)]],
     texture2d<float> cr [[texture(1)]],
@@ -364,8 +359,7 @@ kernel void scalePlane(
 
 // MARK: - Translucent Watermark Removal
 
-/// Pass 1: Inverts a static alpha-blended watermark into an ROI-sized scratch texture.
-/// `matte` holds (alpha, edgeRibbon, shapeM, 0) at ROI resolution.
+/// Pass 1: inverts a static alpha-blended watermark into scratch; `matte` is (alpha, edgeRibbon, shapeM, 0).
 kernel void removeWatermark(
     texture2d<float, access::read> picture [[texture(0)]],
     texture2d<float, access::sample> matte [[texture(1)]],
@@ -401,8 +395,7 @@ kernel void removeWatermark(
     scratch.write(float4(rgb, pixel.a), gid);
 }
 
-/// Pass 2: Applies a 5x5 outline-only bilateral cleanup on the 1–2 px stroke ribbon,
-/// writing the refined ROI back into `picture`.
+/// Pass 2: 5x5 outline-only bilateral cleanup on the 1–2 px ribbon, written back to `picture`.
 kernel void refineWatermark(
     texture2d<float, access::read> scratch [[texture(0)]],
     texture2d<float, access::sample> matte [[texture(1)]],

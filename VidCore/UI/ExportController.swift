@@ -68,9 +68,8 @@ final class ExportController {
         baseVideoInfo = viewModel.player.videoInfo
     }
 
-    /// Configures a Save: trimmed span, every track, source container. When `copies`, video is
-    /// stream-copied from the keyframe at/before trim start with rotation/flips as display matrix;
-    /// otherwise export options open, set to re-encode with the window's picture.
+    /// Configures Save: trimmed span, all tracks, source container. `copies` stream-copies from the keyframe
+    /// at/before trim start with rotation/flips; else export opens to re-encode.
     func configureForSaving(
         copies: Bool,
         onStarted: @escaping () -> Void,
@@ -121,7 +120,7 @@ final class ExportController {
         settings.processingContext(for: source, geometry: effectiveDisplayGeometry)
     }
 
-    /// Valid range choices for the current source, container and codec; empty when only SDR is possible.
+    /// Empty when only SDR is possible.
     var dynamicRanges: [ExportDynamicRange] {
         guard let source else { return [] }
         return settings.dynamicRanges(for: source)

@@ -1,6 +1,5 @@
-// DVD menu navigation: a shadow VM on DVDMenuEngine (clean-room; see
-// docs/clean-room-dvd-navigation.md). SPU packet assembly, decoding and
-// highlight-overlay rendering below are this project's own code.
+// DVD menu navigation: clean-room shadow VM on DVDMenuEngine (docs/clean-room-dvd-navigation.md); SPU/overlay
+// code is ours.
 
 #import "DVDNavigation.h"
 #import "DVDMenuEngine.h"
@@ -104,7 +103,7 @@ void decodeSPUField(const uint8_t *spu, size_t spuSize, uint16_t startOff, uint1
   }
 }
 
-} // namespace
+}
 
 @interface DVDNavigation ()
 @property(nonatomic, readwrite, nullable) NSString *titleID;
@@ -136,7 +135,6 @@ void decodeSPUField(const uint8_t *spu, size_t spuSize, uint16_t startOff, uint1
   BOOL _finishingTitle;
   int32_t _finishingTitleNum;
 
-  // Raw SPU packet assembly & decoded 2-bit indices
   std::vector<uint8_t> _spuBuffer;
   int _spuExpectedSize;
   std::vector<uint8_t> _spuIndices;
@@ -182,8 +180,7 @@ void decodeSPUField(const uint8_t *spu, size_t spuSize, uint16_t startOff, uint1
       if (self.titleID && _hasSPU)
         break;
     } else if (_engine->isTitleDomain()) {
-      // Skipping First Play titles is internal, ignoring user-operation prohibitions
-      // that usually cover warning screens.
+      // Skipping First Play ignores user-op prohibitions, which usually cover warning screens.
       if (_engine->menuCallTitle(false) || _engine->menuCallRoot(false)) {
         continue;
       }
@@ -544,8 +541,7 @@ void decodeSPUField(const uint8_t *spu, size_t spuSize, uint16_t startOff, uint1
         }
         _finishingTitle = NO;
         NSString *nextID = [NSString stringWithFormat:@"Title %d", titleNum];
-        // Re-entering the playing title (chapter search, JumpTT to itself)
-        // always seeks, even to 0; a new title only when it starts later.
+        // Re-entering playing title always seeks (even 0); new title only if it starts later.
         BOOL sameTitle = [nextID isEqualToString:self.titleID];
         if (event.isResume || sameTitle || (partNum > 1 && event.elapsed90k > 0)) {
           self.seekTime = static_cast<double>(event.elapsed90k) / 90000.0;

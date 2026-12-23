@@ -26,11 +26,11 @@ struct PlaylistFileCommands: View {
     }
 }
 
-/// View menu items: show the sidebar, move between items, shuffle and repeat.
 struct PlaylistMenuItems: View {
     let viewModel: PlayerViewModel?
 
     private var playlist: Playlist? { viewModel?.playlist }
+    private var isMusic: Bool { viewModel?.isAudioOnly == true }
 
     var body: some View {
         Button(playlist?.isSidebarVisible == true ? "Hide Playlist" : "Show Playlist") {
@@ -39,10 +39,10 @@ struct PlaylistMenuItems: View {
         .keyboardShortcut("l", modifiers: .command)
         .disabled(playlist == nil)
 
-        Button("Next Item") { viewModel?.nextItem() }
+        Button(isMusic ? "Next Track" : "Next Item") { viewModel?.nextItem() }
             .keyboardShortcut(.rightArrow, modifiers: [.shift, .command])
             .disabled(playlist?.hasNext != true)
-        Button("Previous Item") { viewModel?.previousItem() }
+        Button(isMusic ? "Previous Track" : "Previous Item") { viewModel?.previousItem() }
             .keyboardShortcut(.leftArrow, modifiers: [.shift, .command])
             .disabled(playlist?.isActive != true)
 
@@ -74,12 +74,12 @@ struct PlaylistMenuItems: View {
 
 @MainActor
 enum PlaylistActions {
-    /// Chooses files to start a playlist with, showing the sidebar even for one file.
+    /// Opens playlist chooser, showing sidebar even for one file.
     static func newPlaylist() {
         PlayerWindows.shared.openEmptyPlaylist()
     }
 
-    /// Saves as extended M3U8 with VidCore's bookmark lines.
+    /// Saves extended M3U8 with VidCore bookmark lines.
     static func save(_ playlist: Playlist, in window: NSWindow?) {
         let panel = NSSavePanel()
         panel.title = "Save Playlist"

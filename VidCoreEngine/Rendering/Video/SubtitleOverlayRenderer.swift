@@ -6,8 +6,6 @@ import UIKit
 import CoreGraphics
 import Foundation
 
-/// Rasterises subtitle frames and appearance into a transparent RGBA CGImage, shared by
-/// screenshots and the PiP compositor.
 enum SubtitleOverlayRenderer {
     static func render(
         subtitles: [(SubtitleFrame, SubtitleAppearance)], width: Int, height: Int

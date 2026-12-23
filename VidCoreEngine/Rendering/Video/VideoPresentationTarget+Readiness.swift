@@ -1,9 +1,8 @@
 import AVFoundation
 
 extension VideoPresentationTarget {
-    /// Suspends until `renderer` wants more media data or `timeout` passes, so a full renderer
-    /// costs one wakeup per readiness change rather than polling. Main actor only; readiness,
-    /// timeout and cancellation race through `NativeReadinessWait`, which resumes once.
+    /// Suspends until `renderer` wants more data or `timeout` passes, avoiding polling. Main actor only;
+    /// readiness, timeout and cancellation race through `NativeReadinessWait`, which resumes once.
     func waitForRenderer(
         _ renderer: AVSampleBufferVideoRenderer, watchesReadiness: Bool, timeout: Double
     ) async {
@@ -38,8 +37,8 @@ extension VideoPresentationTarget {
     }
 }
 
-/// One wait for system renderer readiness. Main actor only; `finish` resumes the
-/// continuation once, whichever of readiness, timeout or cancellation comes first.
+/// One system-renderer readiness wait (main actor); `finish` resumes once whichever of readiness, timeout or
+/// cancellation comes first.
 @MainActor
 private final class NativeReadinessWait {
     var continuation: CheckedContinuation<Void, Never>?

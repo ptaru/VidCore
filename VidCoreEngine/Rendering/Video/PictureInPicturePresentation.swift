@@ -3,8 +3,8 @@ import CoreVideo
 import Foundation
 import os
 
-/// Marks pixel buffers produced by the PiP compositor so `VideoPresentationTarget` wraps them
-/// as direct BGRA samples without treating a Dolby Vision source as needing native RPU presentation.
+/// Marks PiP-composited buffers so `VideoPresentationTarget` treats them as direct BGRA samples, not Dolby
+/// Vision needing native RPU presentation.
 enum PictureInPictureComposition {
     static var markerKey: CFString { "uk.tarun.vidcore.pictureInPictureComposed" as CFString }
 }
@@ -15,8 +15,7 @@ extension VideoFrame {
     }
 }
 
-/// Everything the compositor needs for one frame, collected on the main actor while player and
-/// target state are current, then handed to the compositor off the main actor.
+/// Per-frame compositor input collected on the main actor, then handed to the compositor off it.
 struct PictureInPictureSnapshot: Sendable {
     let geometry: VideoDisplayGeometry
     let picture: VideoPictureAdjustments
@@ -24,7 +23,6 @@ struct PictureInPictureSnapshot: Sendable {
     let info: VideoInfo
     let outputSize: SIMD2<Int>
     let frameBudget: Double
-    /// HDR and Dolby Vision sources are tone mapped into the SDR PiP sample buffer.
     let toneMapsToSDR: Bool
     let subtitleRequest: SubtitleRenderRequest?
 }
@@ -36,28 +34,24 @@ func pictureInPictureSubtitleRequest(
     guard player.selectedSubtitleTrackIndex >= 0 || player.selectedSecondarySubtitleTrackIndex >= 0 else {
         return nil
     }
-    // Keep the composed BGRA sample path for the whole time a subtitle track is selected,
-    // even between cues, so the system sample layer never alternates formats per cue.
+    // Keep the composed BGRA path for the whole time a subtitle track is selected, even between cues, so the
+    // layer never alternates formats.
     let layers = player.subtitleLayers(at: time)
     return SubtitleRenderRequest(layers: layers, time: time, size: size, scale: 1, info: player.videoInfo)
 }
 
-/// Owns the player reference and GPU compositor used only while PiP is active (never inline); main actor.
 @MainActor
 final class PictureInPicturePresentation {
     private weak var player: MediaPlayer?
     let compositor: PictureInPictureCompositor
-    /// Black-bar crop aspect reported by the compositor's engine; shared back so the next
-    /// frame's canvas and subtitle layout use the cropped aspect.
+    /// Crop aspect reported by the compositor engine, used by the next frame's canvas and subtitle layout.
     private let cropAspect: OSAllocatedUnfairLock<Double>
     private var lastLayoutCropAspect = 1.0
     private var lastLayoutComposed = false
-    /// Set by the first PiP frame that needs composing for its own sake (interlaced or already
-    /// deinterlaced) and kept until PiP closes or a new file loads: a soft-telecined stream mixes
-    /// progressive and interlaced pictures, and alternating raw and composed samples flickers.
+    /// Kept until PiP closes or a new file loads once a frame needs composing (interlaced or already
+    /// deinterlaced); alternating raw/composed samples flickers on soft telecine.
     private var composesEveryFrame = false
-    /// Cadence history for composed frames, so deinterlacing holds across a mixed stream
-    /// rather than toggling per frame.
+    /// Cadence history for composed frames, so deinterlacing holds across a mixed stream.
     private var deinterlacer = DeinterlaceSequencer()
 
     init() {
@@ -86,16 +80,15 @@ final class PictureInPicturePresentation {
         }
     }
 
-    /// Whether PiP frames use the composed full-canvas sample (processed, oriented or
-    /// cropped) rather than the raw layer's own geometry and cropping.
+    /// Whether PiP frames use the composed full-canvas sample rather than the raw layer's geometry and cropping.
     func usesComposedCanvas(_ picture: VideoPictureAdjustments, _ geometry: VideoDisplayGeometry) -> Bool {
         !Self.isRawGeometry(geometry) || !Self.isRawPicture(picture)
     }
 
     var cropAspectValue: Double { cropAspect.withLock { $0 } }
 
-    /// Returns true once after the compositor's crop aspect or raw/composed path changes, so the
-    /// target can refit the layer and native viewport before sizing the next frame.
+    /// Returns true once after crop aspect or raw/composed path changes, so the target can refit before
+    /// sizing the next frame.
     func consumeLayoutChange(
         _ picture: VideoPictureAdjustments, _ geometry: VideoDisplayGeometry
     ) -> Bool {
@@ -122,8 +115,7 @@ final class PictureInPicturePresentation {
         return picture == baseline && picture.deinterlace.mode != .forced
     }
 
-    /// Returns nil when the raw system sample path already shows everything needed, so neutral
-    /// PiP playback keeps the direct decoded path with no extra GPU work.
+    /// Returns nil when the raw system sample path suffices, keeping neutral PiP playback free of extra GPU work.
     func snapshot(
         for frame: VideoFrame,
         geometry: VideoDisplayGeometry,
@@ -144,8 +136,8 @@ final class PictureInPicturePresentation {
         let aspect = baseAspect.isFinite && baseAspect > 0 && crop.isFinite && crop > 0
             ? baseAspect * crop : 16.0 / 9.0
         let outputSize = Self.outputSize(aspect: aspect, info: info)
-        // `subtitleLayers(at:)` expects the playback clock time and applies the audio delay
-        // itself; a frame's source PTS appears when the clock reaches PTS - audioDelay.
+        // `subtitleLayers(at:)` expects playback clock time and applies audioDelay itself; a frame's source
+        // PTS shows when the clock reaches PTS - audioDelay.
         let subtitleRequest = pictureInPictureSubtitleRequest(
             for: player, at: frame.sourcePresentationTime - player.audioDelay,
             size: CGSize(width: outputSize.x, height: outputSize.y)
@@ -175,12 +167,12 @@ final class PictureInPicturePresentation {
         return deinterlacer.spatialPicture(for: frame, frameRate: snapshot.info.frameRate)
     }
 
-    /// The longest side of a composed PiP sample: above any PiP window size, so the system's
-    /// scaler performs the final reduction as on the raw path.
+    /// Longest side of a composed PiP sample, above any PiP window size, so the system scaler performs the
+    /// final reduction.
     static let maximumOutputDimension = 1920.0
 
-    /// The composed sample at source resolution bounded by `maximumOutputDimension`, in the
-    /// displayed aspect; it does not follow the PiP window size, which softened resizes.
+    /// Composed sample at source resolution bounded by `maximumOutputDimension` in the displayed aspect;
+    /// follows source, not window size (which softened resizes).
     private static func outputSize(aspect: Double, info: VideoInfo) -> SIMD2<Int> {
         let sourceMaximum = Double(max(info.width, info.height))
         let maximum = sourceMaximum.isFinite && sourceMaximum > 0

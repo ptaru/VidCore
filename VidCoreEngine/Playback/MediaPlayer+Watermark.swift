@@ -57,7 +57,6 @@ extension MediaPlayer {
         watermarkEstimationProgress = nil
     }
 
-    /// Cancels any in-flight estimation and removes the active watermark matte.
     public func clearWatermark() {
         cancelWatermarkEstimation()
         isSelectingWatermarkRegion = false

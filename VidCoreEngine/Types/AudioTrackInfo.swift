@@ -1,7 +1,6 @@
 import Foundation
 
 public struct AudioTrackInfo: Sendable, Equatable, Identifiable {
-    /// Unique identifier (defaults to the stream index).
     public let id: Int
     public let streamIndex: Int
     public let language: String?
@@ -11,14 +10,13 @@ public struct AudioTrackInfo: Sendable, Equatable, Identifiable {
     public let sampleRate: Int
     public let channels: Int
     public let isDefault: Bool
-    /// File an external track is read from; nil for the container's own tracks.
+    /// External track's file; nil for container tracks.
     public var sourceURL: URL?
-    /// E-AC-3 carrying Dolby Atmos objects (joint object coding).
+    /// E-AC-3 with Dolby Atmos objects (joint object coding).
     public var hasJointObjectCoding: Bool
-    /// AAC advertised as AAC-LC but decoding with SBR (implicit HE-AAC); nil when not probed by the demuxer.
+    /// AAC-LC decoding with SBR (implicit HE-AAC); nil when not probed by the demuxer.
     public var signalsSBRImplicitly: Bool?
 
-    /// Format: "Title - Language, Codec, Xch" or "Language, Codec, Xch" if no title.
     public var displayName: String {
         let codecUpper = codecName.uppercased()
         let channelsDesc = channels == 1 ? "1ch" : "\(channels)ch"

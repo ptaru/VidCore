@@ -48,7 +48,7 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Sidecar Subtitle</string>
+			<string>Sidecar Subtitles and Lyrics</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>LSHandlerRank</key>
@@ -57,6 +57,8 @@
 			<true/>
 			<key>LSItemContentTypes</key>
 			<array>
+				<string>uk.tarun.vidcore.lrc</string>
+				<string>public.yaml</string>
 				<string>public.srt</string>
 				<string>public.ssa</string>
 				<string>org.w3.webvtt</string>
@@ -69,7 +71,7 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Disc Folder</string>
+			<string>Media Folder</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>LSHandlerRank</key>
@@ -155,6 +157,21 @@
 	</array>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>uk.tarun.vidcore.lrc</string>
+			<key>UTTypeDescription</key>
+			<string>LRC Lyrics</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.plain-text</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<string>lrc</string>
+			</dict>
+		</dict>
 		<dict>
 			<key>UTTypeIdentifier</key>
 			<string>public.iso-image</string>

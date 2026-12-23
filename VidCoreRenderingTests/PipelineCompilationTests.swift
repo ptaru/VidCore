@@ -2,8 +2,7 @@ import Metal
 import XCTest
 @testable import VidCoreEngine
 
-/// Compiles every compute kernel in the app's shader library, so a broken shader fails here
-/// rather than silently dropping a stage at runtime (`RenderFallbacks`).
+/// Compiles every compute kernel so a broken shader fails here, not as a runtime `RenderFallbacks` drop.
 final class PipelineCompilationTests: XCTestCase {
     func testEveryKernelCompiles() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())

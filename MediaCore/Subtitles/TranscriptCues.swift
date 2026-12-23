@@ -1,6 +1,6 @@
 import Foundation
 
-/// A recognised word with its time in the media, in seconds.
+/// Recognised word with media times in seconds.
 public struct TranscribedWord: Sendable, Equatable, Codable {
     public var text: String
     public var start: Double
@@ -13,7 +13,7 @@ public struct TranscribedWord: Sendable, Equatable, Codable {
     }
 }
 
-/// A subtitle cue built from recognised words: one or two lines.
+/// Subtitle cue of one or two lines from recognised words.
 public struct TranscriptCue: Sendable, Equatable {
     public var start: Double
     public var end: Double
@@ -26,11 +26,8 @@ public struct TranscriptCue: Sendable, Equatable {
     }
 }
 
-/// Groups recognised words into readable subtitle cues.
-///
-/// A cue ends at a sentence end once it holds enough text, at a pause, or before it would grow past two lines, its
-/// longest duration or a comfortable reading speed. Cues stay on screen long enough to read, without running into
-/// the next one.
+/// Groups words into readable cues ending at sentence/clause break, pause, two lines, max duration or reading
+/// speed; cues stay up long enough to read without overlapping the next.
 public struct TranscriptCueBuilder: Sendable {
     public var maxLineLength = 42
     public var maxLines = 2
@@ -113,7 +110,6 @@ public struct TranscriptCueBuilder: Sendable {
         return [words[..<best.split].joined(separator: " "), words[best.split...].joined(separator: " ")]
     }
 
-    /// SubRip text for the cues.
     public static func srt(_ cues: [TranscriptCue]) -> String {
         var out = ""
         for (index, cue) in cues.enumerated() {
@@ -163,8 +159,7 @@ public struct TranscriptCueBuilder: Sendable {
 
 /// Picks where to cut a long recording into pieces for recognition, at its quietest moments.
 public enum SpeechPiecePlanner {
-    /// The best cut point in `[from, to]`, in seconds, given a loudness envelope sampled every `hop` seconds
-    /// from time `origin`. Prefers the quietest stretch of `quietSpan`, and the later of equally quiet stretches.
+    /// Best cut in `[from, to]` from loudness sampled every `hop` from `origin`; quietest `quietSpan`, later on ties.
     public static func quietestCut(
         envelope: [Float], origin: Double, hop: Double, from: Double, to: Double, quietSpan: Double = 0.4
     ) -> Double {

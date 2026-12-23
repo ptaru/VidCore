@@ -3,7 +3,6 @@ import XCTest
 @testable import VidCoreEngine
 
 final class ViewFramingTests: XCTestCase {
-    /// A 16:9 picture on a portrait phone screen.
     private let portrait = CGSize(width: 390, height: 844)
     private let aspect = 16.0 / 9.0
 

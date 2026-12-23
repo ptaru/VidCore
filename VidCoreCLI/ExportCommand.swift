@@ -2,8 +2,7 @@ import Foundation
 import os
 import VidCoreEngine
 
-/// `export`: the export sheet's export from flags. Settings start neutral; flags, a
-/// processing JSON file or an app processing profile add to them.
+/// `export`: the export sheet's export from flags; starts neutral, adding flags, processing JSON or app profile.
 enum ExportCommand {
     static let usage = """
         vidcore-cli export <file> -o <output> [options]
@@ -89,7 +88,6 @@ enum ExportCommand {
             throw CLIError.failed("No file at \(sourceURL.path).")
         }
 
-        // What the export sheet knows after playback, learned from the first pictures.
         guard var source = await MediaExporter.source(of: sourceURL, videoStreamIndex: settings.videoStreamIndex) else {
             throw CLIError.failed("Can't read \(sourceURL.lastPathComponent)"
                 + (settings.videoStreamIndex.map { ", or it has no video stream \($0)" } ?? "") + ".")
@@ -103,8 +101,7 @@ enum ExportCommand {
             let clamped = range.lowerBound...min(range.upperBound, max(range.lowerBound, source.duration))
             settings.range = ExportSettings.effectiveTrimSelection(clamped, duration: source.duration)
         }
-        // Unlike window adjustments a copy omits, explicitly requested settings that a copy
-        // can't apply make it refuse.
+        // Explicitly requested settings a copy can't apply make it refuse; window adjustments a copy omits don't.
         let problems = settings.problemMessages(for: source)
         settings = settings.effective(range: settings.range)
         let plan = Plan(settings: settings, source: source, output: output, traits: traits)
@@ -350,7 +347,6 @@ enum ExportCommand {
 // MARK: - Plan
 
 extension ExportCommand {
-    /// What the export will do, in the export sheet's terms.
     struct Plan {
         let settings: ExportSettings
         let source: ExportSource

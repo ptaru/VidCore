@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Shared geometry for the Mac-style controls bar and its touch variants.
 enum PlayerControlsMetrics {
     /// Mac's default panel width; also the iPad and landscape-phone cap.
     static let defaultWidth: CGFloat = 500
@@ -25,8 +24,9 @@ enum PlayerControlsMetrics {
     static var toolItemWidth: CGFloat { toolButtonSize + toolSpacing }
 
     static let touchMinimum: CGFloat = 44
+    /// Clearance below the top edge for on-player notices, compare labels and debug overlays.
+    static let topOverlayInset: CGFloat = 54
 
-    /// The compact three-row phone portrait bar.
     static let portraitCornerRadius: CGFloat = 26
     static let portraitHorizontalPadding: CGFloat = 16
     static let portraitTopPadding: CGFloat = 6

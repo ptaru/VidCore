@@ -1,7 +1,6 @@
 import CoreMedia
 
 public extension String {
-    /// The four-character code, or nil unless `utf8.count == 4`.
     var fourCharCode: FourCharCode? {
         guard utf8.count == 4 else { return nil }
         var result: FourCharCode = 0

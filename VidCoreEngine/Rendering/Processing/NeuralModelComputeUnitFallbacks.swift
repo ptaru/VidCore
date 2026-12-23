@@ -1,12 +1,10 @@
 import Foundation
 import os
 
-/// Fingerprints (`NeuralModelCompilationCache.key(for:)`) of models that failed on `.all`,
-/// remembered in a Caches plist so later launches go straight to `.cpuAndGPU`. A changed model
-/// or OS changes the fingerprint and retries `.all`; losing the store costs one failed load.
+/// Fingerprints of models that failed on `.all`, persisted in Caches so later launches go
+/// straight to `.cpuAndGPU`; changed model/OS retries, losing the store costs one failed load.
 enum NeuralModelComputeUnitFallbacks {
     private static let logger = Logger(subsystem: "VidCore", category: "NeuralModels")
-    /// Old fingerprints beyond this many are dropped, oldest first.
     static let limit = 64
     /// Serialises read-modify-write of the file within the process.
     private static let fileLock = OSAllocatedUnfairLock()

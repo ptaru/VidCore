@@ -4,9 +4,8 @@ import MKV
 import MediaCore
 import os
 
-/// Matroska demuxing through `MKVDemuxSession`; packets, track lists and configs take
-/// `FFmpegDemuxer`'s shape so decoder/passthrough/subtitle paths are shared. Sendable:
-/// `MediaDecoder` reads it in setup then only via `DemuxerActor`; only the locked abort flag is cross-thread.
+/// Matroska demuxing via MKVDemuxSession, shaped like FFmpegDemuxer. Sendable: setup reads,
+/// then DemuxerActor only; only the locked abort flag is cross-thread.
 final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
     private static let logger = Logger(subsystem: "uk.tarun.vidcore", category: "MKVDemuxer")
     private static let nanosecondsPerSecond = 1_000_000_000.0
@@ -54,8 +53,7 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
     let timeBaseNum: Int32
     let timeBaseDen: Int32
 
-    /// Throws for anything libavformat should handle instead: unmapped codecs, missing Cues,
-    /// content compression, or codec setup libavformat would synthesise.
+    /// Throws for unsupported cases libavformat should handle: unmapped codecs, missing Cues, compression.
     init(url: URL, videoStreamIndex requested: Int32) throws {
         let session = try MKVDemuxSession(url: url)
         self.session = session
@@ -98,9 +96,8 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
             streamIndexByTrack[track.number] = index
         }
 
-        // Read the start once: audio packets for the codec probe (up to 16 packets / 1 MB per
-        // track; one is not enough for TrueHD's Atmos flag) and video timestamps for a frame rate
-        // when the track declares no default duration.
+        // Read start once for probes (<=16 packets/1 MB audio; TrueHD needs more for Atmos) and video
+        // timestamps for FPS.
         var probePackets: [Int: [Data]] = [:]
         var probeBytes: [Int: Int] = [:]
         var firstVideoPackets: [Int: Data] = [:]
@@ -133,15 +130,13 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
             }
         }
         session.rewind()
-        // FFmpeg's Matroska muxer leaves V_MPEG2 CodecPrivate empty and sends the sequence
-        // header in the first block; build the extradata libavformat synthesises from it.
+        // FFmpeg's Matroska muxer omits V_MPEG2 CodecPrivate (sequence header in first block); synthesise extradata.
         for (index, stream) in streams where stream.track.codecID == "V_MPEG2" && stream.extradata == nil {
             guard let packet = firstVideoPackets[stream.track.number],
                   let extradata = MatroskaCodecSetup.mpeg2SequenceExtradata(fromPacket: packet) else { continue }
             streams[index]?.extradata = extradata
         }
-        // Some muxers leave HEVC VPS/SPS/PPS out of hvcC and send them in-band as libavformat
-        // tolerates; build the arrays from the first packet's parameter sets.
+        // Some muxers leave HEVC parameter sets in-band; build hvcC arrays from first packet.
         for (index, stream) in streams where MatroskaCodecSetup.hevcConfigurationLacksParameterSets(
             codecID: stream.track.codecID, extradata: stream.extradata) {
             guard let packet = firstVideoPackets[stream.track.number], let header = stream.extradata,
@@ -197,12 +192,10 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
 
     // MARK: - Metadata
 
-    /// The seek index's source, for the debug overlay.
     var indexDescription: String {
         session.isIndexedByScan ? "Cluster scan (no Cues)" : "Cues"
     }
 
-    /// A short, readable reason for a native-demuxing failure.
     static func describe(_ error: any Error) -> String {
         switch error {
         case MKVDemuxError.unsupported(let reason): return reason
@@ -302,8 +295,7 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
         }
     }
 
-    /// TrueType and OpenType attachments, recognised as libavformat does: by MIME type,
-    /// else by extension.
+    /// TrueType/OpenType attachments recognised as libavformat: by MIME type, else extension.
     func getFontAttachments() -> [FFmpegFontAttachment] {
         let fontTypes: Set<String> = [
             "application/x-truetype-font", "application/x-font", "application/vnd.ms-opentype",
@@ -333,8 +325,7 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
 
     // MARK: - Decoder configuration
 
-    /// Numbers as `NSNumber` (as `FFmpegDemuxer`'s configs hold them) so readers' `as? Int` and
-    /// `as? Double` casts match (a boxed `Int32` casts to neither).
+    /// Bridge numbers to NSNumber so readers' as? Int/as? Double casts match FFmpegDemuxer configs.
     private static func bridged(_ config: [String: Any]) -> [String: Any] {
         config.mapValues { value in
             switch value {
@@ -597,8 +588,7 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
 
     func selectedSubtitleStreamIndex() -> Int32 { subtitleStreamIndex }
 
-    /// As libavformat reports: legacy Language element (default English), ignoring LanguageIETF;
-    /// "und" is no language.
+    /// Legacy Language element (default English), ignoring LanguageIETF; "und" is no language.
     private static func language(of track: MKVDemuxTrack) -> String? {
         guard let language = track.legacyLanguage else { return "eng" }
         return language == "und" ? nil : language
@@ -752,9 +742,8 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
         return max(minimum, declared)
     }
 
-    /// Selected subtitle packets still showing at `seconds`. Indexed tracks start just before
-    /// their latest cued blocks; others `lookback` seconds earlier. Moves the read position, as
-    /// `FFmpegDemuxer` does.
+    /// Subtitle packets still showing at seconds; indexed tracks start at latest cues, others lookback
+    /// earlier; moves position.
     func subtitlePreroll(forTime seconds: Double, lookback: Double) -> [FFmpegDemuxerPacket] {
         subtitlePackets(from: seconds, to: seconds, lookback: lookback, byteLimit: 96 * 1024 * 1024)
     }
@@ -763,15 +752,14 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
         subtitlePackets(from: start, to: end, lookback: lookback, byteLimit: .max)
     }
 
-    /// Payloads of text subtitle blocks the Cues locate exactly without reading the file through;
-    /// nil when Cues do not. For indexing subtitle text.
+    /// Cues-indexed text block payloads without reading whole file; nil if unindexed.
     func cuedSubtitlePayloads(streamIndex: Int32, byteLimit: Int) -> [Data]? {
         guard let stream = streams[streamIndex], stream.track.type == .subtitle, !stream.isBitmapSubtitle,
               session.hasCuedBlocks(track: stream.track.number) else { return nil }
         return try? session.cuedSubtitlePayloads(track: stream.track.number, byteLimit: byteLimit)
     }
 
-    /// Timed plain-text cues from Cues-indexed subtitle blocks; nil when Cues do not locate them.
+    /// Timed plain-text cues from Cues-indexed blocks; nil if unindexed.
     func cuedSubtitleCues(streamIndex: Int32) -> [SubtitleSearchCue]? {
         guard let stream = streams[streamIndex], stream.track.type == .subtitle, !stream.isBitmapSubtitle,
               session.hasCuedBlocks(track: stream.track.number) else { return nil }
@@ -790,13 +778,12 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
         return cues
     }
 
-    /// True when Cues locate `streamIndex`'s subtitle blocks directly.
     func hasCuedSubtitleBlocks(streamIndex: Int32) -> Bool {
         guard let stream = streams[streamIndex], stream.track.type == .subtitle else { return false }
         return session.hasCuedBlocks(track: stream.track.number)
     }
 
-    /// Packets for a Cues-indexed bitmap subtitle stream, or nil when Cues do not locate them.
+    /// Packets for a Cues-indexed bitmap subtitle stream; nil if unindexed.
     func cuedBitmapSubtitlePackets(streamIndex: Int32) -> [FFmpegDemuxerPacket]? {
         guard let stream = streams[streamIndex], stream.track.type == .subtitle, stream.isBitmapSubtitle,
               session.hasCuedBlocks(track: stream.track.number) else { return nil }
@@ -825,14 +812,13 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
         return packets
     }
 
-    /// True when the track's own cues let a scan start near any time (`subtitlePackets`).
+    /// Whether track's cues let a scan start near any time (`subtitlePackets`).
     func isSubtitleStreamIndexed(_ streamIndex: Int32) -> Bool {
         guard let stream = streams[streamIndex], stream.track.type == .subtitle else { return false }
         return session.hasCues(track: stream.track.number)
     }
 
-    /// Subtitle packets from `start - lookback` (or the cues' scan start) that begin by
-    /// `end`; the read stops once the reference stream passes `end` or `byteLimit` is read.
+    /// Subtitle packets from start - lookback (or cue scan start) beginning by end; stop past end or byteLimit.
     private func subtitlePackets(from seconds: Double, to end: Double, lookback: Double, byteLimit: Int) -> [FFmpegDemuxerPacket] {
         let selected = [subtitleStreamIndex, secondarySubtitleStreamIndex].compactMap { streams[$0] }
         guard !selected.isEmpty, let reference = referenceStream else { return [] }
@@ -846,8 +832,7 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
             if start.isFinite { earliest = min(earliest, start) }
         }
         if indexed {
-            // No cued block before the window: nothing carries into it, but blocks inside
-            // it still count, so the scan starts at the window.
+            // No cued block before window: scan starts at window, still including blocks inside it.
             scanStart = earliest.isFinite ? max(scanStart, earliest) : seconds
         }
         guard seek(to: max(-1, scanStart)) >= 0 else { return [] }
@@ -870,8 +855,7 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
         return packets
     }
 
-    /// Where a preroll scan starts from cues: just before the latest two cued blocks at or
-    /// before `time`; -infinity if none falls in the lookback, NaN if the track has no cues.
+    /// Preroll scan start from cues: before latest two blocks at/before time; -infinity if none, NaN if unindexed.
     private func indexedScanStart(for stream: Stream, time: Double, lookback: Double) -> Double {
         let cues = session.cueTimes(track: stream.track.number)
         guard !cues.isEmpty else { return .nan }

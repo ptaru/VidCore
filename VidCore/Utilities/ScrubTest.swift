@@ -3,11 +3,10 @@ import Foundation
 import IOSurface
 @_spi(Benchmark) import VidCoreEngine
 
-/// `--scrub-test <seconds>`: drags the timeline through the real scrub path at 60 Hz over
-/// 10–90% of the file and prints one JSON line with displayed frames, rate and gaps.
+/// `--scrub-test <seconds>`: scrub path at 60 Hz over 10–90%, printing JSON frames/rate/gaps.
 @MainActor
 enum ScrubTest {
-    // Measure the thumbnail worker with/without final capture along the same 60 Hz trajectory.
+    // Measure thumbnail worker with/without final capture on same 60 Hz trajectory.
     private static func reference(_ vm: PlayerViewModel, seconds: Double, mode: String) async {
         guard let stream = vm.player.decoder?.selectedVideoStreamIndex else { return }
         let duration = vm.duration
@@ -37,8 +36,7 @@ enum ScrubTest {
         }
     }
 
-    // -ScrubBenchmark surface -ScrubSpan 12 with --scrub-test 6 drives the video
-    // surface at 2×. Add -ScrubReverse YES for the same interval backwards.
+    // `-ScrubSpan 12` with `--scrub-test 6` drags at 2×; `-ScrubReverse YES` reverses.
     @MainActor static func run(_ viewModel: PlayerViewModel, seconds: Double) async {
         let player = viewModel.player
         let duration = viewModel.duration
@@ -47,7 +45,7 @@ enum ScrubTest {
         if warm { try? await Task.sleep(for: .seconds(1)) }
         viewModel.pause()
         if warm { try? await Task.sleep(for: .milliseconds(250)) }
-        // The picture already on screen is not a response to a drag request.
+        // Already-on-screen picture is not a drag response.
         var lastPTS = player.videoPresentationStatistics.displayedPresentationTime
         let mode = UserDefaults.standard.string(forKey: "ScrubBenchmark") ?? "adaptive"
         if mode == "hover" || mode == "keyframe" {
@@ -78,34 +76,20 @@ enum ScrubTest {
         var lastLeg = 0
         var progressFrames = 0
         var mismatches = 0
-        var betweenSamples = 0
         let frameDuration = (player.videoInfo?.frameRate).flatMap { $0 > 0 ? 1 / $0 : nil } ?? 0
         let reverse = UserDefaults.standard.bool(forKey: "ScrubReverse")
-        let surface = mode == "surface"
-        if surface {
-            await player.seek(to: duration * 0.1 + (reverse ? distance : 0))
-            try? await Task.sleep(for: .milliseconds(250))
-            lastPTS = player.videoPresentationStatistics.displayedPresentationTime
-            player.startScrub(prefersBufferedVideo: true)
-        } else {
-            viewModel.beginScrub()
-        }
-        func request(_ target: Double) {
-            if surface {
-                player.scrubSurface(to: target)
-            } else {
-                viewModel.scrub(to: target)
-            }
-        }
+        viewModel.beginScrub()
         let clock = ContinuousClock()
         let initialStats = player.videoPresentationStatistics
-        // Match the paused renderer's displayed IOSurface to an actual
-        // submission. The ordinary native statistics infer display at enqueue.
+        // Match paused renderer's displayed IOSurface to actual submission (native stats infer at enqueue).
         let output = player.renderer as? VideoPresentationTarget
         var submittedSurfaces: [IOSurfaceID: Double] = [:]
         var nativeMatches = 0
         var nativeMisses = 0
+        var nativeInferred = 0
+        var submittedFormats: Set<OSType> = []
         output?.onNativeSample = { pixels, pts in
+            submittedFormats.insert(CVPixelBufferGetPixelFormatType(pixels))
             if let io = CVPixelBufferGetIOSurface(pixels)?.takeUnretainedValue() {
                 submittedSurfaces[IOSurfaceGetID(io)] = pts
             }
@@ -114,7 +98,14 @@ enum ScrubTest {
         func displayedTime() -> Double? {
             if #available(macOS 14.4, iOS 17.4, *), let layer = output?.sampleBufferDisplayLayer,
                 !layer.isHidden, !submittedSurfaces.isEmpty {
-                guard let pixels = layer.sampleBufferRenderer.displayedPixelBuffer(),
+                let shown = layer.sampleBufferRenderer.displayedPixelBuffer()
+                // Renderer may report converted copy (BGRA for planar `y420`) that never matches; use engine
+                // submission time.
+                if let shown, !submittedFormats.contains(CVPixelBufferGetPixelFormatType(shown)) {
+                    nativeInferred += 1
+                    return player.videoPresentationStatistics.displayedPresentationTime
+                }
+                guard let pixels = shown,
                     let io = CVPixelBufferGetIOSurface(pixels)?.takeUnretainedValue(),
                     let pts = submittedSurfaces[IOSurfaceGetID(io)]
                 else {
@@ -145,8 +136,7 @@ enum ScrubTest {
             let progress = ease ? 1 - pow(1 - linear, 3) : linear
             let fraction = turns ? 1 - abs(2 * progress - 1) : progress
             let target = duration * 0.1 + distance * (reverse ? 1 - fraction : fraction)
-            // The first sample after halfway can still be further along than
-            // the last sample before halfway. Follow the actual input direction.
+            // First sample after halfway can be further than last before; follow actual input direction.
             let returning = targets.last.map { reverse ? target > $0 : target < $0 } ?? false
             let leg = turns && (returning || lastLeg == 1) ? 1 : 0
             if leg != lastLeg {
@@ -158,15 +148,14 @@ enum ScrubTest {
             }
             currentLeg = leg
             targets.append(target)
-            request(target)
+            viewModel.scrub(to: target)
             ticks += 1
             let nextTick = (floor(elapsed * hz) + 1) / hz
             try? await Task.sleep(until: started + .seconds(nextTick), clock: clock)
             // Read the presenter directly: `debugStats` refreshes at most every 200 ms.
             let pts = displayedTime()
-            // The system layer can hand back an older playback frame to Metal.
-            // Only a submitted scrub picture can start the response timer.
-            if let pts, pts != lastPTS, surface || awaitingFirst?.contains(pts) != false {
+            // System layer can return older playback frame; only submitted scrub picture starts response timer.
+            if let pts, pts != lastPTS, awaitingFirst?.contains(pts) != false {
                 awaitingFirst = nil
                 let now = clock.now
                 if frames == 0 { firstPictureMs = (now - started).seconds * 1000 }
@@ -183,14 +172,8 @@ enum ScrubTest {
                 frames += 1
                 let exact = targets[legStart...].contains { $0 >= pts - 0.002 && $0 < pts + 1.5 * frameDuration }
                 if !exact { mismatches += 1 }
-                let first = targets[legStart]
                 if let shownLeg = reportedProgress.removeValue(forKey: pts) {
                     if shownLeg == leg { progressFrames += 1 } else { lateAfterTurn += 1 }
-                } else if surface, !exact, pts >= min(first, target) - frameDuration,
-                    pts <= max(first, target) + 0.002 {
-                    // The display link can show pictures between device samples.
-                    // Keep counting sample misses and measure their lag separately.
-                    betweenSamples += 1
                 } else if !exact {
                     if previousProgress.remove(pts) != nil { lateAfterTurn += 1 }
                     wrongFrames.append(pts)
@@ -199,9 +182,9 @@ enum ScrubTest {
         }
         let wall = (clock.now - started).seconds
         let finalStats = player.videoPresentationStatistics
-        // Releasing the slider: how long until the picture at the final position is on screen.
+        // Slider release: time until final-position picture appears.
         let finalTarget = end > 0 && !reverse && !turns ? duration * 0.1 + distance : targets.last ?? 0
-        if finalTarget != targets.last { request(finalTarget) }
+        if finalTarget != targets.last { viewModel.scrub(to: finalTarget) }
         var settleMs: Double?
         let hold = UserDefaults.standard.bool(forKey: "ScrubHold")
         if hold {
@@ -216,7 +199,7 @@ enum ScrubTest {
             }
         }
         let released = clock.now
-        if surface { await player.endScrub() } else { viewModel.endScrub() }
+        viewModel.endScrub()
         var releaseMs: Double?
         while clock.now - released < .seconds(3) {
             if let pts = displayedTime(),
@@ -240,7 +223,6 @@ enum ScrubTest {
             "scrubTest": true, "mode": mode, "progressFrames": progressFrames, "explicitMisses": mismatches,
             "file": viewModel.url.lastPathComponent, "hz": hz, "turn": turns, "reverse": reverse,
             "lateAfterTurn": lateAfterTurn, "span": distance, "hold": hold, "settleMs": settleMs,
-            "betweenSamples": betweenSamples,
             "firstSubmissionMs": firstSubmission.map { ($0 - started).seconds * 1000 },
             "warm": warm, "felCount": finalStats.felCount - initialStats.felCount,
             "reconstructedFrames": finalStats.reconstructedFrames - initialStats.reconstructedFrames,
@@ -248,6 +230,7 @@ enum ScrubTest {
             "reconstructionGpuMs": finalStats.reconstructionMetrics.gpuMilliseconds - initialStats.reconstructionMetrics.gpuMilliseconds,
             "reconstructionLatencyMs": finalStats.reconstructionMetrics.totalLatencyMilliseconds - initialStats.reconstructionMetrics.totalLatencyMilliseconds,
             "nativeMatches": nativeMatches, "nativeMisses": nativeMisses,
+            "nativeInferred": nativeInferred,
             "renderMode": finalStats.renderMode,
             "nativeSubmitted": finalStats.nativeSubmittedFrames - initialStats.nativeSubmittedFrames,
             "metalSubmitted": finalStats.metalSubmittedFrames - initialStats.metalSubmittedFrames,

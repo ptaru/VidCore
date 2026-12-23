@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import MediaReaderCore
 
 public enum IndexingEvent {
     case readinessRequested(fileName: String, intent: IndexingIntent)
@@ -13,31 +14,11 @@ public enum IndexingEvent {
     case cueFallback(reason: String)
 }
 
-public enum MKVDiagnosticsMode: String, Sendable {
-    case minimal, detailed, profiling
-    public static var defaultMode: Self {
-        #if DEBUG
-        return .detailed
-        #else
-        return .minimal
-        #endif
-    }
-}
+public typealias MKVIndexingLog = MediaReaderLog
+public typealias MKVDiagnosticsMode = MediaDiagnosticsMode
 
-public enum MKVIndexingLog {
-    @TaskLocal public static var mode: MKVDiagnosticsMode = .defaultMode
-    public static var detailed: Bool { mode == .detailed }
-    /// Instrumentation clocks are disabled independently of scheduling clocks.
-    public static var diagnosticDate: Date { detailed ? Date() : Date(timeIntervalSinceReferenceDate: 0) }
-
-    public static let subsystem = "uk.tarun.vidcore"
-    public static let indexing = Logger(subsystem: subsystem, category: "MKVIndexing")
-    public static let readiness = Logger(subsystem: subsystem, category: "MKVIndexing.Readiness")
-    public static let seek = Logger(subsystem: subsystem, category: "MKVIndexing.Seek")
-    public static let cues = Logger(subsystem: subsystem, category: "MKVIndexing.Cues")
-    public static let cache = Logger(subsystem: subsystem, category: "MKVIndexing.Cache")
-    public static let concurrency = Logger(subsystem: subsystem, category: "MKVIndexing.Concurrency")
-    public static func emit(_ event: IndexingEvent) {
+public extension MediaReaderLog {
+    static func emit(_ event: IndexingEvent) {
         guard detailed else { return }
         switch event {
         case let .readinessRequested(fileName, intent):

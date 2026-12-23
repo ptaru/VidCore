@@ -14,6 +14,8 @@ struct PlayerWindowView: View {
     @State private var outgoingAccessedURL: URL?
     @State private var windowMinimumSize = Self.minimumSize
     @State private var suppressHistory = false
+    /// Set once an item reached start; until then saving its time would erase the resume position.
+    @State private var hasReachedStart = false
     @State private var dropZone: PlaylistDropZone?
     @State private var isPinnedSidebarMounted = false
     @State private var isFullScreen = false
@@ -36,6 +38,10 @@ struct PlayerWindowView: View {
     @State private var pinTransitionPhase: PinTransitionPhase = .idle
     @AppStorage(Preferences.Key.playlistSidebarPinned) private var isSidebarPinned = false
     @AppStorage(Preferences.Key.playlistSidebarWidth) private var sidebarWidth = PlayerSidebarMetrics.defaultWidth
+    @State private var contentWidth: CGFloat = 0
+    @State private var contentHeight: CGFloat = 0
+
+    private var audioWindow: Bool { (outgoing ?? viewModel)?.isAudioOnly == true }
 
     private var playlist: Playlist { context.playlist }
 
@@ -45,7 +51,14 @@ struct PlayerWindowView: View {
 
     /// Room a floating sidebar takes over the video, which centred content and controls keep clear of.
     private var sidebarInset: CGFloat {
-        isSidebarOpen && !effectivePinned && pinTransitionPhase == .idle ? sidebarWidth + 10 : 0
+        isSidebarOpen && !effectivePinned && pinTransitionPhase == .idle && !floatingCoversContent ? sidebarWidth + 10 : 0
+    }
+
+    /// In a narrow window the floating sidebar covers the content rather than squeezing it beside itself.
+    private var floatingCoversContent: Bool { contentWidth - sidebarWidth < 360 }
+
+    private var floatingWidth: CGFloat {
+        floatingCoversContent ? max(0, contentWidth - 20) : sidebarWidth
     }
 
     private var pushesVideo: Bool {
@@ -98,6 +111,7 @@ struct PlayerWindowView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGSize.self, of: \.size) { contentWidth = $0.width; contentHeight = $0.height }
             .overlay(alignment: .trailing) {
                 let isFloatingTracksVisible = context.activeSidebar == .tracks && !effectivePinned && pinTransitionPhase == .idle
                 let isFloatingPlaylistVisible = context.activeSidebar == .playlist && !effectivePinned && pinTransitionPhase == .idle
@@ -125,7 +139,7 @@ struct PlayerWindowView: View {
                             .onHover { context.isPointerInSidebar = $0 && context.activeSidebar == .tracks }
                         }
                         .id(activeModel.identity)
-                        .frame(width: sidebarWidth)
+                        .frame(width: floatingWidth)
                         .padding(.top, floatingTopPadding)
                         .padding(.bottom, 10)
                         .padding(.trailing, 10)
@@ -150,7 +164,7 @@ struct PlayerWindowView: View {
                             )
                             .onHover { context.isPointerInSidebar = $0 && context.activeSidebar == .playlist }
                         }
-                        .frame(width: sidebarWidth)
+                        .frame(width: floatingWidth)
                         .padding(.top, floatingTopPadding)
                         .padding(.bottom, 10)
                         .padding(.trailing, 10)
@@ -172,8 +186,8 @@ struct PlayerWindowView: View {
                             GeometryReader { geometry in
                                 if geometry.size.width > 0 && geometry.size.height > 0 {
                                     Color.clear.task(id: displayedSidebar) {
-                                        // Allow the list and vibrancy view to finish their initial
-                                        // layout before AppKit starts resizing the window.
+                                        // Let the list and vibrancy view finish initial layout before
+                                        // resizing the window.
                                         do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
                                         guard !Task.isCancelled, pinTransitionPhase == .preparingPinnedOpen,
                                               context.activeSidebar == displayedSidebar, isSidebarPinned else { return }
@@ -283,16 +297,31 @@ struct PlayerWindowView: View {
         .onChange(of: viewModel?.playbackState) { _, state in
             if state == .finished { currentItemFinished() }
         }
+        .onChange(of: viewModel?.airPlay.isFinished) { _, finished in
+            guard finished == true, let viewModel else { return }
+            // The engine loops local playback itself; a cast is restarted here.
+            if viewModel.player.isLooping {
+                Task {
+                    await viewModel.airPlay.seek(to: viewModel.player.playbackRange.lowerBound)
+                    viewModel.airPlay.play()
+                }
+            } else {
+                currentItemFinished()
+            }
+        }
         .onChange(of: viewModel?.player.playbackDirection) { _, _ in
             if let viewModel {
                 NowPlayingManager.shared.update(from: viewModel)
             }
         }
         .onChange(of: playlist.count) { updateLooping() }
+        .onChange(of: [playlist.nextItem?.id, playlist.previousItem?.id]) {
+            if let viewModel { NowPlayingManager.shared.update(from: viewModel) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             saveResumePosition()
         }
-        .onDrop(of: [.fileURL], delegate: PlaylistWindowDropDelegate(zone: $dropZone) { urls, zone in
+        .onDrop(of: [.fileURL], delegate: PlaylistWindowDropDelegate(zone: $dropZone, height: contentHeight) { urls, zone in
             handleDrop(urls, zone: zone)
         })
         .frame(minWidth: isPinnedSidebarMounted && !pushesVideo ? Self.minimumSize.width : windowMinimumSize.width,
@@ -302,7 +331,8 @@ struct PlayerWindowView: View {
         }
         .background {
             PlaybackWindowSizing(
-                aspectRatio: viewModel.map { $0.player.videoInfo != nil ? $0.player.effectiveDisplayAspectRatio : nil } ?? nil,
+                audioWindow: audioWindow,
+                aspectRatio: viewModel.map { !$0.isAudioOnly && $0.player.videoInfo != nil ? $0.player.effectiveDisplayAspectRatio : nil } ?? nil,
                 naturalSize: viewModel?.videoNaturalSize,
                 sizeRequest: viewModel?.windowSizeRequest,
                 minimumSize: Self.minimumSize,
@@ -379,15 +409,15 @@ struct PlayerWindowView: View {
             guard reason == .user else { return false }
             return viewModel.confirmDiscardingEdits(for: "playing another item")
         }
-        playlist.onRepeatChange = { [weak context] mode in
+        playlist.onRepeatChange = { [weak context] _ in
             guard let context else { return }
-            context.viewModel?.player.isLooping = mode == .one || (mode == .all && context.playlist.count <= 1)
+            context.viewModel?.player.isLooping = context.playlist.loopsCurrentItem
         }
     }
 
     /// Repeat One loops in the engine, as does Repeat All with a single item.
     private func updateLooping() {
-        viewModel?.player.isLooping = playlist.repeatMode == .one || (playlist.repeatMode == .all && playlist.count <= 1)
+        viewModel?.player.isLooping = playlist.loopsCurrentItem
     }
 
     private func currentItemFinished() {
@@ -396,8 +426,10 @@ struct PlayerWindowView: View {
             playlist.show("pencil.circle", "Paused at the end", detail: "Save or discard your changes to continue the playlist.")
             return
         }
+        // Stopped by the Up Next card's ✕, not by the list running out.
+        let isHeld = playlist.holdsAtEnd == playlist.currentID
         guard !playlist.advance(.finished) else { return }
-        if playlist.count > 1 {
+        if !isHeld, playlist.count > 1 {
             playlist.show("checkmark.circle", "End of playlist")
             withAnimation(.snappy) { playlist.isSidebarVisible = true }
         }
@@ -458,6 +490,7 @@ struct PlayerWindowView: View {
     private func loadAndPlay(target: URL) async {
         guard !Task.isCancelled else { return }
         beginHandOver()
+        hasReachedStart = false
         let item = playlist.current
 
         var resolvedTarget = target
@@ -478,11 +511,15 @@ struct PlayerWindowView: View {
         }
         let vm = PlayerViewModel(url: resolvedTarget)
         vm.playlist = playlist
+        if let outgoing { vm.takeOverAirPlay(from: outgoing) }
         self.viewModel = vm
         updateLooping()
         if !suppressHistory, await vm.discMenu.startIfSupported(for: vm) {
             guard !Task.isCancelled, viewModel === vm, !vm.didCleanup else { return }
             finishHandOver()
+            hasReachedStart = true
+            // A disc's menu plays here, not on the receiver.
+            vm.airPlay.disconnect()
             NowPlayingManager.shared.activate(vm)
             let history = PlaybackHistoryManager.shared
             if let title = history.lastDiscTitle(for: resolvedTarget),
@@ -501,7 +538,7 @@ struct PlayerWindowView: View {
         }
         if let item {
             playlist.update(item.id, duration: vm.duration, isMissing: false)
-            await vm.applyCarriedTracks(playlist.carriedTracks)
+            await playlist.carriedTracks.apply(to: vm.player)
             guard !Task.isCancelled, viewModel === vm, !vm.didCleanup else { return }
         }
         if !suppressHistory {
@@ -511,13 +548,17 @@ struct PlayerWindowView: View {
         if let seek = launch?.seekSeconds {
             await vm.player.seek(to: seek)
         } else if !suppressHistory,
-            let resume = PlaybackHistoryManager.shared.savedPosition(for: resolvedTarget, title: vm.selectedDiscTitle?.titleName),
+            let resume = PlaybackHistoryManager.shared.savedPosition(
+                for: resolvedTarget, title: vm.selectedDiscTitle?.titleName, as: PlayerKind(isAudioOnly: vm.isAudioOnly)),
             resume < vm.duration - 5
         {
             await vm.player.seek(to: resume)
         }
         guard !Task.isCancelled, !vm.didCleanup else { return }
-        await waitForFirstFrame(vm)
+        hasReachedStart = true
+        await vm.airPlay.castNextItem()
+        guard !Task.isCancelled, !vm.didCleanup else { return }
+        if !vm.isAudioOnly { await waitForFirstFrame(vm) }
         guard !Task.isCancelled, viewModel === vm, !vm.didCleanup else { return }
         finishHandOver()
         if launch?.startPaused != true {
@@ -527,12 +568,15 @@ struct PlayerWindowView: View {
             await ScrubTest.run(vm, seconds: scrubSeconds)
         }
         if let count = launch?.playlistTestCount, count > 0 {
-            Task { await PlaylistTest.run(context, transitions: count, output: launch?.statsURL) }
+            Task { await PlaylistTest.run(context, transitions: count, airPlay: launch?.airPlay == true, output: launch?.statsURL) }
         }
         if let schedule = launch?.subtitleTest {
             await SubtitleGenerationTest.run(vm, schedule: schedule)
         }
-        if let launch, launch.airPlay, let seconds = launch.playSeconds {
+        if let seconds = launch?.stemTestSeconds {
+            await StemSeparationTest.run(vm, seconds: seconds)
+        }
+        if let launch, launch.airPlay, launch.playlistTestCount == 0, let seconds = launch.playSeconds {
             await AirPlayStatsRecorder.record(
                 vm, seconds: seconds, seekTestCount: launch.seekTestCount, reencode: launch.airPlayReencode,
                 output: launch.statsURL)
@@ -572,26 +616,28 @@ struct PlayerWindowView: View {
         }
         if launch?.quitAfterScreenshot == true, launch?.playlistTestCount == 0,
             launch?.screenshotURL != nil || launch?.playSeconds != nil || launch?.scrubTestSeconds != nil
-                || launch?.subtitleTest != nil
+                || launch?.subtitleTest != nil || launch?.stemTestSeconds != nil
         {
             NSApp.terminate(nil)
         }
     }
 
-    /// Marks an item that would not open and moves past it, so one bad file never stops a playlist.
     private func itemFailed(_ item: Playlist.Item?, url: URL) {
-        guard let item, playlist.count > 1 else { return }
+        guard let item, playlist.count > 1 else {
+            viewModel?.airPlay.disconnect()
+            return
+        }
         playlist.update(item.id, isMissing: true)
         let folder = url.deletingLastPathComponent()
         // Unreadable rather than gone: the sandbox needs the folder granted.
         if !FileManager.default.isReadableFile(atPath: url.path) { playlist.folderNeedingAccess = folder }
         playlist.show("exclamationmark.triangle.fill", "Skipped “\(item.title)”",
                       detail: FileManager.default.fileExists(atPath: url.path) ? "The file couldn’t be opened." : "File not found.")
-        if playlist.nextItem != nil { playlist.advance(.user) }
+        if playlist.nextItem == nil || !playlist.advance(.user) { viewModel?.airPlay.disconnect() }
     }
 
     private func saveResumePosition() {
-        guard !suppressHistory, let viewModel, !viewModel.isSwitchingDiscTitle else { return }
+        guard !suppressHistory, hasReachedStart, let viewModel, !viewModel.isSwitchingDiscTitle else { return }
         if viewModel.discMenuActive {
             // Under the disc's menu, remember the title being watched (not a menu clip).
             guard viewModel.discMenuOverlay == nil, (viewModel.discMenu.state?.titleNumber ?? 0) > 0,

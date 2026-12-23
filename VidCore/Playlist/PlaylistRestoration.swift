@@ -2,9 +2,7 @@ import AppKit
 import Foundation
 import VidCoreEngine
 
-/// What a player window saves for macOS window restoration: its playlist, with a security-scoped
-/// bookmark per item so the sandboxed app can open the files again after a relaunch. Each file's
-/// playback position comes back through playback history, as when it is opened by hand.
+/// Saved macOS restoration state: playlist with security-scoped bookmarks; positions come from playback history.
 struct PlaylistSnapshot: Codable {
     struct Entry: Codable {
         var path: String
@@ -43,8 +41,7 @@ struct PlaylistSnapshot: Codable {
                               includingResourceValuesForKeys: nil, relativeTo: nil)
     }
 
-    /// Resolves an entry's bookmark (or the bookmark saved when the file was opened); the caller
-    /// holds the returned URL's security scope.
+    /// Resolves entry bookmark (else saved-open bookmark); caller holds returned URL's security scope.
     static func resolve(_ bookmark: Data?, path: String) -> URL? {
         if let bookmark {
             var isStale = false
@@ -58,7 +55,7 @@ struct PlaylistSnapshot: Codable {
 }
 
 extension Playlist {
-    /// Fills the list from a restored window; returns the item to play, or nil if none resolved.
+    /// Restores list; returns item to play, or nil if none resolved.
     func restore(_ snapshot: PlaylistSnapshot) -> Item? {
         var restored: [Item] = []
         var current: Item?
@@ -88,7 +85,6 @@ extension Playlist {
     }
 }
 
-/// Recreates player windows when macOS restores the app's windows.
 final class PlayerWindowRestoration: NSObject, NSWindowRestoration {
     static let identifier = NSUserInterfaceItemIdentifier("VidCorePlayerWindow")
 

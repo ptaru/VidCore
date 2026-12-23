@@ -1,8 +1,9 @@
 import Foundation
 import OSLog
+import MediaReaderCore
 
-/// Owns session resolve counters and throttled metrics; adaptive continuation state
-/// stays with `SeekSession` because it feeds planning.
+/// Session resolve counters and throttled metrics; adaptive continuation state stays with `SeekSession` as it
+/// feeds planning.
 struct SeekSessionTelemetry {
     private struct Metrics {
         var requestCount: Int = 0

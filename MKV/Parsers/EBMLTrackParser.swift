@@ -1,6 +1,7 @@
 import Foundation
 import MediaCore
 import os
+import MediaReaderCore
 
 struct EBMLTrackParser {
     /// Accept zlib content compression (ContentCompAlgo 0); only the engine's demuxer opts in because the MediaExtension reader cannot inflate.
@@ -421,7 +422,8 @@ struct EBMLTrackParser {
             nominalFPS: nominalFPS,
             frameDurationNanoseconds: defaultDurationNanoseconds,
             sampleRate: resolvedSampleRate,
-            channels: channels,
+            // Matroska's default, which mkvmerge relies on for mono tracks.
+            channels: type == .audio ? channels ?? 1 : channels,
             audioBitDepth: audioBitDepth,
             samplesPerFrame: MKVAudioFormatPolicy.samplesPerFrame(codecID: codec, sampleRate: resolvedSampleRate, aacConfig: aacConfig),
             codecDelaySeconds: codecDelayNanoseconds.map { Double($0) / 1_000_000_000.0 },

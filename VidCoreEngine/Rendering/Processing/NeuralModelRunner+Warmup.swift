@@ -2,27 +2,23 @@
 import Foundation
 import os
 
-/// Model instances and sizes `warmUp` has run, so the runner knows which first predictions are
-/// not cold. Keys hold no references; a stale key only costs one cold prediction.
+/// Model instances and sizes `warmUp` ran; keys hold no references, so stale keys cost one cold prediction.
 private let warmedUpLock = OSAllocatedUnfairLock(initialState: Set<String>())
 
 extension NeuralModelRunner {
-    /// Load-time warmup size: enumerated models pick their nearest shape at or above it;
-    /// fixed-size models use their own.
+    /// Load-time warmup size: enumerated models pick nearest shape at or above it; fixed-size use their own.
     static let warmupSize = SIMD2(1920, 1080)
 
     static func warmKey(_ model: MLModel, _ modelSize: SIMD2<Int>) -> String {
         "\(ObjectIdentifier(model).hashValue)|\(modelSize.x)x\(modelSize.y)"
     }
 
-    /// Whether `warmUp` already ran `model` at this size.
     static func isWarmedUp(_ model: MLModel, size modelSize: SIMD2<Int>) -> Bool {
         warmedUpLock.withLock { $0.contains(warmKey(model, modelSize)) }
     }
 
-    /// Runs one throwaway prediction on zeroed inputs so CoreML loads the program on the
-    /// caller's background thread rather than on the first played frame; stateful models use a
-    /// discarded fresh state. Returns whether it ran; failure only leaves the model cold.
+    /// Runs one throwaway prediction on zeroed inputs so CoreML loads the program off the first
+    /// played frame; stateful models use discarded fresh state. Failure only leaves it cold.
     @discardableResult
     static func warmUp(_ model: MLModel, name: String, size: SIMD2<Int> = warmupSize) -> Bool {
         guard let shape = shape(for: model, size: size),

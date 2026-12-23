@@ -38,8 +38,8 @@ struct EBMLClusterExecutor {
         _ descriptor: ClusterDescriptor,
         byteSource: MKVByteSource
     ) async throws -> [Int: [MKVSampleModel]] {
-        // Reader, timestamp and unpublished records survive a work slice. A
-        // checkpoint releases the lane without re-reading or publishing a partial unit.
+        // Reader, timestamp and records survive a work slice; a checkpoint releases the lane without
+        // re-reading or publishing a partial unit.
         let context = execution.indexingContext
         let canonical: Bool
         if case .canonicalRangeProbe = context?.intent { canonical = true } else { canonical = false }
@@ -68,8 +68,8 @@ struct EBMLClusterExecutor {
             }
         }
         do {
-            // One task owns this mutable byte window across awaits and CPU slices.
-            // Source callbacks own only their read result; they never mutate it.
+            // One task owns this byte window across awaits and CPU slices; source callbacks own only their
+            // read result, never mutate it.
             let reader = EBMLStreamingRangeReader(byteSource: byteSource, start: descriptor.payloadOffset,
                                                   length: descriptor.payloadSize, bufferSize: streamingClusterBufferSize, context: context)
             var timestamp: UInt64 = 0
@@ -175,6 +175,7 @@ struct EBMLClusterExecutor {
                         referenceBlocks: [],
                         discardPaddingNanoseconds: nil,
                         packetDurations: parsed.packetDurations,
+                        flacFrames: parsed.flacFrames,
                         appendSample: appendSample
                     )
                 } else {
@@ -204,6 +205,7 @@ struct EBMLClusterExecutor {
                         referenceBlocks: [],
                         discardPaddingNanoseconds: nil,
                         packetDurations: parsed.packetDurations,
+                        flacFrames: parsed.flacFrames,
                         appendSample: appendSample
                     )
                 } else {
@@ -278,6 +280,7 @@ struct EBMLClusterExecutor {
             referenceBlocks: referenceBlocks,
             discardPaddingNanoseconds: discardPaddingNanoseconds,
             packetDurations: parsedBlock.packetDurations,
+            flacFrames: parsedBlock.flacFrames,
             appendSample: appendSample
         )
     }
@@ -320,9 +323,10 @@ struct EBMLClusterExecutor {
         }
         // Each laced frame owns its duration evidence; it cannot borrow the first packet's TOC or syncframe header.
         var packetDurations: [Double?] = []
+        var flacFrames: [EBMLBlockParsingHelpers.FLACFrame?] = []
         if let info = trackInfoByTrackNumber[Int(trackNumVINT.value)],
            let codec = info.codec, let headerSize = Self.durationHeaderSizes[codec],
-           codec == "A_OPUS" || (codec == "A_ALAC" ? info.alacFrameLength != nil :
+           codec == "A_OPUS" || codec == "A_FLAC" || (codec == "A_ALAC" ? info.alacFrameLength != nil :
                (info.frameDuration ?? 0) <= 0 &&
                (info.samplesPerFrame == nil || MKVAudioFormatPolicy.isMP3(codecID: codec))) {
             let prefix = info.strippedHeader ?? Data()
@@ -361,7 +365,7 @@ struct EBMLClusterExecutor {
                     let prefixBytes = prefix.prefix(count)
                     try reader.seek(to: offset)
                     let stored = try await reader.readData(size: count - prefixBytes.count)
-                    packetDurations.append(EBMLBlockParsingHelpers.flacDuration(
+                    flacFrames.append(EBMLBlockParsingHelpers.flacFrame(
                         header: prefixBytes + stored, sampleRate: info.sampleRate))
                 default: // MPEG Layer III
                     let header = try await readHeader(at: 0, count: count)
@@ -386,7 +390,8 @@ struct EBMLClusterExecutor {
             isSimpleBlock: isSimpleBlock,
             frameSizes: frameSizes,
             firstFrameDataOffset: firstFrameDataOffset,
-            packetDurations: packetDurations
+            packetDurations: packetDurations,
+            flacFrames: flacFrames
         )
     }
 

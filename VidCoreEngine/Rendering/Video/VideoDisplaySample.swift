@@ -3,7 +3,6 @@ import CoreVideo
 import Foundation
 import MediaCore
 
-/// Wraps a decoded or prepared picture for timed or immediate system presentation.
 enum VideoDisplaySample {
     static func requiresMetal(_ pixels: CVPixelBuffer) -> Bool {
         FFmpegVideoFrame.privatePlanarDepth(CVPixelBufferGetPixelFormatType(pixels)) > 0

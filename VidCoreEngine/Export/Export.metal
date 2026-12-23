@@ -25,9 +25,8 @@ static float3 exportSample(texture2d<float, access::read> source, int2 p, float 
     return exponent == 1.0 ? rgb : pow(rgb, exponent);
 }
 
-/// One thread per chroma sample. Chroma is co-sited with the even luma columns ([1 2 1]
-/// across them); for 4:2:0, sited left (mean of both rows, HEVC/H.264 default) or top left
-/// (`chromaTopLeft`, BT.2020 masters, [1 2 1] down the rows centred on the even one).
+/// One thread per chroma sample, co-sited with the even luma columns ([1 2 1] across them); 4:2:0 is
+/// sited left (mean of both rows, default) or top left (`chromaTopLeft`, BT.2020, [1 2 1] down rows).
 kernel void exportYCbCr(
     texture2d<float, access::read> source [[texture(0)]],
     texture2d<float, access::write> outY [[texture(1)]],

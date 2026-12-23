@@ -1,12 +1,11 @@
 import SwiftUI
 import VidCoreEngine
 
-/// On-picture A/B comparison mirroring Mac `PlayerView.splitCompareOverlay`: a white divider
-/// mapped to the aspect-fitted picture. Only the handle accepts touches.
+/// On-picture A/B divider mapped to the aspect-fitted picture; only the handle accepts touches.
 struct PhoneCompareOverlay: View {
     let player: MediaPlayer
     /// Clearance below the player's top chrome, in the overlay's coordinate space.
-    var topInset: CGFloat = 54
+    var topInset: CGFloat = PlayerControlsMetrics.topOverlayInset
 
     private static let space = "phoneCompareSpace"
     private static let minimumPosition = 0.02
@@ -32,7 +31,6 @@ struct PhoneCompareOverlay: View {
                             .position(x: x, y: videoRect.midY)
                             .allowsHitTesting(false)
 
-                        // Each label sits beside the divider on its own side, hidden when that side is too narrow.
                         compareLabel("Original")
                             .frame(width: max(leftSpace - 8, 0), alignment: .trailing)
                             .opacity(leftSpace > 90 ? 1 : 0)
@@ -59,7 +57,7 @@ struct PhoneCompareOverlay: View {
             .fixedSize()
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(.regularMaterial, in: Capsule())
+            .playbackControlBackground(in: Capsule())
     }
 
     private func handle(position: Double, videoRect: CGRect) -> some View {
@@ -87,7 +85,6 @@ struct PhoneCompareOverlay: View {
         .accessibilityElement()
         .accessibilityLabel("Comparison divider")
         .accessibilityValue("\(Int((position * 100).rounded())) percent")
-        .accessibilityHint("Drag left or right to compare the original and processed picture")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment:
@@ -125,7 +122,6 @@ struct PhoneCompareOverlay: View {
     }
 }
 
-/// The Mac player's "Original (Bypassed)" capsule shown while processing is bypassed.
 struct PhoneBypassBadge: View {
     private let player: MediaPlayer?
     private let fixedBypassed: Bool
@@ -149,13 +145,7 @@ struct PhoneBypassBadge: View {
 
     var body: some View {
         if isBypassed {
-            Text("Original (Bypassed)")
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.regularMaterial, in: Capsule())
-                .allowsHitTesting(false)
-                .transition(.opacity)
+            PlayerBypassBadge()
         }
     }
 }

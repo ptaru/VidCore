@@ -112,6 +112,88 @@ struct FileAssociationFormat: Identifiable, Sendable, Equatable {
             additionalUTIs: ["org.smpte.mxf"]
         ),
     ]
+
+    /// Ogg and Opus share a row because macOS can give their extensions the same type.
+    static let audioFormats: [FileAssociationFormat] = [
+        FileAssociationFormat(
+            id: "mp3",
+            name: "MP3 Audio",
+            extensions: ["mp3"],
+            additionalUTIs: ["public.mp3"]
+        ),
+        FileAssociationFormat(
+            id: "m4a",
+            name: "MPEG-4 Audio",
+            extensions: ["m4a"],
+            additionalUTIs: ["com.apple.m4a-audio"]
+        ),
+        FileAssociationFormat(
+            id: "aac",
+            name: "AAC Audio",
+            extensions: ["aac"],
+            additionalUTIs: ["public.aac-audio"]
+        ),
+        FileAssociationFormat(
+            id: "flac",
+            name: "FLAC Audio",
+            extensions: ["flac"],
+            additionalUTIs: ["org.xiph.flac"]
+        ),
+        FileAssociationFormat(
+            id: "wav",
+            name: "Waveform Audio",
+            extensions: ["wav"],
+            additionalUTIs: ["com.microsoft.waveform-audio"]
+        ),
+        FileAssociationFormat(
+            id: "aiff",
+            name: "AIFF Audio",
+            extensions: ["aiff", "aif", "aifc"],
+            additionalUTIs: ["public.aiff-audio", "public.aifc-audio"]
+        ),
+        FileAssociationFormat(
+            id: "ogg",
+            name: "Ogg and Opus Audio",
+            extensions: ["ogg", "oga", "opus"],
+            additionalUTIs: ["org.xiph.ogg-audio", "org.xiph.opus"]
+        ),
+        FileAssociationFormat(
+            id: "mka",
+            name: "Matroska and WebM Audio",
+            extensions: ["mka", "weba"],
+            additionalUTIs: ["org.matroska.mka", "uk.tarun.vidcore.weba"]
+        ),
+        FileAssociationFormat(
+            id: "caf",
+            name: "Core Audio Format",
+            extensions: ["caf"],
+            additionalUTIs: ["com.apple.coreaudio-format"]
+        ),
+        FileAssociationFormat(
+            id: "wma",
+            name: "Windows Media Audio",
+            extensions: ["wma"],
+            additionalUTIs: ["com.microsoft.windows-media-wma"]
+        ),
+        FileAssociationFormat(
+            id: "ac3",
+            name: "Dolby Digital Audio",
+            extensions: ["ac3", "eac3", "ec3"],
+            additionalUTIs: ["public.ac3-audio", "public.enhanced-ac3-audio"]
+        ),
+        FileAssociationFormat(
+            id: "truehd",
+            name: "Dolby TrueHD and MLP Audio",
+            extensions: ["thd", "truehd", "mlp"],
+            additionalUTIs: ["uk.tarun.vidcore.truehd", "uk.tarun.vidcore.mlp"]
+        ),
+        FileAssociationFormat(
+            id: "dts",
+            name: "DTS Audio",
+            extensions: ["dts"],
+            additionalUTIs: ["uk.tarun.vidcore.dts"]
+        ),
+    ]
 }
 
 struct FileAssociationStatus: Sendable, Equatable {
@@ -141,25 +223,24 @@ enum QuickLookExtensionStatus: Sendable, Equatable {
 
 enum SpotlightImporterStatus: Sendable, Equatable {
     case checking
-    /// The importer handled the probe file.
+    /// Importer handled probe.
     case enabled
-    /// The importer did not handle the probe file in time. Switched off, not yet loaded by mds
-    /// (both need mds to restart), or Spotlight is busy; with the switch off mds skips the file.
+    /// Importer missed probe: off, mds not restarted (both need restart) or Spotlight busy; off skips file.
     case notDetected
     case notBundled
 }
 
 enum SystemIntegration {
-    static let mkvReaderExtensionRelativePath = "Contents/Extensions/MKVReader.appex"
+    static let readerExtensionRelativePath = "Contents/Extensions/Reader.appex"
     static let quickLookPreviewRelativePath = "Contents/PlugIns/VidCoreQuickLook.appex"
     static let quickLookThumbnailRelativePath = "Contents/PlugIns/VidCoreThumbnail.appex"
     static let spotlightImporterRelativePath = "Contents/Library/Spotlight/VidCoreSpotlight.mdimporter"
-    private static let mkvReaderExtensionID = "uk.tarun.vidcore.reader"
+    private static let readerExtensionID = "uk.tarun.vidcore.reader"
 
     @concurrent
     static func allAssociationStatuses() async -> [String: FileAssociationStatus] {
         var result: [String: FileAssociationStatus] = [:]
-        for format in FileAssociationFormat.videoFormats {
+        for format in FileAssociationFormat.videoFormats + FileAssociationFormat.audioFormats {
             result[format.id] = associationStatus(for: format)
         }
         return result
@@ -280,8 +361,7 @@ enum SystemIntegration {
         return received ? .enabled : .disabled
     }
 
-    /// Writes a probe file holding a random token where Spotlight indexes the app's container
-    /// (not Caches, which it skips), then waits for the importer to echo the token as the title.
+    /// Writes random-token probe where Spotlight indexes (not Caches) and waits for title echo.
     @MainActor
     static func probeSpotlightImporterStatus() async -> SpotlightImporterStatus {
         guard isExtensionBundled(relativePath: spotlightImporterRelativePath) else {
@@ -361,7 +441,8 @@ enum SystemIntegration {
                                              extensions: nil, formatDescriptionOut: &format) == noErr,
               let format else { return .notActive }
         var properties: CFDictionary?
-        switch __VTCopyVideoDecoderExtensionProperties(format, &properties) {
+        // VideoToolbox can throw on an incomplete extension record; the shim turns that into an error.
+        switch VCCopyVideoDecoderExtensionProperties(format, &properties) {
         case kVTExtensionDisabledErr: return .disabled
         case kVTExtensionConflictErr: return .conflict
         case noErr: break
@@ -381,8 +462,7 @@ enum SystemIntegration {
             ? .enabled : .enabledFromOtherCopy(path: url.path)
     }
 
-    /// Use a fresh local asset for each exchange to avoid cached metadata.
-    /// Confirm writes in a second reader instance before displaying success.
+    /// Fresh local asset per exchange avoids cached metadata; second reader confirms writes.
     @available(macOS 15, *)
     @concurrent
     static func readerSettings(applying change: MCReaderCodecSettings? = nil) async throws -> MCReaderCodecSettings {
@@ -415,8 +495,8 @@ enum SystemIntegration {
     }
 
     @concurrent
-    static func probeMKVReaderStatus() async -> MediaExtensionStatus {
-        guard isExtensionBundled(relativePath: mkvReaderExtensionRelativePath) else {
+    static func probeReaderStatus() async -> MediaExtensionStatus {
+        guard isExtensionBundled(relativePath: readerExtensionRelativePath) else {
             return .notBundled
         }
         guard #available(macOS 15.0, *) else {
@@ -486,7 +566,7 @@ enum SystemIntegration {
 
     @available(macOS 15.0, *)
     private static func classify(_ props: AVMediaExtensionProperties) -> MediaExtensionStatus {
-        if props.extensionIdentifier == mkvReaderExtensionID {
+        if props.extensionIdentifier == readerExtensionID {
             if props.containingBundleURL.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL {
                 return .enabled
             }
@@ -514,8 +594,7 @@ enum SystemIntegration {
         return name
     }
 
-    /// Minimal valid Matroska EBML header + Segment (Info + Tracks) so AVFoundation routes
-    /// the probe file to any active Matroska MediaExtension reader.
+    /// Minimal Matroska EBML header + Segment (Info + Tracks) so AVFoundation routes probe to active reader.
     private static func minimalMatroskaProbeData() -> Data {
         func ebmlElement(_ id: [UInt8], payload: Data) -> Data {
             var out = Data(id)

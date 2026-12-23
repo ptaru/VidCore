@@ -105,6 +105,7 @@ final class SaveExportSemanticsTests: XCTestCase {
     func testExportControllerSaveModeContainersAndCodecs() {
         let url = URL(fileURLWithPath: "/tmp/sample.mp4")
         let viewModel = PlayerViewModel(url: url)
+        viewModel.player.volume = 0
 
         let exportController = ExportController(viewModel: viewModel)
         XCTAssertFalse(exportController.isSaving)
@@ -136,6 +137,7 @@ final class SaveExportSemanticsTests: XCTestCase {
         try await FixtureClip.write(to: clipURL, seconds: 1, textured: false)
 
         let viewModel = PlayerViewModel(url: clipURL)
+        viewModel.player.volume = 0
         try await viewModel.player.load(url: clipURL)
         viewModel.rebaselineEdits()
 

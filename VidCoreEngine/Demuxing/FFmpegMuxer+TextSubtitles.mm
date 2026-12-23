@@ -35,8 +35,7 @@ BOOL textFail(NSError **error, int code, NSString *message) {
   return NO;
 }
 
-/// A `tx3g` sample description: bottom-centred white text in a default font, as FFmpeg's
-/// mov_text encoder writes. Players style the text themselves; this only has to be valid.
+/// tx3g sample description: bottom-centred white default-font text, as FFmpeg's mov_text writes; players style text.
 const uint8_t TextSampleEntry[] = {
     0x00, 0x00, 0x00, 0x00,              // displayFlags
     0x01,                                // horizontal justification: centre
@@ -55,7 +54,7 @@ const uint8_t TextSampleEntry[] = {
 
 bool isMatroska(AVFormatContext *output) { return strcmp(output->oformat->name, "matroska") == 0; }
 
-} // namespace
+}
 
 @implementation FFmpegMuxer (TextSubtitles)
 

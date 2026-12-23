@@ -3,7 +3,6 @@ import XCTest
 
 final class DolbyVisionConfigurationTests: XCTestCase {
     func testParsesProfile81Record() throws {
-        // Profile 8, level 6, RPU and BL present, compatibility 1.
         let record = Data([0x01, 0x00, 0x10, 0x35, 0x10] + [UInt8](repeating: 0, count: 19))
         let configuration = try XCTUnwrap(DolbyVisionConfiguration(record: record))
         XCTAssertEqual(configuration.profile, 8)

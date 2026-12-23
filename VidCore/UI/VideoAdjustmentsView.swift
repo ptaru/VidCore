@@ -61,8 +61,6 @@ struct VideoAdjustmentsView: View {
     }
 }
 
-/// Processing profile, A/B compare, watermark removal, and processing controls shared by
-/// `VideoAdjustmentsView` and the macOS Tracks sidebar.
 struct VideoProcessingFormSections: View {
     @Bindable var player: MediaPlayer
     var viewModel: PlayerViewModel? = nil
@@ -121,7 +119,7 @@ struct VideoProcessingFormSections: View {
                 Text("Compare")
             } footer: {
                 #if os(macOS)
-                Text("Drag the divider in the player window to compare the original fast path (left) against active processing (right). Hold \\ in the player window to temporarily bypass processing.")
+                Text("Drag the divider in the player window to compare the original fast path (left) against active processing (right). Hold \\ to bypass processing temporarily.")
                     .foregroundStyle(.secondary)
                 #else
                 Text("Drag the divider on the picture to compare the original fast path (left) against active processing (right). Hold the Bypass control on the picture, or hold \\ with a hardware keyboard, to temporarily show the original.")
@@ -172,10 +170,10 @@ struct VideoProcessingFormSections: View {
                 Text("Watermark Removal")
             } footer: {
                 #if os(macOS)
-                Text("Drag a box around a static translucent logo in the player window. VidCore samples frames in the background to estimate and invert its alpha matte without blurring. Adjust Strength if traces of the logo remain or its outline turns dark.")
+                Text("Drag a box around a static translucent logo in the player window. Adjust Strength if traces of the logo remain or its outline turns dark.")
                     .foregroundStyle(.secondary)
                 #else
-                Text("Drag a box around a static translucent logo on the picture. VidCore samples frames in the background to estimate and invert its alpha matte without blurring. Adjust Strength if traces of the logo remain or its outline turns dark.")
+                Text("Drag a box around a static translucent logo on the picture. Adjust Strength if traces of the logo remain or its outline turns dark.")
                     .foregroundStyle(.secondary)
                 #endif
             }
@@ -226,7 +224,6 @@ struct VideoProcessingFormSections: View {
     }
 }
 
-/// Geometry, framing, deinterlacing and picture controls shared by Video Adjustments and the Export sheet.
 struct VideoAdjustmentsControls: View {
     @Binding var picture: VideoPictureAdjustments
     @Binding var geometry: VideoGeometryOverrides
@@ -248,16 +245,16 @@ struct VideoAdjustmentsControls: View {
                     } label: {
                         Image(systemName: "rotate.left")
                     }
-                    .help("Rotate 90° Anticlockwise")
-                    .accessibilityLabel("Rotate 90° Anticlockwise")
+                    .help("Rotate Anticlockwise")
+                    .accessibilityLabel("Rotate Anticlockwise")
 
                     Button {
                         geometry.rotationQuarterTurns += 1
                     } label: {
                         Image(systemName: "rotate.right")
                     }
-                    .help("Rotate 90° Clockwise")
-                    .accessibilityLabel("Rotate 90° Clockwise")
+                    .help("Rotate Clockwise")
+                    .accessibilityLabel("Rotate Clockwise")
                 }
                 // In an iOS form row, plain buttons merge into one action; bordered style keeps them separate.
                 .buttonStyle(.bordered)
@@ -325,28 +322,14 @@ struct VideoAdjustmentsControls: View {
 
     private func slider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
         let percentage = value.wrappedValue.formatted(.percent.precision(.fractionLength(0)))
-        let label = Text(title).frame(width: 100, alignment: .leading)
-        let step = 0.01
         return HStack {
-            #if os(iOS)
-            // iOS doesn't show a slider's own label.
-            Text(title).frame(width: 90, alignment: .leading).accessibilityHidden(true)
-            #endif
-            Group {
-                if #available(macOS 26, *) {
-                    // SwiftUI adds ticks for stepped sliders on macOS 26 and later.
-                    Slider(value: Binding(
-                        get: { value.wrappedValue },
-                        set: { newValue in
-                            let steps = ((newValue - range.lowerBound) / step).rounded()
-                            value.wrappedValue = min(range.upperBound, range.lowerBound + steps * step)
-                        }
-                    ), in: range) { label }
-                } else {
-                    Slider(value: value, in: range, step: step) { label }
-                }
-            }
-            .accessibilityValue(percentage)
+            SteppedSlider(
+                value: value,
+                range: range,
+                step: 0.01,
+                label: title,
+                accessibilityValue: percentage
+            )
 
             Text(percentage)
                 .monospacedDigit()
@@ -357,7 +340,6 @@ struct VideoAdjustmentsControls: View {
     }
 }
 
-/// Deinterlacing pickers shared by the Video Adjustments popover and Settings.
 struct VideoDeinterlaceControls: View {
     @Binding var settings: VideoDeinterlaceSettings
 

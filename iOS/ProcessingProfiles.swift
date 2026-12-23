@@ -60,7 +60,7 @@ struct ProfileEditor: View {
             } header: {
                 Text("Current Processing")
             } footer: {
-                Text("Use the current picture’s processing as the default, or apply the default to it now. Profiles apply when their rule matches or when chosen from the player’s Processing panel.")
+                Text("Profiles apply when their rule matches or when chosen from the player’s Processing panel.")
             }
             Section {
                 if profiles.items.isEmpty {
@@ -101,7 +101,7 @@ struct ProfileEditor: View {
             } header: {
                 Text("Profiles")
             } footer: {
-                Text("Tap a profile to edit it. Swipe left to delete, or tap Edit to reorder and delete. Enabled profiles apply automatically when a file opens (first match wins); disabled profiles remain manual presets in the player’s Processing panel.")
+                Text("Tap to edit, swipe left to delete, or tap Edit to reorder. Enabled profiles apply automatically when a file opens (first match wins); disabled ones stay manual presets.")
             }
         }
         .navigationTitle("Profiles")
@@ -231,9 +231,6 @@ private struct ProcessingProfileForm: View {
                 }
             } header: {
                 Text("Current Picture")
-            } footer: {
-                Text("Update copies the current picture’s processing settings into this profile. Apply changes the current picture now.")
-                    .foregroundStyle(.secondary)
             }
 
             VideoProcessingControls(settings: $profile.settings, usesInlineNavigation: true)

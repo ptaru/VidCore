@@ -4,7 +4,6 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Screenshot file formats shared by the Mac and iOS apps.
 public enum ScreenshotFormat: String, CaseIterable, Sendable {
     case heicHDR
     case pngHDR
@@ -57,7 +56,6 @@ public enum ScreenshotFormat: String, CaseIterable, Sendable {
         return isHDR ? .pngHDR : .png
     }
 
-    /// Clears the chosen SDR and HDR formats so each falls back to its default.
     public static func resetPreferred() {
         UserDefaults.standard.removeObject(forKey: sdrDefaultsKey)
         UserDefaults.standard.removeObject(forKey: hdrDefaultsKey)

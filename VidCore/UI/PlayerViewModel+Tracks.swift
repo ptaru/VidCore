@@ -64,32 +64,12 @@ extension PlayerViewModel {
         }
     }
 
-    /// Applies the audio and subtitle choices carried from the previous playlist item.
-    func applyCarriedTracks(_ carried: CarriedTracks) async {
-        if let audio = carried.audio,
-           let index = CarriedTracks.match(audio, in: player.audioTracks, language: \.language, title: \.title),
-           index != player.selectedAudioTrackIndex {
-            await player.selectAudioTrack(at: index)
-        }
-        switch carried.subtitle {
-        case .none:
-            break
-        case .some(.none):
-            if player.selectedSubtitleTrackIndex != -1 { await player.selectSubtitleTrack(at: -1) }
-        case .some(.some(let choice)):
-            if let index = CarriedTracks.match(choice, in: player.subtitleTracks, language: \.language, title: \.title),
-               index != player.selectedSubtitleTrackIndex {
-                await player.selectSubtitleTrack(at: index)
-            }
-        }
-    }
-
     func openExternalAudioFiles() async {
         guard player.decoder != nil, player.canSwitchTracks else { return }
         let panel = NSOpenPanel()
         panel.title = "Add Audio Files"
         panel.prompt = "Add"
-        panel.message = "Choose an alternate mix, dub, or commentary to play with this video."
+        panel.message = "Choose an alternate mix, dub, or commentary."
         panel.directoryURL = url.deletingLastPathComponent()
         panel.allowedContentTypes = [.audio, .movie]
         panel.allowsMultipleSelection = true

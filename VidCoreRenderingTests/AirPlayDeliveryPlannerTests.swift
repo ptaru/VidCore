@@ -2,7 +2,6 @@ import Foundation
 import XCTest
 @testable import VidCoreEngine
 
-/// The delivery rules, without opening media.
 final class AirPlayDeliveryPlannerTests: XCTestCase {
     private typealias Planner = AirPlayDeliveryPlanner
 
@@ -19,7 +18,6 @@ final class AirPlayDeliveryPlannerTests: XCTestCase {
         Planner.encodedVariants(configuration: config("/a.mkv", ladder: ladder), facts: facts, copiesVideo: copies)
     }
 
-    /// A custom rung resolves against the source: never upscaled, SDR for H.264, rate capped, own bitrate.
     func testCustomLadderRungs() {
         let ladder = AirPlayLadder(rungs: [
             .init(codec: .h264, maximumHeight: 720, range: .source, bitrate: .fixed(3_000_000), maximumFrameRate: 30),
@@ -38,7 +36,6 @@ final class AirPlayDeliveryPlannerTests: XCTestCase {
         XCTAssertNil(variants[1].videoBitrate)
     }
 
-    /// Repeats of the copy or an earlier rung are skipped; an empty ladder falls back to the standard one.
     func testLadderSkipsRepeatsAndFallsBackWhenEmpty() {
         let repeats = AirPlayLadder(rungs: [.init(codec: .hevc), .init(codec: .hevc, maximumHeight: 2160), .init(codec: .hevc)])
         XCTAssertEqual(encodes(repeats, facts(), copies: false).count, 1)
@@ -55,7 +52,6 @@ final class AirPlayDeliveryPlannerTests: XCTestCase {
         XCTAssertEqual(fallback.map(\.videoBitrate), standard.map(\.videoBitrate))
     }
 
-    /// Without the original in the ladder, nothing is copied and the ladder is all there is.
     func testLadderWithoutOriginalReencodes() {
         let only = AirPlayLadder(rungs: [.init(codec: .hevc, maximumHeight: 1080, bitrate: .fixed(8_000_000))])
         XCTAssertNotNil(Planner.copyRejection(configuration: config("/a.mkv", ladder: only), source: facts().source))
@@ -68,7 +64,6 @@ final class AirPlayDeliveryPlannerTests: XCTestCase {
         XCTAssertEqual(plan.encodedVideo.first?.videoBitrate, 8_000_000)
     }
 
-    /// A rate a hair over a rung's limit fits it; clearly higher rates are divided down.
     func testRungFrameRateLimitAllowsRounding() {
         for (fps, limit, expected) in [(24.0003, 24.0, 24.0003), (23.976, 24, 23.976), (25.01, 25, 25.01),
                                        (48, 24, 24), (50, 25, 25), (59.94, 30, 29.97), (60, 60, 60)] {
@@ -87,7 +82,6 @@ final class AirPlayDeliveryPlannerTests: XCTestCase {
         XCTAssertFalse(decoded.isStandard)
     }
 
-    /// An original-only ladder offers the copy alone; an uncopyable source still gets the standard encodes.
     func testOriginalOnlyLadderLeavesCopyAlone() {
         let off = config("/a.mkv", ladder: AirPlayLadder(rungs: [.init(codec: .original)]))
         let copied = Planner.planHLS(
@@ -129,8 +123,6 @@ final class AirPlayDeliveryPlannerTests: XCTestCase {
             configuration: config("/a.mkv", forceReencode: true), source: facts().source))
     }
 
-    /// A copyable source: its video first on a 6 s keyframe timeline, an H.264 SDR variant,
-    /// and an I-frame window per keyframe.
     func testPlanCopiesWithCompatibilityVariant() {
         let plan = Planner.planHLS(
             configuration: config("/a.mkv"), facts: facts(), keyframeIndex: { .init(entries: keyframes) },
@@ -174,8 +166,6 @@ final class AirPlayDeliveryPlannerTests: XCTestCase {
         XCTAssertTrue(h264Plan.audio.isEmpty)
     }
 
-    /// Without a copy: HEVC at source size and range, lower-rate 1080p HEVC, then 1080p H.264 SDR;
-    /// at most 60 fps, on fixed 6 s segments.
     func testPlanEncodesWhenCopyIsRejectedOrUnmeasurable() {
         let plan = Planner.planHLS(
             configuration: config("/a.mkv"), facts: facts(codec: "av1", fps: 120),
@@ -210,8 +200,7 @@ final class AirPlayDeliveryPlannerTests: XCTestCase {
         }
     }
 
-    /// Sources above 60 fps and interlaced sources are never copied. Interlaced video encodes
-    /// one picture per field unless deinterlacing is off.
+    /// Interlaced video encodes one picture per field unless deinterlacing is off.
     func testFrameRateAndInterlaceRules() {
         let hls = config("/a.mkv")
         XCTAssertNotNil(Planner.copyRejection(configuration: hls, source: facts(fps: 120).source))
@@ -244,8 +233,6 @@ final class AirPlayDeliveryPlannerTests: XCTestCase {
         XCTAssertFalse(Planner.encodeRate(facts: interlaced(fps: 25), picture: off).deinterlacesFields)
     }
 
-    /// A copy starts at the requested start (a keyframe within a frame interval, or the stream's
-    /// first keyframe); a mid-GOP range is encoded, and every variant covers the whole range.
     func testCopyTimelineStartsAtRequestedStart() {
         func plan(lower: Double, upper: Double = 60, keyframes times: [Double], fps: Double = 24) -> AirPlayHLSPlan {
             let base = facts(fps: fps)
@@ -265,13 +252,12 @@ final class AirPlayDeliveryPlannerTests: XCTestCase {
         }
         let everyTwo = Array(stride(from: 0.0, to: 60, by: 2))
 
-        // Aligned: copied from the keyframe at the start.
         let aligned = plan(lower: 10, upper: 40, keyframes: everyTwo)
         XCTAssertNotNil(aligned.copyVideo)
         assertCovers(aligned.windows, 10, 40, "aligned")
         assertCovers(aligned.keyframeWindows, 10, 40, "aligned I-frames")
 
-        // Unaligned: the next keyframe is 4 s late, so nothing is copied.
+        // Unaligned: next keyframe is 4 s late.
         let unaligned = plan(lower: 10, upper: 40, keyframes: [0, 6, 14, 20, 26, 32, 38])
         XCTAssertNil(unaligned.copyVideo)
         XCTAssertTrue(unaligned.keyframeWindows.isEmpty)
@@ -295,13 +281,12 @@ final class AirPlayDeliveryPlannerTests: XCTestCase {
         XCTAssertNotNil(whole.copyVideo)
         assertCovers(whole.windows, 0, 60, "whole file")
 
-        // A range too short for two keyframes is encoded, covering the range.
+        // A range too short for two keyframes is encoded.
         let short = plan(lower: 10, upper: 11, keyframes: everyTwo)
         XCTAssertNil(short.copyVideo)
         assertCovers(short.windows, 10, 11, "short range")
     }
 
-    /// Rates above 60 fps are divided down by the smallest whole number that fits, keeping fractional rates.
     func testFrameRateReduction() {
         let expected: [(Double, Double)] = [
             (23.976, 23.976), (25, 25), (29.97, 29.97), (50, 50), (59.94, 59.94), (60, 60),
@@ -315,7 +300,6 @@ final class AirPlayDeliveryPlannerTests: XCTestCase {
         }
     }
 
-    /// I-frame windows: each segment split evenly into parts of at most the keyframe interval.
     func testSubdividedWindows() {
         let windows = [AirPlaySegmentWindow(index: 0, start: 10, end: 16), AirPlaySegmentWindow(index: 1, start: 16, end: 17)]
         let parts = Planner.subdivided(windows, maximumDuration: 2)
@@ -324,8 +308,6 @@ final class AirPlayDeliveryPlannerTests: XCTestCase {
         XCTAssertEqual(parts.map(\.end), [12, 14, 16, 17])
     }
 
-    /// Audio renditions: the source's own when copyable, multichannel AAC for other surround
-    /// formats, and stereo AAC always.
     func testAudioRenditions() {
         typealias Audio = AirPlaySourceFacts.Audio
         XCTAssertEqual(Planner.audioRenditions(for: Audio(codecName: "eac3", channels: 6)),
@@ -339,8 +321,8 @@ final class AirPlayDeliveryPlannerTests: XCTestCase {
         XCTAssertEqual(Planner.audioRenditions(for: Audio(codecName: "aac", channels: 6)).map(\.groupID), ["aac-mc", "aac-stereo"])
         XCTAssertEqual(Planner.audioRenditions(for: Audio(codecName: "flac", channels: 2)), [.aac(channels: 2)])
         XCTAssertTrue(Planner.audioRenditions(for: nil).isEmpty)
-        // Late-starting audio is re-encoded (AAC fills the gap with silence); copied, the first
-        // segments would hold no samples (Apple's validator, 641084).
+        // Late-starting audio is re-encoded: AAC fills silence; a copy's first segments hold no samples
+        // (Apple's validator, 641084).
         XCTAssertEqual(Planner.audioRenditions(for: Audio(codecName: "ac3", channels: 6, startsLate: true)),
                        [.aac(channels: 6), .aac(channels: 2)])
     }

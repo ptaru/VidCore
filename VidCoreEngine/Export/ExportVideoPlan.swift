@@ -186,7 +186,7 @@ extension FFmpegMuxerVideoFormat {
         format.colorTransfer = Int32(plan.colorTransfer)
         format.colorSpace = Int32(plan.colorSpace)
         format.fullRange = false
-        format.chromaLocation = Int32(plan.chromaLocation) // As the conversion samples it.
+        format.chromaLocation = Int32(plan.chromaLocation)
         format.bitDepth = Int32(plan.bitDepth)
         if plan.color == .dolbyVision {
             format.dolbyVisionConfiguration = DolbyVisionExport.configuration(

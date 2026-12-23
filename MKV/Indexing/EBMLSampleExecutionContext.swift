@@ -9,10 +9,17 @@ struct EBMLClusterTrackInfo {
     var codec: String? = nil
     var strippedHeader: Data? = nil
     var alacFrameLength: Int? = nil
+    var flacBlockSize: Int? = nil
+    /// Bytes per sample frame of byte-aligned PCM.
+    var pcmFrameBytes: Int? = nil
+    /// Frames in every packet but the last, where the codec or the file's first packets establish it.
+    var packetGrid: Int? = nil
+    /// The track's first block timestamp, which the grid is counted from.
+    var packetOrigin: Double = 0
 }
 
-/// Immutable worker inputs. Structural discovery and ordered track merging stay with the provider;
-/// the shared completed-metadata cache retains its own lock.
+/// Immutable worker inputs; structural discovery and ordered merging stay with the provider, and the shared
+/// cache keeps its own lock.
 struct EBMLSampleExecutionContext {
     let timecodeScale: UInt64
     let trackInfo: [Int: EBMLClusterTrackInfo]

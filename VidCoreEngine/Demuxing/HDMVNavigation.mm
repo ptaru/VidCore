@@ -78,8 +78,7 @@
 - (void)advanceToTime:(double)seconds {
   if (_failure) return;
   if (!std::isfinite(seconds)) seconds = 0;
-  // A jump the disc didn't ask for is a viewer seek: move libbluray there so its read-ahead,
-  // events and chapter tracking follow the player.
+  // Viewer seek: move libbluray so read-ahead, events and chapter tracking follow the player.
   if (_title && std::fabs(seconds - _lastSeconds) > 1.5)
     bd_seek_time(_disc, uint64_t(std::max(0.0, seconds) * 90000));
   _lastSeconds = seconds;

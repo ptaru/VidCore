@@ -1,7 +1,7 @@
 import Foundation
 
-/// Walks AVC or HEVC SEI messages in an unescaped RBSP with the NAL header removed.
-/// Payloads are ranges in the original Data, including empty payloads.
+/// Walks AVC/HEVC SEI messages in an RBSP without NAL header; payloads are ranges in the original Data (empty
+/// included).
 public struct SEIMessages: Sequence, IteratorProtocol {
     private let rbsp: Data
     private var cursor: Data.Index

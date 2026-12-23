@@ -2,8 +2,8 @@
 using namespace metal;
 #include "AV1GrainTypes.h"
 
-// Horizontal overlap precedes vertical overlap, with signed rounding and
-// clipping after each blend; only subsampled axes use one-sample overlap.
+// Horizontal overlap precedes vertical, with signed rounding and clipping after each blend; only subsampled
+// axes use one-sample overlap.
 inline int blendNoise(int previous, int current, int position, int subsampled, int bound) {
     int oldWeight = subsampled ? 23 : (position ? 17 : 27);
     int newWeight = subsampled ? 22 : 44 - oldWeight;
@@ -62,8 +62,7 @@ inline float synthesise(device const AV1GrainTables &t, device const uchar *bloc
     return float(clamp(sample + change, low, high)) / storageMax;
 }
 
-// One thread owns a chroma sample and its luma samples; chroma scaling uses the
-// top row's original luma codes before noise.
+// One thread owns a chroma sample and its luma samples; chroma scaling uses top-row original luma codes before noise.
 kernel void av1FilmGrain(
     texture2d<float, access::read> y [[texture(0)]],
     texture2d<float, access::read> u [[texture(1)]],

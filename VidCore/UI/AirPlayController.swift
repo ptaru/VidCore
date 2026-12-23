@@ -14,11 +14,16 @@ final class AirPlayController {
     static let logger = Logger(subsystem: "com.player", category: "AirPlay")
 
     let avPlayer: AVPlayer
+    /// The player being cast; a playlist hands the controller on to its next item's.
     private(set) weak var viewModel: PlayerViewModel?
 
     private(set) var isActive = false
     private(set) var isPreparing = false
     private(set) var isPlaying = false
+    /// The cast reached the end of the item; cleared by seeking or by another stream.
+    private(set) var isFinished = false
+    /// A playlist is moving on: the receiver keeps the ended stream, paused, while the next item loads.
+    private(set) var awaitsNextItem = false
     private(set) var isLocalPreviewOpen = false
     private(set) var isPresentingRoutePicker = false
     var showsDebugOverlay: Bool {
@@ -46,6 +51,7 @@ final class AirPlayController {
     @ObservationIgnored private var timeJumpedObserver: NSObjectProtocol?
     @ObservationIgnored private var itemStatusObserver: NSKeyValueObservation?
     @ObservationIgnored private var failedToPlayObserver: NSObjectProtocol?
+    @ObservationIgnored private var playedToEndObserver: NSObjectProtocol?
     @ObservationIgnored private var mediaSelectionObserver: NSObjectProtocol?
     @ObservationIgnored private var previewWindow: NSWindow?
     @ObservationIgnored private var previewCloseObserver: NSObjectProtocol?
@@ -60,9 +66,8 @@ final class AirPlayController {
     func reloadFinished() async {
         await reloadTask?.value
     }
-    /// The one route picker for `avPlayer`. AVKit ties a picked route to the picker view and
-    /// deallocating it tears the route down, so the controller owns it for life; `RoutePickerButton`
-    /// only hosts it while the controls are shown.
+    /// The one route picker for `avPlayer`; deallocating it ends an active route, so the controller owns it
+    /// for life and `RoutePickerButton` only hosts it while shown.
     @ObservationIgnored private(set) var routePickerView: AVRoutePickerView!
     private(set) var isRoutePickerPressed = false
     @ObservationIgnored private var pickerMouseMonitor: Any?
@@ -82,8 +87,7 @@ final class AirPlayController {
             "AirPlay Preview — \(sourceFileName) (\(encodingSummary(playing: diagnostics)))"
         }
 
-        /// Which tracks reach the receiver unchanged vs re-encoded: variants the client last
-        /// asked for, or before that, whether any variant copies.
+        /// Labels tracks from variants the client last requested, else from whether any variant copies.
         private func encodingSummary(playing diagnostics: AirPlayDiagnostics?) -> String {
             guard let info else { return "Re-encoded" }
             let playingVideo = diagnostics?.renditions.contains { $0.id == diagnostics?.activeVideoID && $0.requests > 0 } == true
@@ -210,7 +214,7 @@ final class AirPlayController {
     }
 
     func play() {
-        guard isActive else { return }
+        guard isActive, !awaitsNextItem else { return }
         avPlayer.play()
         if let rate = viewModel?.playbackRate, rate != 1.0 {
             avPlayer.rate = Float(rate)
@@ -233,7 +237,8 @@ final class AirPlayController {
     }
 
     func seek(to absoluteSeconds: Double) async {
-        guard isActive else { return }
+        guard isActive, !awaitsNextItem else { return }
+        isFinished = false
         let rel = max(0, absoluteSeconds - (active?.origin ?? 0))
         let target = CMTime(seconds: rel, preferredTimescale: 600)
         await avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
@@ -333,7 +338,7 @@ final class AirPlayController {
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
-                guard let self, self.isActive else { return }
+                guard let self, self.isActive, !self.awaitsNextItem else { return }
                 let origin = self.active?.origin ?? 0
                 let seconds = time.seconds
                 if seconds.isFinite {
@@ -370,6 +375,19 @@ final class AirPlayController {
                 self?.handleReceiverFailure(error, item: item)
             }
         }
+        playedToEndObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let item = notification.object as? AVPlayerItem
+            MainActor.assumeIsolated {
+                guard let self, self.isActive, !self.awaitsNextItem, let item,
+                      item === self.avPlayer.currentItem else { return }
+                self.isPlaying = false
+                self.isFinished = true
+            }
+        }
         timeJumpedObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.timeJumpedNotification,
             object: nil,
@@ -378,7 +396,7 @@ final class AirPlayController {
             // Only the item crosses into the main actor's isolation, not the notification.
             let item = notification.object as? AVPlayerItem
             MainActor.assumeIsolated {
-                guard let self, self.isActive, let item,
+                guard let self, self.isActive, !self.awaitsNextItem, let item,
                       item === self.avPlayer.currentItem
                 else { return }
                 let origin = self.active?.origin ?? 0
@@ -405,6 +423,10 @@ final class AirPlayController {
             NotificationCenter.default.removeObserver(failedToPlayObserver)
             self.failedToPlayObserver = nil
         }
+        if let playedToEndObserver {
+            NotificationCenter.default.removeObserver(playedToEndObserver)
+            self.playedToEndObserver = nil
+        }
         if let timeJumpedObserver {
             NotificationCenter.default.removeObserver(timeJumpedObserver)
             self.timeJumpedObserver = nil
@@ -429,8 +451,7 @@ final class AirPlayController {
             audioStreamIndex: audioIndex,
             picture: player.pictureAdjustments,
             geometry: player.geometryOverrides,
-            // Paced by the receiver like playback: export's software VP9 is faster than real time
-            // but costs far more CPU and memory.
+            // Paced like playback: export's software VP9 is faster than real time but costs far more CPU and memory.
             hardware: .preferences(forExport: false),
             forceReencode: forcesReencode,
             subtitleTracks: player.airPlaySubtitleTracks,
@@ -439,8 +460,8 @@ final class AirPlayController {
         )
     }
 
-    /// Builds and serves a stream for current settings from source time `time`, keeping what it
-    /// can of `reusing`'s stream; stops the session if starting fails or is cancelled.
+    /// Builds and serves a stream from source time `time`, reusing what it can of `previous`; stops on
+    /// failure or cancellation.
     private func startStream(
         at time: Double, loopbackOnly: Bool, fallsBackToLoopback: Bool, reusing previous: AirPlaySession? = nil
     ) async throws -> ActiveStream? {
@@ -464,6 +485,7 @@ final class AirPlayController {
     private func adopt(_ stream: ActiveStream, at time: Double, volume: Double?) async {
         let previous = active
         active = stream
+        isFinished = false
         // A loop for the previous stream may have ended with it.
         startDiagnosticsLoop()
         if let volume {
@@ -498,8 +520,7 @@ final class AirPlayController {
         closePreviewWindow()
         let playerView = AVPlayerView()
         playerView.player = avPlayer
-        // Inline, not floating: on macOS 27 a floating panel cancels its fade timer while
-        // hovered and never re-arms it, so controls stick until the mouse leaves.
+        // Inline, not floating: on macOS 27 a floating panel cancels its fade timer while hovered and never re-arms it.
         playerView.controlsStyle = .inline
 
         if let contentOverlay = playerView.contentOverlayView {
@@ -580,7 +601,6 @@ final class AirPlayController {
         if window.title != title { window.title = title }
     }
 
-    /// The active stream's diagnostics now; nil when not streaming.
     func captureDebugMetrics() async -> AirPlayDebugMetrics? {
         guard let active else { return nil }
         return await captureDebugMetrics(of: active)
@@ -662,6 +682,52 @@ final class AirPlayController {
         NowPlayingManager.shared.update(from: viewModel)
     }
 
+    /// Moves the cast to the next playlist item's player, before that item loads.
+    func handOver(to next: PlayerViewModel) {
+        viewModel = next
+        reloadTask?.cancel()
+        reloadTask = nil
+        observationGeneration &+= 1
+        lastLiveSettingsKey = nil
+        lastSubtitleTrackIndex = nil
+        avPlayer.pause()
+        isPlaying = false
+        isFinished = false
+        currentTime = 0
+        awaitsNextItem = true
+    }
+
+    /// Sends the item `handOver` moved to; if it cannot be cast, AirPlay ends and the item plays locally.
+    func castNextItem() async {
+        guard isActive, awaitsNextItem, let viewModel, let current = active else { return }
+        let time = viewModel.player.currentTime
+        do {
+            guard let stream = try await startStream(
+                at: time, loopbackOnly: current.isLoopback, fallsBackToLoopback: false) else {
+                await teardownSession()
+                return
+            }
+            guard !Task.isCancelled, isActive, awaitsNextItem, self.viewModel === viewModel else {
+                await stream.session.stop()
+                return
+            }
+            await adopt(stream, at: time, volume: viewModel.volume)
+            guard !Task.isCancelled, isActive, active?.session === stream.session,
+                  self.viewModel === viewModel else { return }
+            currentTime = time
+            awaitsNextItem = false
+            lastLiveSettingsKey = LiveSettingsKey(from: viewModel)
+            observationGeneration &+= 1
+            observeLiveSettings(generation: observationGeneration)
+        } catch {
+            // Cancelled by a further skip, whose item takes the cast over.
+            guard !Task.isCancelled, self.viewModel === viewModel else { return }
+            Self.logger.error("AirPlay next item failed: \(error.localizedDescription, privacy: .public)")
+            await teardownSession()
+            errorMessage = error.localizedDescription
+        }
+    }
+
     private func observeLiveSettings(generation: UInt64) {
         guard isActive, observationGeneration == generation, let viewModel else { return }
         withObservationTracking {
@@ -692,9 +758,8 @@ final class AirPlayController {
         }
     }
 
-    /// Replaces the live stream with one for current settings while the old stream keeps playing.
-    /// Prepares from a time predicted using the last reload's duration, and keeps what the
-    /// change leaves alone (e.g. video for an audio change).
+    /// Replaces the live stream while the old plays on; predicts start from last reload's duration and reuses
+    /// unchanged parts.
     private func reloadActiveSession() async {
         guard isActive, let current = active else { return }
         let started = ContinuousClock.now
@@ -736,6 +801,8 @@ final class AirPlayController {
 
     private func exitAirPlay(resumeLocal: Bool) async {
         let wasPlaying = isPlaying
+        // Between playlist items the stream's position belongs to the previous file.
+        let resumeLocal = resumeLocal && !awaitsNextItem
         let origin = active?.origin ?? 0
         let avSeconds = avPlayer.currentTime().seconds
         let resumeTime = avSeconds.isFinite ? origin + max(0, avSeconds) : currentTime
@@ -778,6 +845,8 @@ final class AirPlayController {
         isActive = false
         isPreparing = false
         isPlaying = false
+        isFinished = false
+        awaitsNextItem = false
         return session
     }
 

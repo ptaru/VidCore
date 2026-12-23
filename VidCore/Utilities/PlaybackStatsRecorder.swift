@@ -3,16 +3,16 @@ import VidCoreEngine
 
 @MainActor
 enum PlaybackStatsRecorder {
-    /// How often stats are read; the player refreshes them at most every 0.2 s.
+    /// Stats read interval; player refreshes at most every 0.2 s.
     static let sampleInterval = Duration.milliseconds(250)
 
     struct Sample: Encodable {
-        /// Seconds since recording started.
+        /// Seconds since recording start.
         var elapsed: Double
         var clock: Double
-        /// Presentation time of the picture on screen; nil before the first.
+        /// On-screen picture presentation time; nil before first.
         var pts: Double?
-        /// Clock minus on-screen picture time (positive when video lags); up to one frame is expected.
+        /// Clock minus on-screen PTS (positive when video lags; one frame expected).
         var drift: Double?
         var clockRate: Double
         var droppedFrames: Int
@@ -21,7 +21,7 @@ enum PlaybackStatsRecorder {
         var packetQueue: Int
         var spatialAudio: TrueHDSpatialStatistics?
         var audioPacketQueue: Int
-        /// Rolling content bitrates in bits per second; nil until enough has been decoded.
+        /// Rolling content bitrates (bit/s); nil until enough decoded.
         var videoBitrate: Double?
         var audioBitrate: Double?
         var gpuMilliseconds: Double
@@ -54,9 +54,9 @@ enum PlaybackStatsRecorder {
         var decoder: String
         var demuxer: String?
         var demuxerIndex: String?
-        /// Why native Matroska demuxing was turned down, when it was tried.
+        /// Why native Matroska demuxing was declined, if tried.
         var demuxerFallback: String?
-        /// Process totals from the native demuxer: bytes read from the file, payload bytes passed on.
+        /// Native demuxer totals: bytes read, payload bytes passed on.
         var demuxerReadBytes: Int64?
         var demuxerPayloadBytes: Int64?
         var renderPath: String
@@ -69,17 +69,17 @@ enum PlaybackStatsRecorder {
         var nominalVideoBitrate: Int?
         var nominalAudioBitrate: Int?
         var nominalContainerBitrate: Int?
-        /// Counts over the recording, not since the file opened.
+        /// Counts during recording, not since file open.
         var decodedFrames: Int
         var directSoftwareFrames: Int
         var metalAV1GrainFrames: Int
         var softwareDecode: SoftwareDecodeSummary
-        /// Process CPU over the recording, as a percentage of one core.
+        /// CPU during recording, % of one core.
         var cpuPercent: Double
-        /// Largest memory footprint sampled during the recording, and at its end.
+        /// Peak memory footprint sampled, and final footprint.
         var peakFootprintMB: Double
         var footprintMB: Double
-        /// Pictures shown: Metal drawables plus pictures the system Dolby Vision layer is inferred to have shown.
+        /// Pictures shown: Metal drawables plus inferred system Dolby Vision pictures.
         var presentedFrames: Int
         var droppedFrames: Int
         var nativeSubmittedFrames: Int
@@ -87,7 +87,7 @@ enum PlaybackStatsRecorder {
         var reconstructionMisses: Int
         var audioPTSDiscontinuities: Int
         var audioAutomaticFlushes: Int
-        /// Absolute clock drift while playing.
+        /// Absolute clock drift while playing (seconds).
         var drift: Spread?
         var gpuMilliseconds: Spread?
         var neuralMilliseconds: Spread?
@@ -95,17 +95,17 @@ enum PlaybackStatsRecorder {
         var failedShaders: [String]
         var unavailableStages: [String]
         var neuralModelError: String?
-        /// Stage timings of the `--seek-test` seeks, made after the samples were taken.
+        /// `--seek-test` stage timings, taken after samples.
         var seeks: [SeekTiming]
         /// `--skip-test`: single five-second skips, then bursts of three quick clicks.
         var skips: SkipReport?
         var samples: [Sample]
     }
 
-    /// How long each test seek plays before the next, so it runs from a primed state.
+    /// Play time per test seek so next runs primed.
     static let seekTestPlaySeconds = Duration.milliseconds(1_500)
 
-    /// `--seek-test` targets: spread by the golden ratio, same each run, returning to the first at the end.
+    /// `--seek-test` targets: golden-ratio spread, deterministic, returning to first at end.
     static func seekTestTargets(count: Int, duration: Double) -> [Double] {
         guard count > 0, duration > 10 else { return [] }
         var targets = (0..<count).map { index in
@@ -128,29 +128,29 @@ enum PlaybackStatsRecorder {
     }
 
     struct SkipReport: Encodable {
-        /// One click each, from a primed playing state: forward, forward, back, back, …
+        /// One click each from primed play: forward, forward, back, back, …
         var single: [SeekTiming]
-        /// Three clicks 100 ms apart; each entry is the last click's seek, including earlier clicks finishing.
+        /// Three clicks 100 ms apart; entry is last click's seek (earlier finishing included).
         var bursts: [SeekTiming]
-        /// Click to target picture on screen, in milliseconds.
+        /// Click to target picture, ms.
         var firstFrame: Summary.Spread?
         var burstFirstFrame: Summary.Spread?
-        /// Ten clicks 60 ms apart, faster than a seek completes.
+        /// Ten clicks 60 ms apart (faster than seek).
         var rapid: [RapidRun]
     }
 
     struct RapidRun: Encodable {
         var clicks: Int
-        /// Where the clicks add up to, and where playback settled.
+        /// Click sum target and settled position.
         var target: Double
         var landed: Double?
-        /// Distinct pictures put up between the first click and the settled one.
+        /// Distinct pictures from first click to settle.
         var picturesShown: Int
-        /// Longest stretch, from the first click until the clicks stop, with no new picture.
+        /// Longest no-new-picture stretch until clicks stop.
         var longestFreezeMilliseconds: Double
-        /// Last click until the target's picture is on screen.
+        /// Last click to target picture, ms.
         var settleMilliseconds: Double?
-        /// Clicks after which the controls' time was not yet where the clicks add up to.
+        /// Clicks whose expected control time was not shown immediately.
         var clicksNotShownAtOnce: Int
     }
 
@@ -161,7 +161,7 @@ enum PlaybackStatsRecorder {
         let target = min(max(player.currentTime + delta * Double(count), player.playbackRange.lowerBound),
                          player.playbackRange.upperBound)
         let start = ContinuousClock.now
-        // Shared by the clicking loop and the watcher, both on the main actor.
+        // Shared by clicking loop and watcher, both main-actor.
         @MainActor final class Clicks {
             var made = 0
             var last: ContinuousClock.Instant
@@ -215,11 +215,11 @@ enum PlaybackStatsRecorder {
             clicksNotShownAtOnce: notShown)
     }
 
-    /// `--skip-test`: skips through the view model as the transport buttons do.
+    /// `--skip-test`: skips through view model like transport buttons.
     static func runSkipTest(_ viewModel: PlayerViewModel, count: Int) async -> SkipReport? {
         guard count > 0 else { return nil }
         let player = viewModel.player
-        // As a viewer clicks: the overlay's statistics would add their own work to each seek.
+        // Hide overlay stats so they don't add work to each seek.
         let wasCollecting = player.isDebugOverlayVisible
         player.isDebugOverlayVisible = false
         defer { player.isDebugOverlayVisible = wasCollecting }
@@ -255,8 +255,7 @@ enum PlaybackStatsRecorder {
             rapid: rapid)
     }
 
-    /// Plays `viewModel` for `seconds`, then writes the report to `output` and prints a summary.
-    /// Overlay statistics are collected for the duration and restored after.
+    /// Plays `viewModel` for `seconds`, then writes report/summary; overlay stats collected and restored.
     static func record(
         _ viewModel: PlayerViewModel, seconds: Double, seekTestCount: Int = 0, skipTestCount: Int = 0, output: URL?
     ) async {
@@ -314,8 +313,8 @@ enum PlaybackStatsRecorder {
             demuxer: viewModel.player.videoInfo?.demuxer?.name,
             demuxerIndex: viewModel.player.videoInfo?.demuxer?.index,
             demuxerFallback: viewModel.player.videoInfo?.demuxer?.fallbackReason,
-            demuxerReadBytes: NativeMatroskaDemuxing.byteTotals.read,
-            demuxerPayloadBytes: NativeMatroskaDemuxing.byteTotals.payload,
+            demuxerReadBytes: NativeDemuxing.byteTotals.read,
+            demuxerPayloadBytes: NativeDemuxing.byteTotals.payload,
             renderPath: last.renderPath,
             audioBackend: last.audioBackend,
             processingChain: video.processingChain,
@@ -359,9 +358,7 @@ enum PlaybackStatsRecorder {
         write(summary, line: line, what: "playback stats", to: output)
     }
 
-    /// Writes `report` as JSON to `output` and prints `line`. The sandbox may only allow writes
-    /// inside the container, so `--stats-json -` (a file URL named "-") or an unwritable file
-    /// goes to standard output, which `open --stdout <file>` saves.
+    /// Writes JSON to `output` and prints `line`; `-` or unwritable path goes to stdout for `open --stdout`.
     static func write(_ report: some Encodable, line: String, what: String, to output: URL?) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

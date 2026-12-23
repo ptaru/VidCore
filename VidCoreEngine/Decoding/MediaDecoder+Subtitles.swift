@@ -12,8 +12,7 @@ extension MediaDecoder {
         }
     }
 
-    /// Decodes subtitle packets buffered for the opening frame or committed seek, leaving
-    /// audio/video packets for the playback worker.
+    /// Decodes buffered subtitle packets for opening frame/committed seek, leaving A/V for the worker.
     func primeSubtitles() async -> [SubtitleFrame] {
         let packets = withLock {
             let pending = pendingSeekPackets.dropFirst(pendingSeekPacketIndex)

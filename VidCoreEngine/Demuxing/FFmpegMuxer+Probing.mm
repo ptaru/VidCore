@@ -15,15 +15,14 @@ struct PacketDeleter {
 };
 using PacketPointer = std::unique_ptr<AVPacket, PacketDeleter>;
 
-} // namespace
+}
 
 @implementation FFmpegMuxer (Probing)
 
 + (BOOL)format:(NSString *)formatName supportsCodecNamed:(NSString *)codecName {
   const AVOutputFormat *format = av_guess_format(formatName.UTF8String, nullptr, nullptr);
   if (!format) return NO;
-  // Track names are decoder names, which can differ from the codec's ("dca" decodes "dts",
-  // and "srt" decodes "subrip" while a separate legacy "srt" descriptor exists).
+  // Track names are decoder names, which can differ from codec's ("dca"->"dts", "srt"->"subrip").
   const char *name = codecName.UTF8String;
   if (const AVCodecDescriptor *descriptor = avcodec_descriptor_get_by_name(name)) {
     if (avformat_query_codec(format, descriptor->id, FF_COMPLIANCE_EXPERIMENTAL) == 1) return YES;
@@ -43,8 +42,7 @@ using PacketPointer = std::unique_ptr<AVPacket, PacketDeleter>;
   return times;
 }
 
-/// Calls `visit` with each NAL unit's first header byte (and second, 0 when absent), with
-/// `lengthSize`-byte lengths or Annex B start codes when 0; false when malformed.
+/// Visits each NAL (first/second header bytes) in length-prefixed or Annex B framing; false if malformed.
 template <typename Visit> static bool forEachNAL(const uint8_t *data, int size, int lengthSize, Visit visit) {
   if (!data || size <= 0) return false;
   if (lengthSize == 0) {
@@ -84,7 +82,7 @@ static int firstSliceType(const AVPacket *packet, int lengthSize, AVCodecID code
   return ok ? type : -1;
 }
 
-/// The NAL length size from an avcC or hvcC record; 0 for Annex B (transport streams).
+/// avcC/hvcC NAL length size; 0 for Annex B.
 static int nalLengthSize(const AVCodecParameters *par) {
   if (par->extradata_size < 1 || par->extradata[0] != 1) return 0;
   if (par->codec_id == AV_CODEC_ID_H264) return par->extradata_size > 4 ? (par->extradata[4] & 0x03) + 1 : 0;
@@ -132,8 +130,7 @@ static int nalLengthSize(const AVCodecParameters *par) {
           av_packet_unref(pkt.get());
           continue;
         }
-        // A backward seek can land on an earlier keyframe (MP4 seeks by presentation time,
-        // its index holds decode times); read on to the sampled one.
+        // Backward seek can land on earlier keyframe (MP4 index holds decode times); read on to sampled one.
         const bool isTarget = pkt->dts == target || pkt->pts == target;
         const int64_t time = pkt->dts != AV_NOPTS_VALUE ? pkt->dts : pkt->pts;
         const int type = isTarget ? firstSliceType(pkt.get(), lengthSize, codec) : -1;
@@ -283,14 +280,11 @@ static int nalLengthSize(const AVCodecParameters *par) {
     *otherStreamsBitRate = total;
   }
   const int64_t ctxOrigin = ctx->start_time == AV_NOPTS_VALUE ? 0 : ctx->start_time;
-  // Matroska loads Cues lazily on the first seek; reading packets first (a stream probe, say)
-  // leaves only keyframes read so far in the index, which looks complete but ends minutes in.
-  // Seek so the whole index loads.
+  // Matroska loads Cues lazily on first seek; reading packets first leaves a truncated index. Seek to load all.
   av_seek_frame(ctx, streamIndex, 0, AVSEEK_FLAG_BACKWARD);
   const int count = avformat_index_get_entries_count(st);
   NSMutableArray<NSArray<NSNumber *> *> *times = [NSMutableArray arrayWithCapacity:(NSUInteger)std::max(0, count)];
-  // Measure offset between container index entries (DTS) and packet PTS (which includes
-  // edit-list / ctts shifts) using the first keyframe packet.
+  // Measure index-entry DTS vs packet PTS shift (edit list/ctts) from first keyframe.
   double ptsShift = 0.0;
   if (count > 0) {
     const AVIndexEntry *firstEntry = avformat_index_get_entry(st, 0);
@@ -307,8 +301,7 @@ static int nalLengthSize(const AVCodecParameters *par) {
       }
     }
   }
-  // MP4/MOV index every sample with its size, so video bytes per GOP are exact; Matroska
-  // Cues list keyframes only and sizes stay unknown (-1).
+  // MP4/MOV index every sample so GOP bytes are exact; Matroska Cues lack sizes (-1).
   int keyframes = 0;
   for (int i = 0; i < count; ++i) {
     const AVIndexEntry *entry = avformat_index_get_entry(st, i);

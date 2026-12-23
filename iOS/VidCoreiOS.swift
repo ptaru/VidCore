@@ -20,6 +20,8 @@ enum PhoneImport {
 @MainActor @Observable
 final class PhoneSession {
     let player = MediaPlayer()
+    let volumeControl = PhoneVolume()
+    let lyrics = PlaybackLyrics()
     let profiles = ProcessingProfiles()
     let surface = VideoSurface()
     let pictureInPicture = PhonePictureInPicture()
@@ -35,22 +37,24 @@ final class PhoneSession {
     var sheetTop: CGFloat?
     var discPopupMenuAvailable = false
     var file: URL?
-    /// The picture shape and view size the player's zoom framing was set for. Kept here, not in
-    /// the view, so folding or unfolding an iPhone Duo, which can rebuild the view, still adapts it.
+    var albumCover: CGImage?
+    /// An instrumental or vocals export, while its sheet is open.
+    var stemExport: StemExport?
+    var isAudioOnly: Bool { file != nil && (player.decoder?.selectedVideoStreamIndex ?? 0) < 0 }
+    /// Picture shape/view size the zoom framing was set for; kept on the session so an iPhone Duo fold
+    /// rebuilding the view still adapts.
     @ObservationIgnored var zoomLayout: PhoneZoom?
     var error: String?
     var share: ShareFile?
     var busy = false
     private(set) var openingNetwork = false
-    /// Sections shown on the video, and the interactive Debug Info panel.
     var debugSections: Set<DebugSection> = [] {
         didSet {
             updateDebugVisibility()
             Task { await player.refreshDebugStats() }
         }
     }
-    /// The play queue, shown in the Playlist sheet. Items play through `openDroppedDocument`,
-    /// so each keeps its own document and security scope.
+    /// Play queue; items play through `openDroppedDocument` so each keeps its own document and security scope.
     let playlist = Playlist()
     var showsPlaylist = false
     var showsDebugPanel = false {
@@ -73,23 +77,23 @@ final class PhoneSession {
 
     private var access = [URL]()
     private var ready = false
+    @ObservationIgnored private var startTask: Task<Void, Never>?
+    /// Whether the player view is on screen; a file opened while offscreen is readied without starting, then
+    /// plays on appear.
+    @ObservationIgnored private var playerOnScreen = false
+    @ObservationIgnored private var playsWhenOnScreen = false
     @ObservationIgnored private var pendingAction: PendingDocumentAction?
     @ObservationIgnored private var drainTask: Task<Void, Never>?
     @ObservationIgnored private var backgroundPauseTask: Task<Void, Never>?
-    /// Set on entering the background and cleared once the app is active again, so only a
-    /// real return (not Control Centre or an alert) closes PiP.
+    /// Set on background and cleared on becoming active, so only a real return closes PiP.
     @ObservationIgnored private var returningFromBackground = false
-    /// Set by `PlayerDocumentViewController`: closes the current document and returns to the browser.
     @ObservationIgnored var closeDocument: (() -> Void)?
-    /// Set by `PlayerDocumentViewController`: opens a dropped file/folder as current document,
-    /// including its security scope and unsaved-edit prompt.
     @ObservationIgnored var openDroppedDocument: ((URL) -> Void)?
     var streaming: Bool { airPlay.isActive }
     /// The processing profile whose rule matched this file, or that was picked for it.
     var activeProfileID: UUID?
     /// Skips saving the current title's position when switching away from a disc menu.
     @ObservationIgnored var suppressNextPositionSave = false
-    /// Set by `PhonePlayer`: shows the file importer for the shared track menus.
     @ObservationIgnored var requestImport: ((PhoneImport) -> Void)?
     private(set) var recents = UserDefaults.standard.urlList
     /// Whether the shared trim bar replaces the transport. See `MacViewModel.swift`.
@@ -120,10 +124,8 @@ final class PhoneSession {
 
     /// Owned so the document controller can supply it to UIKit and the More menu can show Undo/Redo.
     @ObservationIgnored let undoManager = UndoManager()
-    /// The edits as last saved, or as loaded. Saving never reloads the file or clears undo;
-    /// undoing past a save makes the player edited again.
+    /// Edits as last saved/loaded; saving never reloads or clears undo, so undoing past a save marks edited again.
     var cleanEdits = PlayerEdits()
-    /// The edits as loaded, before any change.
     @ObservationIgnored var baselineEdits = PlayerEdits()
     /// The edits the newest undo step returns from.
     @ObservationIgnored var committedEdits = PlayerEdits()
@@ -139,15 +141,15 @@ final class PhoneSession {
         secondarySubtitles: Preferences.subtitleAppearance(secondary: true))
     @ObservationIgnored var defaultsObserver: NSObjectProtocol?
     @ObservationIgnored var defaultsChangePending = false
+    /// Stem settings last handed to the player, so only a change reloads the model.
+    @ObservationIgnored var appliedStemSettings: String?
     var editPrompt: EditPrompt?
     var editPromptPresented = false
     @ObservationIgnored var editPromptContinuation: CheckedContinuation<EditPromptChoice, Never>?
-    /// Set by `PhonePlayer`: opens the Save panel.
     @ObservationIgnored var requestSavePanel: (() -> Void)?
     let trackpadScrubber = TrackpadScrubber()
     var isTrackpadScrubbing: Bool { trackpadScrubber.isTracking }
     var trackpadPosition: Double? { trackpadScrubber.position }
-    /// False while this scene is inactive (another window, Stage Manager, or background).
     var isSceneActive = true
 
     func beginVideoScrub(timestamp: TimeInterval, canBegin: () -> Bool) -> Bool {
@@ -169,8 +171,7 @@ final class PhoneSession {
         trackpadScrubber.scrubScroll(by: delta, timestamp: timestamp, for: player)
     }
 
-    /// Play stops a glide where it is and plays from there once it has landed.
-    /// Returns false when no picture scrub is open.
+    /// Stops a glide and plays once landed; returns false when no picture scrub is open.
     func playAfterScrub() -> Bool {
         guard trackpadScrubber.isTracking else { return false }
         trackpadScrubber.finish(for: player) { [weak self] in
@@ -192,8 +193,8 @@ final class PhoneSession {
         }
     }
 
-    /// Pauses video when leaving foreground unless Picture in Picture takes over. Automatic PiP
-    /// can report `willStart` after `didEnterBackground`, so when expected the pause waits briefly.
+    /// Pauses on background unless automatic PiP is expected; PiP can report willStart after
+    /// didEnterBackground, so wait briefly.
     func enterBackground() {
         returningFromBackground = true
         endVideoScrub()
@@ -214,9 +215,7 @@ final class PhoneSession {
         }
     }
 
-    /// Returning brings the video back inline. Called on both `willEnterForeground` and
-    /// `didBecomeActive`: AVKit can ignore a stop while transitioning, and `stopIfActive` is a
-    /// no-op once PiP is gone.
+    /// Returns video inline on willEnterForeground and didBecomeActive; AVKit can ignore a stop while transitioning.
     func enterForeground(becameActive: Bool = false) {
         backgroundPauseTask?.cancel()
         backgroundPauseTask = nil
@@ -227,8 +226,18 @@ final class PhoneSession {
         }
     }
 
+    /// Sets up audio/rendering once; concurrent callers wait for the first.
     func start() async {
-        guard !ready else { return }
+        if let startTask { return await startTask.value }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performStart()
+        }
+        startTask = task
+        await task.value
+    }
+
+    private func performStart() async {
         do { try await Self.activateAudioSession() } catch { self.error = error.localizedDescription }
         player.setDisplayLinkSource(surface)
         await player.setRenderer(surface.output)
@@ -239,7 +248,12 @@ final class PhoneSession {
         pictureInPicture.attach(player: player, target: surface.output)
         airPlay.attach(to: self)
         playlist.undoManager = undoManager
-        playlist.onSelect = { [weak self] item in self?.openDroppedDocument?(item.url) }
+        playlist.onSelect = { [weak self] item in self?.playListed(item) }
+        playlist.onRepeatChange = { [weak self] _ in
+            self?.updateLooping()
+            self?.saveRecentModes()
+        }
+        playlist.onShuffleChange = { [weak self] _ in self?.saveRecentModes() }
         playlist.mayLeaveCurrent = { [weak self] reason in
             // An edited item that ends by itself waits at its end; the document asks on a user skip.
             reason == .user || self?.warnsAboutEdits != true
@@ -251,8 +265,59 @@ final class PhoneSession {
         await drainPending()
     }
 
+    private func playListed(_ item: Playlist.Item) {
+        guard FileManager.default.isReadableFile(atPath: item.url.path) else {
+            _ = skipFailed(item.id)
+            return
+        }
+        // The document is already open when a list repeats a file, so play it again from the start.
+        if !busy, file?.standardizedFileURL == item.url {
+            Task {
+                await seek(to: player.playbackRange.lowerBound)
+                play()
+            }
+            return
+        }
+        openDroppedDocument?(item.url)
+    }
+
+    /// Marks an unopenable item missing and advances; returns false when nothing else can play.
+    private func skipFailed(_ id: Playlist.Item.ID) -> Bool {
+        guard playlist.count > 1, let item = playlist.itemByID(id) else { return false }
+        playlist.update(id, isMissing: true)
+        playlist.show("exclamationmark.triangle.fill", "Skipped “\(item.title)”",
+                      detail: FileManager.default.fileExists(atPath: item.url.path)
+                          ? "The file couldn’t be opened." : "File not found.")
+        return playlist.advance(.user)
+    }
+
+    /// Marks `url` current; a file outside the list starts a new playlist (like a new Mac window).
+    private func followInPlaylist(_ url: URL) {
+        if !playlist.contains(url) { playlist.restoreModes(repeat: .off, shuffled: false) }
+        playlist.noteOpened(url)
+    }
+
+    /// Whether the playlist has other items; a network stream keeps the playlist but Previous/Next must not move.
+    var hasQueue: Bool { file?.isFileURL == true && playlist.count > 1 }
+
+    func nextItem() { playlist.advance(.user) }
+
+    /// Like the Mac: restarts the item unless it has only just begun.
+    func previousItem() {
+        if currentTime > 3 || !hasQueue || !playlist.hasPrevious {
+            Task { await seek(to: player.playbackRange.lowerBound) }
+        } else {
+            playlist.goBack()
+        }
+    }
+
+    /// Whether opening `url` moves a playlist on, which AirPlay carries on through.
+    private func continuesCast(with url: URL) -> Bool {
+        streaming && url.isFileURL && playlist.current?.url == url.standardizedFileURL
+    }
+
     /// Activation can block while the system reconfigures audio, so keep it off the main actor.
-    @concurrent private static func activateAudioSession() async throws {
+    @concurrent static func activateAudioSession() async throws {
         let audio = AVAudioSession.sharedInstance()
         try audio.setCategory(.playback, mode: .moviePlayback)
         if #available(iOS 27.0, *) {
@@ -268,20 +333,33 @@ final class PhoneSession {
         await drainPending()
     }
 
+    /// Prepares the file before its player shows (queued behind AirPlay); playback starts on setPlayerOnScreen(true).
+    func prepare(_ url: URL) async {
+        await start()
+        await receive(url)
+    }
+
+    func setPlayerOnScreen(_ onScreen: Bool) {
+        playerOnScreen = onScreen
+        guard onScreen, playsWhenOnScreen else { return }
+        playsWhenOnScreen = false
+        player.play()
+    }
+
     func drainPending() async {
         if let drainTask {
             await drainTask.value
             return
         }
         guard ready, !busy, let action = pendingAction else { return }
-        // A close tears AirPlay down itself, so it must not wait for streaming to end: the
-        // player view that would retry on `airPlay.isActive` changing is already hidden.
-        if case .open = action, streaming { return }
+        // A close tears AirPlay down itself, not waiting for streaming: the player view that would retry on
+        // isActive is hidden.
+        if case .open(let url) = action, streaming, !continuesCast(with: url) { return }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.drainTask = nil }
             while let action = self.pendingAction {
-                if case .open = action, self.streaming { break }
+                if case .open(let url) = action, self.streaming, !self.continuesCast(with: url) { break }
                 self.pendingAction = nil
                 switch action {
                 case .open(let url):
@@ -304,11 +382,11 @@ final class PhoneSession {
         }
         recents.removeAll()
         UserDefaults.standard.removeObject(forKey: "recentURLs")
-    }
-
-    func clearHistory() {
-        clearRecentFiles()
-        clearPlaybackPositions()
+        if let folder = UserDefaults.standard.string(forKey: Self.recentFolderKey) {
+            UserDefaults.standard.removeObject(forKey: folder)
+            UserDefaults.standard.removeObject(forKey: Self.recentFolderKey)
+        }
+        for key in [Self.recentRepeatKey, Self.recentShuffleKey] { UserDefaults.standard.removeObject(forKey: key) }
     }
 
     func open(_ url: URL, titleID: String? = nil) async {
@@ -328,17 +406,20 @@ final class PhoneSession {
                 Task { await drainPending() }
             }
         }
-        await tearDown()
+        await tearDown(keepingCast: titleID == nil && localMedia && continuesCast(with: url))
         if url.isFileURL && url.startAccessingSecurityScopedResource() { access.append(url) }
         if titleID == nil && localMedia {
-            // Like the Mac app, a disc with an HDMV or DVD menu opens to it. The menu controller
-            // reads the disc from `file`, so set it first and clear it if there is no menu.
+            // Like Mac, a disc with an HDMV/DVD menu opens to it; the menu reads file, so set it first and
+            // clear if none.
             file = url
             if await discMenu.startIfSupported(for: self) {
+                // A disc's menu plays here, not on the receiver.
+                if airPlay.awaitsNextItem { await airPlay.close() }
                 activeProfileID = nil
                 resetDefaultsForLoadedMedia()
                 rebaselineEdits()
                 startObservingEditsIfNeeded()
+                followInPlaylist(url)
                 noteRecent(url)
                 pictureInPicture.invalidatePlaybackState()
                 NowPlayingManager.shared.activate(self)
@@ -350,7 +431,11 @@ final class PhoneSession {
         do {
             try await player.load(url: url, titleID: titleID, discoverSidecarSubtitles: true)
             file = url
-            if localMedia { playlist.noteOpened(url) }
+            if localMedia {
+                followInPlaylist(url)
+                if let id = playlist.currentID { playlist.update(id, duration: player.duration, isMissing: false) }
+                updateLooping()
+            }
             if let info = player.videoInfo {
                 let context = VideoProcessingProfile.MatchContext(info: info, url: url)
                 activeProfileID = Preferences.processingProfiles.first {
@@ -364,6 +449,7 @@ final class PhoneSession {
             startObservingEditsIfNeeded()
             if localMedia {
                 noteRecent(url)
+                await playlist.carriedTracks.apply(to: player)
                 if let time = resumePlaybackPositionIfAny(
                     for: url, title: selectedDiscTitle?.titleName) {
                     await player.seek(to: time)
@@ -371,7 +457,15 @@ final class PhoneSession {
             } else if sample && !player.subtitleTracks.isEmpty {
                 await player.selectSubtitleTrack(at: 0)
             }
-            player.play()
+            if airPlay.awaitsNextItem { await airPlay.castNextItem() }
+            if playerOnScreen {
+                play()
+            } else {
+                // Not shown yet: read Now Playing content so it appears complete, and start on reveal rather
+                // than behind launch screen.
+                if isAudioOnly, let decoder = player.decoder { await prepareNowPlaying(for: decoder) }
+                if playerOnScreen { player.play() } else { playsWhenOnScreen = true }
+            }
             pictureInPicture.invalidatePlaybackState()
             NowPlayingManager.shared.activate(self)
             #if DEBUG
@@ -391,11 +485,71 @@ final class PhoneSession {
             #if DEBUG
             if !url.isFileURL { print("NetworkCheck failed", error.localizedDescription) }
             #endif
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            guard !Task.isCancelled else { return }
+            if localMedia, titleID == nil, let item = playlist.current, item.url == url.standardizedFileURL,
+               pendingAction == nil, skipFailed(item.id) { return }
+            if airPlay.awaitsNextItem { await airPlay.close() }
+            self.error = error.localizedDescription
         }
     }
 
+    /// Reads cover and local lyrics before Now Playing appears, waiting at most a moment; online lookup is
+    /// never awaited.
+    private func prepareNowPlaying(for decoder: MediaDecoder) async {
+        let id = ObjectIdentifier(decoder)
+        lyrics.reset(for: id)
+        let url = self.url
+        let tags = decoder.audioTags
+        let work = Task { @MainActor [weak self] in
+            async let cover = NowPlayingManager.cover(from: decoder)
+            async let local = SongLyrics.sources(for: url, tags: tags)
+            let (image, sources) = await (cover, local)
+            guard let self, !self.didCleanup, self.player.decoder === decoder else { return }
+            if self.lyrics.decoderID == id && self.lyrics.loading { self.lyrics.discovered(sources) }
+            if self.albumCover == nil, let image {
+                self.albumCover = image
+                self.publishPlayback()
+            }
+        }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await work.value }
+            group.addTask { try? await Task.sleep(for: .milliseconds(400)) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
+    /// Path of the folder whose playlist the newest recent file played in; absent if it played alone.
+    private static let recentFolderKey = "recentPlaylistFolder"
+
+    private static let recentRepeatKey = "recentPlaylistRepeat"
+    private static let recentShuffleKey = "recentPlaylistShuffled"
+
+    /// Repeat and shuffle as last used with `recentFolder`.
+    var recentModes: (repeat: Playlist.RepeatMode, shuffled: Bool) {
+        let mode = UserDefaults.standard.string(forKey: Self.recentRepeatKey).flatMap(Playlist.RepeatMode.init)
+        return (mode ?? .off, UserDefaults.standard.bool(forKey: Self.recentShuffleKey))
+    }
+
+    private func saveRecentModes() {
+        UserDefaults.standard.set(playlist.repeatMode.rawValue, forKey: Self.recentRepeatKey)
+        UserDefaults.standard.set(playlist.isShuffled, forKey: Self.recentShuffleKey)
+    }
+
+    /// The engine clears looping when it closes a file, so this also runs after each load.
+    func updateLooping() { player.isLooping = playlist.loopsCurrentItem }
+
+    func toggleLoop() { playlist.repeatMode = player.isLooping ? .off : .one }
+
+    var recentFolder: URL? {
+        guard let path = UserDefaults.standard.string(forKey: Self.recentFolderKey) else { return nil }
+        return BookmarkManager.shared.resolveBookmark(
+            for: URL(fileURLWithPath: path, isDirectory: true), logMissing: false)
+    }
+
     private func noteRecent(_ url: URL) {
+        UserDefaults.standard.set(playlist.sourceFolder?.path, forKey: Self.recentFolderKey)
+        saveRecentModes()
         BookmarkManager.shared.saveBookmark(for: url)
         var updated = [url] + recents.filter { $0 != url }
         if updated.count > 12 {
@@ -413,7 +567,8 @@ final class PhoneSession {
         await drainPending()
     }
 
-    private func tearDown() async {
+    private func tearDown(keepingCast: Bool = false) async {
+        endStemExport()
         pictureInPicture.stop()
         trackpadScrubber.clear()
         endTrim(applying: nil, commits: false)
@@ -423,7 +578,9 @@ final class PhoneSession {
         discMenuOverlay = nil
         subtitleSearch.reset()
         NowPlayingManager.shared.deactivate(self)
-        await airPlay.close()
+        albumCover = nil
+        playsWhenOnScreen = false
+        if keepingCast { airPlay.holdForNextItem() } else { await airPlay.close() }
         await player.close()
         for old in access { old.stopAccessingSecurityScopedResource() }
         access.removeAll()
@@ -483,8 +640,7 @@ final class PhoneSession {
 
     enum FrameDestination { case share, copy, photos }
 
-    /// Captures the shown frame in its range's preferred format (HDR kept where allowed),
-    /// named like the Mac's "Film - mm-ss".
+    /// Captures the shown frame in its range's preferred format, named like the Mac's "Film - mm-ss".
     func capture(to destination: FrameDestination) async {
         let time = player.currentTime
         guard let frame = await player.captureScreenshot(includeSubtitles: Preferences.includeSubtitlesInScreenshots)
@@ -574,7 +730,6 @@ struct SeekJump: Equatable {
 
 private struct SeekJumpBadge: View {
     let jump: SeekJump
-
     var body: some View {
         Image(systemName: (jump.seconds < 0 ? "gobackward." : "goforward.") + Int(abs(jump.seconds)).formatted())
             .font(.title)
@@ -589,8 +744,8 @@ struct PhonePlayer: View {
     let session: PhoneSession
     @State private var panel: PhonePanel?
     @State private var stageFrame = CGRect.zero
-    /// The fold, in global coordinates, while a half-open iPhone Duo is held like a laptop:
-    /// the picture sits above it and the transport stays below it.
+    /// The fold in global coordinates while a half-open iPhone Duo is held like a laptop: picture above,
+    /// transport below.
     @State private var tabletopFold: CGRect?
     @State private var menu: PhoneMenu?
     @State private var moreMenuOpen = false
@@ -603,17 +758,12 @@ struct PhonePlayer: View {
     @State private var hoveringStage = false
     @State private var hoveringChrome = false
     @State private var pointerRevealActive = false
-    /// Keeps the bars in the hierarchy while they fade out: Liquid Glass ignores a removal
-    /// transition and vanishes at once, so they fade by opacity first and leave afterwards.
-    @State private var chromeLingers = false
     @State private var pointerRevealTask: Task<Void, Never>?
-    /// A mouse or trackpad button is down. Hover ends while a button is held, so that end
-    /// isn't the pointer leaving.
+    /// Mouse/trackpad button down; hover can end while held, which isn't the pointer leaving.
     @State private var pointerPressed = false
-    /// The latest touch came from a mouse or trackpad click rather than a finger.
     @State private var lastTouchWasClick = false
+    @State private var screenPress = ScreenPress()
     @State private var scrub: Double?
-    /// The framing and finger centroid a pinch or two-finger drag measures from.
     @State private var zoomStart: (framing: VideoViewFraming, centroid: CGPoint)?
     /// The last double-tap jump, shown briefly on the side that was tapped.
     @State private var jump: SeekJump?
@@ -629,7 +779,7 @@ struct PhonePlayer: View {
         horizontalSpace && tabletopFold == nil
     }
     private var usesFloatingTrackSidebar: Bool {
-        horizontalSpace && tabletopFold == nil
+        !session.isAudioOnly && horizontalSpace && tabletopFold == nil
     }
     private var isFloatingTracksOpen: Bool {
         usesFloatingTrackSidebar && menu == .tracks
@@ -644,8 +794,7 @@ struct PhonePlayer: View {
     private var trimBarMaxWidth: CGFloat { horizontalSizeClass == .regular ? 860 : .infinity }
     private var player: MediaPlayer { session.player }
 
-    /// Pointer reveal is separate from the tap-toggled `controls` state so a hover timeout
-    /// never cancels a deliberate choice. Paused hover and hovering the chrome hold it open.
+    /// Pointer reveal is separate from tap-toggled `controls` so hover timeout never cancels a deliberate choice.
     private var showsControls: Bool {
         !player.isSelectingWatermarkRegion
             && (controls || pointerRevealActive || (hoveringStage && !session.isPlaying) || hoveringChrome
@@ -749,56 +898,63 @@ struct PhonePlayer: View {
                 set: { if !$0 && menu == .tracks && !usesFloatingTrackSidebar { menu = nil } }
             )) {
                 PhoneTrackPanel(session: session, isSidebar: false) { menu = nil }
-                    .presentationDetents([.medium, .large])
+                    .playerSheet(session: session)
                     .presentationDragIndicator(.visible)
-                    .presentationContentInteraction(.scrolls)
-                    .modifier(ReportsSheetTop(session: session))
-                    .presentationBackgroundInteraction(.enabled(upThrough: .medium))
             }
             .sheet(isPresented: Binding(
                 get: { session.showsPlaylist },
                 set: { session.showsPlaylist = $0 }
             )) {
-                PhonePlaylistSheet(playlist: session.playlist)
-                    .tint(.accentColor)
-                    .presentationDetents([.medium, .large])
-                    .presentationContentInteraction(.scrolls)
-                    .presentationBackgroundInteraction(.enabled(upThrough: .medium))
-                    .modifier(ReportsSheetTop(session: session))
+                PhonePlaylistSheet(playlist: session.playlist, isPlaying: session.isPlaying)
+                    .playerSheet(session: session)
             }
             .sheet(isPresented: Binding(
                 get: { session.showsDebugPanel },
                 set: { session.showsDebugPanel = $0 }
             )) {
                 PhoneDebugPanel(session: session) { session.updateDebugVisibility() }
-                    .tint(.accentColor)
                     // A partial sheet like the others, so the picture stays in view above it.
-                    .presentationDetents([.medium, .large])
-                    .presentationContentInteraction(.scrolls)
-                    .presentationBackgroundInteraction(.enabled(upThrough: .medium))
-                    .modifier(ReportsSheetTop(session: session))
+                    .playerSheet(session: session)
             }
             .sheet(isPresented: Binding(
                 get: { session.subtitleSearch.isPresented && !usesFloatingSubtitleSearch },
                 set: { if !$0 && !usesFloatingSubtitleSearch { session.closeSubtitleSearch() } }
             )) {
                 SubtitleSearchView(viewModel: session, presentation: .sheet)
-                    .tint(.accentColor)
-                    .presentationDetents([.medium, .large])
-                    .presentationContentInteraction(.scrolls)
-                    .presentationBackgroundInteraction(.enabled(upThrough: .medium))
-                    .modifier(ReportsSheetTop(session: session))
+                    .playerSheet(session: session)
             }
+    }
+
+    private func itemFinished() {
+        guard session.file?.isFileURL == true, !session.isTrimming, !session.discMenuActive,
+              !session.warnsAboutEdits else { return }
+        _ = session.playlist.advance(.finished)
     }
 
     private var observedStage: some View {
         presentedStage
             .animation(.easeOut(duration: 0.2), value: session.trackpadPosition != nil)
-            .persistentSystemOverlays(showsControls ? .automatic : .hidden)
+            .persistentSystemOverlays(session.isAudioOnly || showsControls ? .automatic : .hidden)
+            .modifier(PhoneVolumeSettings(session: session, controlsVisible: session.isAudioOnly || showsControls))
             .task { await session.start() }
             .onChange(of: player.state == .finished) { _, finished in
-                guard finished, session.file?.isFileURL == true, !session.isTrimming, !session.discMenuActive, !session.warnsAboutEdits else { return }
-                _ = session.playlist.advance(.finished)
+                if finished { itemFinished() }
+            }
+            .onChange(of: session.airPlay.isFinished) { _, finished in
+                guard finished else { return }
+                // The engine loops local playback itself; a cast is restarted here.
+                if player.isLooping {
+                    Task {
+                        await session.airPlay.seek(to: player.playbackRange.lowerBound)
+                        session.airPlay.play()
+                    }
+                } else {
+                    itemFinished()
+                }
+            }
+            .onChange(of: session.playlist.count) { _, _ in session.updateLooping() }
+            .onChange(of: [session.playlist.nextItem?.id, session.playlist.previousItem?.id]) { _, _ in
+                session.publishPlayback()
             }
             .onChange(of: session.airPlay.isActive) { _, streaming in
                 if !streaming {
@@ -806,7 +962,14 @@ struct PhonePlayer: View {
                 }
             }
             .task(id: activity) {
-                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                // The controls never hide under a press; the delay starts again on release.
+                var hideTime = ContinuousClock.now + .seconds(4)
+                while true {
+                    do { try await Task.sleep(until: hideTime, clock: .continuous) } catch { return }
+                    let earliest = (screenPress.isDown ? .now : screenPress.released) + .seconds(4)
+                    guard earliest > .now else { break }
+                    hideTime = earliest
+                }
                 if session.isPlaying && scrub == nil && !session.isTrackpadScrubbing && panel == nil && menu == nil
                     && !moreMenuOpen && !session.airPlay.isActive && !session.airPlay.isPresentingRoutePicker {
                     withAnimation(.easeOut(duration: 0.3)) { controls = false }
@@ -822,9 +985,10 @@ struct PhonePlayer: View {
                 if !active { clearPointerHover() }
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { event in
+                if !session.volumeControl.appOnly { session.volumeControl.beforeMute = nil }
                 guard event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
-                // Losing an AirPlay route hands playback back to the phone; `PhoneAirPlayController`
-                // decides whether to resume, so only pause for other devices (e.g. headphones).
+                // Losing AirPlay hands playback back to the phone; PhoneAirPlayController decides resume, so
+                // only pause for other devices.
                 let previous = event.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
                 if previous?.outputs.contains(where: { $0.portType == .airPlay }) != true {
                     session.pause()
@@ -881,8 +1045,7 @@ struct PhonePlayer: View {
             }
     }
 
-    /// A sheet is open and not closing. Its menu/panel clears only once gone, so the header also
-    /// returns once the sheet covers less than 30% of the stage.
+    /// A sheet is open and not closing; the header returns once it covers less than 30% of the stage.
     private var sheetHidesHeader: Bool {
         guard let top = session.sheetTop, menu != nil || panel != nil || session.showsDebugPanel, stageFrame.height > 0 else { return false }
         return top < stageFrame.maxY - stageFrame.height * 0.3
@@ -951,9 +1114,7 @@ struct PhonePlayer: View {
         return height
     }
 
-    /// A fold running across the stage (a half-open iPhone Duo held like a laptop), in the stage's
-    /// coordinates. A fold running down the middle (held like a book) is left alone: the picture
-    /// would be split either way, and a phone held like a book is rarely watched on.
+    /// A fold running across the stage (half-open iPhone Duo); a book-style fold down the middle is ignored.
     private func horizontalFold(in proxy: GeometryProxy) -> CGRect? {
         guard #available(iOS 27.1, *) else { return nil }
         return proxy.reservedRegions(kind: .division).map(\.frame)
@@ -1024,9 +1185,6 @@ struct PhonePlayer: View {
                     )
                     if session.airPlay.isActive {
                         PhoneAirPlayOverlay(airPlay: session.airPlay)
-                    } else if session.file != nil, player.videoInfo?.width == 0 {
-                        Image(systemName: "waveform").font(.system(size: 64)).foregroundStyle(.cyan)
-                            .allowsHitTesting(false)
                     }
                     if let overlay = session.discMenuOverlay {
                         DiscOverlay(overlay: overlay, menu: session.discMenu)
@@ -1078,8 +1236,9 @@ struct PhonePlayer: View {
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) { point in
                     guard session.discMenu.allows(.timeSearch) else { return }
-                    let seconds = point.x < proxy.size.width / 2 ? -10.0 : 10.0
-                    jump = SeekJump(seconds: seconds)
+                    let length = Double(SkipInterval.doubleTap.seconds(for: .video))
+                    let seconds = point.x < proxy.size.width / 2 ? -length : length
+                    withAnimation(jumpAnimation) { jump = SeekJump(seconds: seconds) }
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     session.skip(by: seconds)
                 }
@@ -1093,8 +1252,7 @@ struct PhonePlayer: View {
                         activity = UUID()
                         return
                     }
-                    // Show/hide on tap is for fingers. With a pointer the controls follow it, as on
-                    // the Mac, and a click only counts as pointer activity.
+                    // Show/hide on tap is for fingers; with a pointer controls follow hover, as on the Mac.
                     if lastTouchWasClick {
                         revealControlsTemporarily()
                         return
@@ -1105,21 +1263,39 @@ struct PhonePlayer: View {
                     activity = UUID()
                 }
             }.ignoresSafeArea()
-            if let jump {
-                SeekJumpBadge(jump: jump)
-                    .frame(maxWidth: .infinity, alignment: jump.seconds < 0 ? .leading : .trailing)
-                    .padding(.horizontal, 48)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-                    .task(id: jump.id) {
-                        do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
-                        withAnimation(.easeOut(duration: 0.25)) { self.jump = nil }
-                    }
+            .allowsHitTesting(!session.isAudioOnly)
+            if session.isAudioOnly {
+                PhoneAudioPlayer(session: session, openTracks: { tab in
+                    if let tab { UserDefaults.standard.set(tab.rawValue, forKey: PhoneTrackTab.audioFileKey) }
+                    menu = .tracks
+                }, openSettings: { panel = .settings })
+                    .id(player.decoder.map(ObjectIdentifier.init))
             }
+            // The container stays up so the badge's glass can materialise in and out of it.
+            GlassEffectContainer {
+                ZStack {
+                    if let jump {
+                        SeekJumpBadge(jump: jump)
+                            .glassEffectTransition(.materialize)
+                            // Changing sides is a new bubble.
+                            .id(jump.seconds < 0)
+                            .frame(maxWidth: .infinity, alignment: jump.seconds < 0 ? .leading : .trailing)
+                            .task(id: jump.id) {
+                                do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
+                                withAnimation(jumpAnimation) { self.jump = nil }
+                            }
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 72)
+                .padding(.horizontal, 48)
+            }
+            .allowsHitTesting(false)
             if player.isSelectingWatermarkRegion {
                 WatermarkSelection(player: player).ignoresSafeArea()
                 VStack {
-                    Text("Drag around the watermark").padding().background(.thinMaterial, in: Capsule())
+                    Text("Drag around the watermark")
+                        .padding()
+                        .playbackControlBackground(in: Capsule())
                     Spacer()
                     Button("Cancel") { player.isSelectingWatermarkRegion = false }.buttonStyle(.bordered)
                 }
@@ -1132,72 +1308,69 @@ struct PhonePlayer: View {
                     .allowsHitTesting(false)
             }
             if let errorMessage = session.airPlay.errorMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("AirPlay")
-                            .font(.caption.weight(.semibold))
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
+                PlayerNoticePill {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        PlayerNoticeText(title: "AirPlay", detail: errorMessage)
+                        PlayerNoticeDismissButton(label: "Dismiss") {
+                            session.airPlay.dismissError()
+                        }
                     }
-                    Button { session.airPlay.dismissError() } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Dismiss")
                 }
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .playbackControlBackground(in: Capsule())
-                .frame(maxWidth: 360)
-                .frame(maxHeight: .infinity, alignment: .top).padding(.top, 54)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, PlayerControlsMetrics.topOverlayInset)
             } else if session.airPlay.isPreparing && !session.airPlay.isActive {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(session.airPlay.receiverName.map { "Connecting to \($0)…" } ?? "Preparing AirPlay…")
-                        .font(.caption.weight(.medium))
+                PlayerNoticePill {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(session.airPlay.receiverName.map { "Connecting to \($0)…" } ?? "Preparing AirPlay…")
+                            .font(.caption.weight(.medium))
+                    }
                 }
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .playbackControlBackground(in: Capsule())
-                .frame(maxHeight: .infinity, alignment: .top).padding(.top, 54)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, PlayerControlsMetrics.topOverlayInset)
                 .allowsHitTesting(false)
             }
-            if chromeVisible || chromeLingers {
-                ZStack {
-                    // An open sheet moves the picture to the top; the header slides off above it.
-                    header
-                        .offset(y: sheetHidesHeader ? -240 : 0)
-                        .animation(.easeOut(duration: 0.25), value: sheetHidesHeader)
-                        .onHover { chromeHoverChanged($0) }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.horizontal, 16).padding(.vertical, 6)
-                        // A width-capped header centres on the screen, not between uneven side insets;
-                        // in portrait it keeps clear of a camera in the side inset (iPhone Duo closed).
-                        .ignoresSafeArea(.container, edges: horizontalSpace ? .horizontal : [])
-                        .opacity(showsControls ? 1 : 0)
-                        .allowsHitTesting(showsControls)
+            if !session.isAudioOnly {
+                // Containers stay up so the glass can materialise; no spacing so neighbouring glass doesn't blend.
+                GlassEffectContainer(spacing: 0) {
+                    ZStack {
+                        if showsControls {
+                            // An open sheet moves the picture to the top; the header slides off above it.
+                            header
+                                .glassEffectTransition(.materialize)
+                                .offset(y: sheetHidesHeader ? -240 : 0)
+                                .animation(.easeOut(duration: 0.25), value: sheetHidesHeader)
+                                .onHover { chromeHoverChanged($0) }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 6)
+                // A width-capped header centres on the screen, clear of a camera in the side inset in portrait.
+                .ignoresSafeArea(.container, edges: horizontalSpace ? .horizontal : [])
+                .animation(.easeOut(duration: 0.2), value: showsControls)
+                GlassEffectContainer(spacing: 0) {
                     GeometryReader { bar in
                         // Below the fold the transport centres in the lower half.
                         let belowFold = tabletopFold.map { $0.maxY - bar.frame(in: .global).minY } ?? 0
-                        bottomBar
-                            .frame(maxWidth: .infinity, maxHeight: .infinity,
-                                   alignment: tabletopFold == nil ? .bottom : .center)
-                            // Outside the bar's glass, and as wide as the stage.
-                            .timelinePreviewOverlay(viewModel: session, hidden: false)
-                            .padding(.top, max(0, belowFold))
+                        ZStack {
+                            if chromeVisible {
+                                bottomBar
+                                    .glassEffectTransition(.materialize)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: tabletopFold == nil ? .bottom : .center)
+                        .timelinePreviewOverlay(viewModel: session, hidden: false)
+                        .padding(.top, max(0, belowFold))
                     }
-                        .padding(.horizontal, 16).padding(.vertical, 6)
-                        // Side insets for a camera or status column only matter at the top: the
-                        // transport centres on the screen, and in portrait spans its full width.
-                        .ignoresSafeArea(.container, edges: .horizontal)
                 }
-                .opacity(!chromeVisible ? 0 : 1)
-                .allowsHitTesting(chromeVisible)
-                .accessibilityHidden(!chromeVisible)
-                .transition(.opacity)
+                .padding(.horizontal, 16).padding(.vertical, 6)
+                // Side insets only matter at the top: transport centres on screen and spans full width in portrait.
+                .ignoresSafeArea(.container, edges: .horizontal)
+                .animation(.easeOut(duration: 0.2), value: chromeVisible)
             }
             if isFloatingTracksOpen {
                 PhoneTrackPanel(session: session, isSidebar: true) { menu = nil }
@@ -1254,15 +1427,10 @@ struct PhonePlayer: View {
                 : .spring(response: 0.24, dampingFraction: 0.86),
             value: isFloatingTracksOpen
         )
-        .onChange(of: chromeVisible, initial: true) { _, visible in
-            if visible { chromeLingers = true; return }
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(350))
-                if !chromeVisible { chromeLingers = false }
-            }
-        }
         .background(PointerPressObserver { pressed, isPointer in
             pointerPressed = pressed && isPointer
+            screenPress.isDown = pressed
+            if !pressed { screenPress.released = .now }
             if pressed { lastTouchWasClick = isPointer }
         })
         .onContinuousHover(coordinateSpace: .local) { phase in
@@ -1275,6 +1443,10 @@ struct PhonePlayer: View {
         }
         .tint(.white)
         .environment(\.colorScheme, .dark)
+    }
+
+    private var jumpAnimation: Animation {
+        reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.24, dampingFraction: 0.86)
     }
 
     /// Hover state feeds `showsControls`, so changing it unanimated would cut the controls off.
@@ -1326,8 +1498,7 @@ struct PhonePlayer: View {
         }
     }
 
-    /// As on the Mac, a pointer leaving the player hides the controls at once, including any a
-    /// finger tap or pause showed (which would otherwise wait out the tap timer).
+    /// Pointer leaving hides controls at once, including ones shown by tap or pause.
     private func pointerExited() {
         hidePointerReveal()
         guard controls else { return }
@@ -1406,20 +1577,8 @@ struct PhonePlayer: View {
     }
 
     private var headerTitle: some View {
-        HStack(spacing: 6) {
-            Text(session.file?.lastPathComponent ?? "VidCore")
-                .font(.headline).lineLimit(1).truncationMode(.middle)
-            if session.warnsAboutEdits {
-                Text("Edited")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.yellow)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(.white.opacity(0.16), in: Capsule())
-                    .fixedSize()
-            }
-        }
-        .padding(.horizontal, 16).frame(height: 44)
-        .playbackControlBackground(in: Capsule())
+        PlayerFileTitle(session: session)
+            .playbackControlBackground(in: Capsule(), interactive: true)
     }
 
     private var headerTools: some View {
@@ -1433,8 +1592,7 @@ struct PhonePlayer: View {
     }
 }
 
-/// Overflow menu backed by `UIButton` so `PhonePlayer` knows when it is open and pauses the
-/// controls' auto-fade timer until dismissal.
+/// Overflow menu backed by UIButton so PhonePlayer can pause controls' auto-fade while it is open.
 private struct PhoneMoreMenuButton: UIViewRepresentable {
     let session: PhoneSession
     @Binding var panel: PhonePanel?
@@ -1504,7 +1662,7 @@ private struct PhoneMoreMenuButton: UIViewRepresentable {
             let player = session.player
             session.commitEdits()
 
-            let speeds: [Double] = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3]
+            let speeds = PlaybackSpeed.all
             let currentRate = session.playbackRate
             let slower = speeds.last { $0 < currentRate }
             let faster = speeds.first { $0 > currentRate }
@@ -1533,7 +1691,7 @@ private struct PhoneMoreMenuButton: UIViewRepresentable {
                 image: UIImage(systemName: "repeat"),
                 state: player.isLooping ? .on : .off
             ) { _ in
-                player.isLooping.toggle()
+                session.toggleLoop()
             }
             let reverseAction = UIAction(
                 title: "Play Backwards",
@@ -1732,12 +1890,10 @@ private struct PhoneMoreMenuButton: UIViewRepresentable {
     }
 }
 
-/// Reads `currentTime`, so it re-renders every frame; kept apart from `PhonePlayer` so header
-/// menus aren't rebuilt while open.
+/// Reads `currentTime` so it re-renders every frame; kept apart from PhonePlayer so header menus stay stable.
 struct PhoneTransport: View {
     let session: PhoneSession
-    /// Landscape on iPhone and regular-width iPad use the Mac bar's two rows; compact
-    /// portrait stacks tools, transport and timeline.
+    /// Landscape/regular iPad use the Mac bar's two rows; compact portrait stacks tools, transport and timeline.
     let landscape: Bool
     /// Spreads the portrait rows over the height offered: the half below a tabletop fold.
     var fillsHeight = false
@@ -1749,6 +1905,7 @@ struct PhoneTransport: View {
     @AppStorage("showTimelinePreviews") private var showTimelinePreviews = true
     @State private var speedName: String?
     @State private var hover: TimelineHover?
+    @State private var barActive = false
 
     /// One timeline touch, from its first move through the commit after release.
     private struct ScrubTouch {
@@ -1765,8 +1922,7 @@ struct PhoneTransport: View {
     var body: some View {
         Group {
             if landscape {
-                // The Mac bar: tools either side of transport, then timeline. Rows take Mac's
-                // 36/16-point heights; larger touch areas extend into padding.
+                // Mac bar: tools either side of transport, then timeline; 36/16-pt rows with touch areas in padding.
                 VStack(spacing: PlayerControlsMetrics.rowSpacing) {
                     // Centred unless the sides need the room; the transport never overlaps the tools.
                     CentredControlsLayout {
@@ -1785,7 +1941,6 @@ struct PhoneTransport: View {
                         }
                     }
                     .frame(height: PlayerControlsMetrics.timelineRowHeight)
-                    // In the bar's bottom margin, clear of the row above.
                     .overlay(alignment: .bottom) { speedLabel.offset(y: 12) }
                 }
                 .padding(.horizontal, PlayerControlsMetrics.horizontalPadding)
@@ -1793,8 +1948,7 @@ struct PhoneTransport: View {
                 .padding(.bottom, PlayerControlsMetrics.bottomPadding)
                 .playbackControlBackground(in: RoundedRectangle(cornerRadius: PlayerControlsMetrics.cornerRadius), interactive: true)
             } else {
-                // Three compact rows: top row takes 36-point height with touch areas in padding,
-                // transport fits 44 points, and times sit just under the track.
+                // Compact rows: 36-pt top row with touch areas in padding, 44-pt transport, times under the track.
                 VStack(spacing: PlayerControlsMetrics.portraitRowSpacing) {
                     HStack {
                         VolumeControlView(viewModel: session)
@@ -1803,8 +1957,8 @@ struct PhoneTransport: View {
                     }
                     .frame(height: PlayerControlsMetrics.transportRowHeight)
                     if fillsHeight { Spacer(minLength: 0) }
-                    // Scaled rather than re-laid-out, so tabletop needs no metrics of its own;
-                    // the spacers leave the room, and touch areas scale with it.
+                    // Scaled rather than re-laid-out so tabletop needs no metrics; spacers leave room and
+                    // touch areas scale.
                     transport(large: true).scaleEffect(fillsHeight ? 1.6 : 1)
                     if fillsHeight { Spacer(minLength: 0) }
                     VStack(spacing: 0) {
@@ -1812,13 +1966,14 @@ struct PhoneTransport: View {
                             streamLabel
                         } else {
                             timeline
-                            HStack { elapsed; Spacer(); trailingTime }
-                                .padding(.top, -8)
-                                .overlay { speedLabel }
+                            RelativeSliderAlignedRow(active: touching || barActive) {
+                                HStack { elapsed; Spacer(); trailingTime }
+                                    .padding(.top, -8)
+                                    .overlay { speedLabel }
+                            }
                         }
                     }
-                    // Slide the track up into the gap below the transport, keeping the
-                    // timestamps where they were so the extra space sits above them.
+                    // Slide track into gap below transport, keeping timestamps in place so extra space sits above.
                     .padding(.top, -4)
                 }
                 .frame(maxHeight: fillsHeight ? .infinity : nil)
@@ -1866,11 +2021,12 @@ struct PhoneTransport: View {
                 session.skip(by: seconds)
             },
             speedChanged: { name in withAnimation(.easeOut(duration: 0.15)) { speedName = name } },
-            hoverChanged: { value in hover = showTimelinePreviews ? value : nil }
+            hoverChanged: { value in hover = showTimelinePreviews ? value : nil },
+            activeChanged: { barActive = $0 },
+            advancing: session.isPlaying && scrub == nil && session.pendingSkipTarget == nil ? player.playbackRate : 0
         )
         .anchorPreference(key: TimelineAnchor.self, value: .bounds) { bounds in
-            // The Mac's preview overlay, drawn outside the bar's glass. Without a pointer the
-            // hover stays nil and no card shows.
+            // Mac preview overlay drawn outside the bar's glass; without a pointer hover stays nil.
             guard showTimelinePreviews else { return nil }
             let shown = !disabled && !inDiscMenu && !session.isTrimming && player.decoder != nil ? hover : nil
             return TimelineAnchor(bounds: bounds, hoverX: shown?.x, scrubTime: nil,
@@ -1931,10 +2087,6 @@ struct PhoneTransport: View {
             isFinished: finished,
             isDisabled: disabled,
             style: large ? .portrait : .touchBar,
-            onSeekBackward: {
-                activity = UUID()
-                session.skip(by: -5)
-            },
             onTogglePlayPause: {
                 activity = UUID()
                 if session.airPlay.isActive {
@@ -1943,23 +2095,20 @@ struct PhoneTransport: View {
                     session.togglePlayPause()
                 }
             },
-            onSeekForward: {
+            onSkip: { seconds in
                 activity = UUID()
-                session.skip(by: 5)
+                session.skip(by: seconds)
             },
-            onPreviousItem: session.file?.isFileURL == true && session.playlist.count > 1 ? {
+            onPreviousItem: {
                 activity = UUID()
-                // Like the Mac: restart the item first unless it has only just begun.
-                if player.currentTime > 3 || !session.playlist.hasPrevious {
-                    Task { await player.seek(to: player.playbackRange.lowerBound) }
-                } else {
-                    _ = session.playlist.goBack()
-                }
-            } : nil,
-            onNextItem: session.file?.isFileURL == true && session.playlist.count > 1 ? {
+                session.previousItem()
+            },
+            onNextItem: {
                 activity = UUID()
-                _ = session.playlist.advance(.user)
-            } : nil,
+                session.nextItem()
+            },
+            previousItemTitle: session.hasQueue ? session.playlist.previousItem?.title : nil,
+            nextItemTitle: session.hasQueue ? session.playlist.nextItem?.title : nil,
             canSeek: player.canSeek
         )
     }
@@ -1991,7 +2140,6 @@ struct PhoneTransport: View {
             touch.sent = value
             return
         }
-        // RelativeSlider already drops the finger's roll as it lifts.
         send(value)
     }
 
@@ -2010,8 +2158,7 @@ struct PhoneTransport: View {
             return
         }
         touch.phase = .releasing
-        // Like the Mac timeline, keep the released position until playback has resumed
-        // there, rather than following the playhead through the commit.
+        // Keep released position until playback resumes there, not following playhead through commit.
         scrub = target
         let release = touch.release
         if session.airPlay.isActive {
@@ -2033,9 +2180,15 @@ struct PhoneTransport: View {
 
 }
 
-/// Reports each press anywhere in the window, and whether it is a mouse or trackpad click,
-/// without taking part in gesture recognition. Needs `UIApplicationSupportsIndirectInputEvents`,
-/// which makes clicks arrive as `.indirectPointer` touches rather than as finger touches.
+/// Whether the screen is pressed, and when it was last released. Not observable: redrawing the player on
+/// release rebuilds open panels before their controls handle the touch, which cancels segmented picker taps.
+@MainActor private final class ScreenPress {
+    var isDown = false
+    var released = ContinuousClock.now
+}
+
+/// Reports window presses (first finger down to last up) and whether the first is a mouse/trackpad click,
+/// without participating in gesture recognition.
 private struct PointerPressObserver: UIViewRepresentable {
     /// Called with `(pressed, isPointer)` when a press begins and when it ends.
     let changed: (Bool, Bool) -> Void
@@ -2083,10 +2236,13 @@ private struct PointerPressObserver: UIViewRepresentable {
             changed(true, isPointer)
         }
 
-        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { finish() }
-        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { finish() }
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { finish(event) }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { finish(event) }
 
-        private func finish() {
+        private func finish(_ event: UIEvent) {
+            // Another finger may still be down.
+            let down = event.touches(for: self)?.contains { $0.phase != .ended && $0.phase != .cancelled }
+            guard down != true else { return }
             if pressed { pressed = false; changed(false, isPointer) }
             state = .failed
         }
@@ -2104,5 +2260,26 @@ private extension View {
     /// The iPadOS pointer lifts a free-standing glass button and blends into it; fingers never see it.
     func headerButtonHoverEffect() -> some View {
         contentShape(.hoverEffect, Circle()).hoverEffect(.lift)
+    }
+}
+
+/// File name capsule contents in player headers; each player supplies its own interactive glass.
+struct PlayerFileTitle: View {
+    let session: PhoneSession
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(session.file?.lastPathComponent ?? "VidCore")
+                .font(.headline).lineLimit(1).truncationMode(.middle)
+            if session.warnsAboutEdits {
+                Text("Edited")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.yellow)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(.white.opacity(0.16), in: Capsule())
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 16).frame(height: 44)
     }
 }

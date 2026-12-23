@@ -58,8 +58,7 @@ void copyBits(Bytes bytes, size_t start, size_t end, BitWriter &output) {
   }
 }
 
-/// Reads one component set of pivots, curves and (when present) residual parameters;
-/// `preserved` receives pivots/curves in P8.1 layout (one partition, no residual).
+/// Reads component pivots/curves/residual; `preserved` gets P8.1 layout (one partition, no residual).
 bool skipCurves(Bytes payload, BitReader &input, uint32_t fractionBits, BitWriter *preserved,
                 bool hasResidual) {
   const size_t pivotsStart = input.offset();
@@ -152,7 +151,7 @@ bool writeCoefficient(BitWriter &output, int64_t value, uint32_t fractionBits) {
   return true;
 }
 
-/// Writes a resolved mapping in P8.1 layout: one partition and no residual parameters.
+/// Writes resolved mapping in P8.1 layout: one partition, no residual.
 bool writeMapping(BitWriter &output, const AVDOVIDataMapping &mapping, uint32_t fractionBits) {
   output.writeUE(mapping.vdr_rpu_id);
   output.writeUE(mapping.mapping_color_space);
@@ -199,8 +198,7 @@ bool writeMapping(BitWriter &output, const AVDOVIDataMapping &mapping, uint32_t 
   return true;
 }
 
-// Replacement coefficients and P8.1 mapping adapted from libdovi 3.4.0 (MIT);
-// see VidCore/Licenses/libdovi.txt for attribution.
+// Adapted from libdovi 3.4.0 (MIT); see VidCore/Licenses/libdovi.txt for attribution.
 void rewriteDisplayMetadata(BitReader &input, BitWriter &output, bool compressed) {
   for (int i = 0; i < 3; ++i) output.writeUE(input.readUE());
   if (!compressed) {
@@ -254,9 +252,8 @@ bool rewritePayload(Bytes payload, BitWriter &output, const Conversion &conversi
   bool reusesMapping = input.read(1);
   if (!input.isValid()) return false;
 
-  // Samples reach the display in presentation order, so a P7 RPU never refers to an earlier
-  // mapping: its definer may not be shown yet, may be shown in the other form, or may have
-  // been dropped by a seek.
+  // P7 RPU never refers to an earlier mapping: presentation order means its definer may be hidden,
+  // transformed, or dropped by seek.
   const AVDOVIDataMapping *resolved = nullptr;
   if (conversion.metadata) {
     if (av_dovi_get_header(conversion.metadata)->coef_log2_denom != fractionBits) return false;
@@ -307,17 +304,14 @@ bool rewritePayload(Bytes payload, BitWriter &output, const Conversion &conversi
   }
   if (hasDisplayMetadata) rewriteDisplayMetadata(input, output, reserved == 1);
 
-  // Both streams are at the same syntax boundary; preserve extension blocks and opaque
-  // trailing data without interpreting them.
+  // Both streams are at the same syntax boundary; preserve extension blocks and trailing data verbatim.
   if (!input.alignZero()) return false;
   output.align();
   output.appendAligned(payload.subspan(input.offset() / 8));
   return true;
 }
 
-/// Rewrites every Level 5 block's offsets (left, right, top, bottom) with `transform`.
-/// Level 5 belongs to the CM v2.9 extension set; other fields and extensions are copied
-/// verbatim, including the optional CM v4 payload after that set.
+/// Rewrites Level 5 offsets (left/right/top/bottom) with `transform`; other fields and CM v4 payload copied verbatim.
 template <typename Transform>
 bool rewriteLevel5(Bytes payload, BitWriter &output, Transform transform) {
   BitReader input(payload);
@@ -434,7 +428,7 @@ NSData *convert(NSData *payload, const Conversion &conversion) {
   });
 }
 
-} // namespace
+}
 
 NSData *OrientDolbyVisionRPU(NSData *payload, uint8_t left, uint8_t right, uint8_t top, uint8_t bottom) {
   const std::array<uint8_t, 4> edges{left, right, top, bottom};
@@ -735,7 +729,7 @@ bool readExtensionBlocks(BitReader &input, std::vector<AVDOVIDmData> &blocks) {
   return true;
 }
 
-} // namespace
+}
 
 @implementation DolbyVisionRPUParser {
   std::array<std::optional<AVDOVIDataMapping>, 16> _mappings;
@@ -796,8 +790,7 @@ bool readExtensionBlocks(BitReader &input, std::vector<AVDOVIDmData> &blocks) {
     if (!readMapping(input, header, usesNLQ, mapping)) return nil;
   }
 
-  // Parse into locals and commit to caches only once the whole RPU is read, so a malformed RPU
-  // leaves the mapping and colour state as the last valid one left it.
+  // Commit caches only after whole RPU parses, so malformed RPU leaves last valid mapping/colour.
   std::vector<AVDOVIDmData> blocks;
   std::optional<AVDOVIColorMetadata> color = _color;
   if (hasDisplayMetadata) {

@@ -8,8 +8,7 @@ static NSError *failure(MEError code) {
     return [NSError errorWithDomain:MediaExtensionErrorDomain code:code userInfo:nil];
 }
 
-// FFmpeg supplies planar low-aligned samples. Core Video expects interleaved
-// chroma and, for P010, ten significant bits at the top of each word.
+// FFmpeg supplies planar low-aligned samples; interleave chroma for Core Video and shift P010's ten bits to top.
 static BOOL copyPlanes(const AVFrame *frame, CVPixelBufferRef buffer, BOOL tenBit) {
     if (CVPixelBufferGetPlaneCount(buffer) != 2) return NO;
     for (int plane = 0; plane < 2; ++plane) {
@@ -48,8 +47,8 @@ static BOOL copyPlanes(const AVFrame *frame, CVPixelBufferRef buffer, BOOL tenBi
 @end
 
 @implementation VCDecoder {
-    // MediaExtension serialises decode calls. Only those calls touch codec
-    // state after construction. Property queries never access mutable state.
+    // MediaExtension serialises decode calls; only those touch codec state after init; property queries read
+    // no mutable state.
     AVCodecContext *_context;
     MEVideoDecoderPixelBufferManager *_manager;
     NSDictionary *_extensions;
@@ -162,8 +161,8 @@ static BOOL copyPlanes(const AVFrame *frame, CVPixelBufferRef buffer, BOOL tenBi
                avcodec_send_packet(_context, packet) < 0) {
         error = failure(MEErrorParsingFailure);
     } else {
-        // Low-delay mode has no pending frame threads. Consume hidden
-        // references and reject multiple pictures for a single completion.
+        // Low-delay has no pending frame threads; consume hidden references and reject multiple pictures per
+        // completion.
         int result = avcodec_receive_frame(_context, frame);
         if (result == 0) {
             if (!options.doNotOutputFrame) picture = [self newPicture:frame error:&error];

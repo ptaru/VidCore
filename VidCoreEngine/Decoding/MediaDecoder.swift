@@ -11,18 +11,23 @@ import os
 public final class MediaDecoder: @unchecked Sendable {
     let demuxerActor: DemuxerActor
     let videoDecoderActor: DecoderActor?
-    /// Audio decoder, replaced when the track or external audio changes while decoding, so
-    /// read and written under `stateLock`.
+    /// Audio decoder, replaced on track change, guarded by `stateLock`.
     private var _decoderActor: DecoderActor?
     var decoderActor: DecoderActor? {
         get { withLock { _decoderActor } }
         set { withLock { _decoderActor = newValue } }
     }
+    private var _reducesLoudSounds = false
+    /// Applies AC-3/E-AC-3 DRC, under `stateLock`.
+    var reducesLoudSounds: Bool {
+        get { withLock { _reducesLoudSounds } }
+        set { withLock { _reducesLoudSounds = newValue } }
+    }
     /// Format for the selected audio stream when the system decodes it instead of FFmpeg.
     var audioPassthrough: AudioPassthrough?
     /// Decoder configuration of the selected audio stream, for HDMI bitstreaming.
     var audioStreamConfig: [String: Any]?
-    /// Audio read from a separate file in place of the container's audio, guarded by `stateLock`.
+    /// Separate-file audio replacing container audio, guarded by `stateLock`.
     var externalAudio: ExternalAudioSource?
     /// Seconds added to the external audio's timestamps to place them on the video's timeline.
     var externalAudioOffset: Double = 0
@@ -85,6 +90,8 @@ public final class MediaDecoder: @unchecked Sendable {
     var isSeeking = false
     var lastSeekBreakdown: SeekDecoderBreakdown?
 
+    /// Upper-case container tags for the audio player, read before actor hand-off.
+    public let audioTags: [String: String]
     public let videoInfo: VideoInfo
     /// `--software-conversion` turns direct software pictures off for comparison runs.
     static let directSoftwarePicturesDefault =
@@ -97,7 +104,6 @@ public final class MediaDecoder: @unchecked Sendable {
 
     private let decodedVideoFrames = OSAllocatedUnfairLock(initialState: DecodeCounts())
     var decodeCounts: DecodeCounts { decodedVideoFrames.withLock { $0 } }
-    /// Video decoder counters; thread-safe atomics.
     let softwareStatistics: SoftwareDecodeStatistics?
     var softwareDecode: SoftwareDecodeSummary {
         softwareStatistics.map { SoftwareDecodeSummary($0.snapshot()) } ?? SoftwareDecodeSummary()
@@ -131,7 +137,7 @@ public final class MediaDecoder: @unchecked Sendable {
     ) throws {
         self.url = url
 
-        let (demuxer, demuxerSummary) = try NativeMatroskaDemuxing.makeDemuxerWithSummary(
+        let (demuxer, demuxerSummary) = try NativeDemuxing.makeDemuxerWithSummary(
             url: url, videoStreamIndex: Int32(videoStreamIndex), titleID: titleID)
         self.discTitles = demuxer.discTitles.map {
             DiscTitle(id: $0.identifier, duration: $0.duration, titleName: $0.titleName, angle: $0.angle)
@@ -142,6 +148,7 @@ public final class MediaDecoder: @unchecked Sendable {
             ($0.key.intValue, $0.value.intValue)
         })
         self.selectedVideoStreamIndex = Int(demuxer.videoStreamIndex)
+        self.audioTags = demuxer.videoStreamIndex < 0 ? demuxer.getContainerMetadata() : [:]
         guard let info = demuxer.getVideoInfo() else {
             throw NSError(
                 domain: "MediaDecoder", code: -2,
@@ -466,8 +473,9 @@ public final class MediaDecoder: @unchecked Sendable {
 
     /// Drops packets that end before a seek target. Bitstreams cannot be trimmed inside a packet.
     func bitstreamPackets(_ packets: [FFmpegDemuxerPacket]) -> [FFmpegDemuxerPacket] {
-        guard let floor = withLock({ seekAudioFloor }) else { return packets }
-        return packets.filter { packet in
+        let audible = packets.filter { !$0.isDiscarded }
+        guard let floor = withLock({ seekAudioFloor }) else { return audible }
+        return audible.filter { packet in
             !packet.presentationTime.isFinite
                 || packet.presentationTime + max(0, packet.durationSeconds) > floor
         }
@@ -483,13 +491,15 @@ public final class MediaDecoder: @unchecked Sendable {
             guard time.isFinite, packet.size > 0 else { return nil }
             let measured = packet.durationSeconds > 0 ? Int((packet.durationSeconds * rate).rounded()) : 0
             let frames = measured > 0 ? measured : format.framesPerPacket
-            var trim = 0
+            var trim = Int(packet.leadingTrimSamples)
             if let floor, time < floor {
-                trim = Int(((floor - time) * rate).rounded(.up))
-                guard trim < frames else { return nil }
+                trim = max(trim, Int(((floor - time) * rate).rounded(.up)))
             }
+            let endTrim = Int(packet.trailingTrimSamples)
+            guard !packet.isDiscarded, trim + endTrim < frames else { return nil }
             return CompressedAudioPacket(
-                packet: packet, presentationTime: time, frameCount: frames, trimFrames: trim)
+                packet: packet, presentationTime: time, frameCount: frames, trimFrames: trim,
+                endTrimFrames: endTrim)
         }
     }
 
@@ -507,8 +517,7 @@ public final class MediaDecoder: @unchecked Sendable {
         }
     }
 
-    /// Sends Dolby Digital Plus untouched to the system so Atmos (JOC) reaches Apple's spatial
-    /// renderer; `PLAYER_DISABLE_AUDIO_PASSTHROUGH=1` decodes with FFmpeg instead.
+    /// Sends E-AC-3 untouched so Atmos (JOC) reaches spatial renderer; PLAYER_DISABLE_AUDIO_PASSTHROUGH=1 falls back.
     static func makeAudioPassthrough(config: [String: Any]) -> AudioPassthrough? {
         let disabled = ProcessInfo.processInfo.environment["PLAYER_DISABLE_AUDIO_PASSTHROUGH"] ?? "0"
         guard disabled != "1", disabled.lowercased() != "true",
@@ -522,8 +531,7 @@ public final class MediaDecoder: @unchecked Sendable {
             extradata: (config["audioExtradata"] as? Data).flatMap { $0.isEmpty ? nil : $0 })
     }
 
-    /// Core Audio needs the full `dec3` box as the cookie to see the JOC extension (otherwise
-    /// Atmos decodes as its channel bed); Matroska stores none, so rebuild it from the first AU.
+    /// Core Audio needs full `dec3` box cookie for JOC; rebuild from first AU when Matroska has none.
     static func makeCompressedAudioFormat(
         _ passthrough: AudioPassthrough, accessUnit: Data
     ) -> CompressedAudioFormat? {
@@ -542,7 +550,7 @@ public final class MediaDecoder: @unchecked Sendable {
         guard !checkIsClosed(), !packets.isEmpty, let decoderActor = self.decoderActor else {
             return []
         }
-        guard let audioFrames = await decoderActor.decodeAudioPackets(packets) else {
+        guard let audioFrames = await decoderActor.decodeAudioPackets(packets, reducingLoudSounds: reducesLoudSounds) else {
             return []
         }
         var results: [(AVAudioPCMBuffer, Double)] = []
@@ -555,7 +563,7 @@ public final class MediaDecoder: @unchecked Sendable {
         return results
     }
 
-    /// Decoded frames (video, audio or subtitle); empty if none were produced or the decoder is closed.
+    /// Decoded frames; empty when the decoder is closed or produced none.
     public func decodePacket(_ packet: FFmpegDemuxerPacket) async -> [DecodedFrame] {
         if checkIsClosed() {
             return []
@@ -576,7 +584,8 @@ public final class MediaDecoder: @unchecked Sendable {
             }
         } else if packet.isAudio {
             if let decoderActor = self.decoderActor,
-                let audioFrames = await decoderActor.decodeAudioPacket(withAllFrames: packet)
+                let audioFrames = await decoderActor.decodeAudioPacket(
+                    withAllFrames: packet, reducingLoudSounds: reducesLoudSounds)
             {
                 for frame in audioFrames {
                     if let (buffer, pts) = audioForPresentation(frame) {
@@ -658,7 +667,6 @@ public final class MediaDecoder: @unchecked Sendable {
 
     // MARK: - Cover Image Extraction
 
-    /// Cover image data (e.g. JPEG/PNG), or nil if not found.
     public func extractCoverImage() async -> Data? {
         return await demuxerActor.extractCoverImage()
     }

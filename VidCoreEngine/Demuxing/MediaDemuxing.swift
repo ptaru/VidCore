@@ -1,10 +1,10 @@
 import Foundation
+import ISOBMFF
 import MKV
 import os
 
-/// Demuxer surface for playback: `FFmpegDemuxer` for everything, `MKVDemuxer` for Matroska
-/// when native demuxing is on. `MediaDecoder` reads metadata in setup then uses it only via
-/// `DemuxerActor`; abort and timeout methods may be called from any thread.
+/// Demuxer surface: FFmpegDemuxer, MKVDemuxer or ISOBMFFDemuxer; MediaDecoder uses it via DemuxerActor.
+/// Abort and timeout methods are callable from any thread.
 protocol MediaDemuxing: AnyObject, Sendable {
     var discTitles: [DiscTitleDescriptor] { get }
     var selectedTitleID: String? { get }
@@ -21,8 +21,7 @@ protocol MediaDemuxing: AnyObject, Sendable {
     func getFontAttachments() -> [FFmpegFontAttachment]
     func getDecoderConfig() -> [String: Any]?
     func extractCoverImage() -> Data?
-    /// Whole-file tags keyed by upper-cased name, with the container title as `TITLE`.
-    /// May read past headers (Matroska Tags often follow Clusters), so ask only when needed.
+    /// Whole-file tags (upper-cased, title as TITLE); may read past headers (Matroska Tags), so ask lazily.
     func getContainerMetadata() -> [String: String]
 
     func getAudioTracks() -> [FFmpegAudioTrackInfo]?
@@ -55,24 +54,22 @@ protocol MediaDemuxing: AnyObject, Sendable {
 
 extension FFmpegDemuxer: MediaDemuxing {}
 
-/// Which demuxer opened a file, for the debug overlay and `--stats-json`.
 public struct DemuxerSummary: Sendable, Equatable {
     public static let nativeName = "VidCore Matroska"
+    public static let nativeISOBMFFName = "VidCore ISOBMFF"
     public static let libavformatName = "libavformat"
 
     public let name: String
-    /// How seeks are indexed, when the demuxer says (Cues, or a Cluster scan).
+    /// How seeks are indexed, when the demuxer says (Cues, a Cluster scan or sample table).
     public let index: String?
     /// Why native demuxing was turned down, when it was tried.
     public let fallbackReason: String?
 }
 
 public enum NativeMatroskaDemuxing {
-    /// The Settings toggle's key. On by default.
     public static let preferenceKey = "NativeMatroskaDemuxing"
 
-    /// On unless the setting is off; `--native-mkv`/`--no-native-mkv` override for A/B runs;
-    /// read when a file opens.
+    /// On unless disabled; --native-mkv/--no-native-mkv override for A/B runs; read at open.
     static var isEnabled: Bool {
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--no-native-mkv") { return false }
@@ -80,17 +77,14 @@ public enum NativeMatroskaDemuxing {
         return UserDefaults.standard.object(forKey: preferenceKey) as? Bool ?? true
     }
 
-    /// Bytes the native demuxer read from files in this process and payload passed on; their
-    /// ratio is its read overhead.
+    /// Bytes read from files and payload passed on; ratio is read overhead.
     public static var byteTotals: (read: Int64, payload: Int64) { MKVDemuxByteCounts.current }
 
-    /// A demuxer for `url`: `MKVDemuxer` for Matroska when native demuxing is on, falling back
-    /// to libavformat for anything else.
+    /// MKVDemuxer for Matroska when enabled, else libavformat.
     static func makeDemuxer(url: URL, videoStreamIndex: Int32 = -1, titleID: String? = nil) throws -> any MediaDemuxing {
         try makeDemuxerWithSummary(url: url, videoStreamIndex: videoStreamIndex, titleID: titleID).demuxer
     }
 
-    /// `makeDemuxer`, with which demuxer was chosen and why, for diagnostics.
     static func makeDemuxerWithSummary(
         url: URL, videoStreamIndex: Int32 = -1, titleID: String? = nil
     ) throws -> (demuxer: any MediaDemuxing, summary: DemuxerSummary) {
@@ -108,15 +102,13 @@ public enum NativeMatroskaDemuxing {
         return (demuxer, DemuxerSummary(name: DemuxerSummary.libavformatName, index: nil, fallbackReason: fallbackReason))
     }
 
-    /// Local Matroska files by extension or EBML header DocType, so misnamed files and other
-    /// extensions (`.mks`, none) are recognised too.
+    /// Local Matroska by extension or EBML DocType (so misnamed/extensionless files match).
     static func handles(_ url: URL) -> Bool {
         guard url.isFileURL else { return false }
         if ["mkv", "mk3d", "mka", "webm"].contains(url.pathExtension.lowercased()) { return true }
         return hasMatroskaDocType(url)
     }
 
-    /// Reads the first bytes for the EBML magic and a `matroska` or `webm` DocType.
     static func hasMatroskaDocType(_ url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
@@ -130,5 +122,86 @@ public enum NativeMatroskaDemuxing {
             return docType == "matroska" || docType == "webm"
         }
         return false
+    }
+}
+
+public enum NativeISOBMFFDemuxing {
+    public static let preferenceKey = "NativeISOBMFFDemuxing"
+
+    /// On unless disabled; --native-iso/--no-native-iso (or --native-isobmff) override for A/B runs; read at open.
+    static var isEnabled: Bool {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--no-native-iso") || arguments.contains("--no-native-isobmff") { return false }
+        if arguments.contains("--native-iso") || arguments.contains("--native-isobmff") { return true }
+        return UserDefaults.standard.object(forKey: preferenceKey) as? Bool ?? true
+    }
+
+    public static var byteTotals: (read: Int64, payload: Int64) { ISOBMFFDemuxByteCounts.current }
+
+    /// ISOBMFFDemuxer for ISO base media when enabled, else libavformat.
+    static func makeDemuxer(url: URL, videoStreamIndex: Int32 = -1, titleID: String? = nil) throws -> any MediaDemuxing {
+        try makeDemuxerWithSummary(url: url, videoStreamIndex: videoStreamIndex, titleID: titleID).demuxer
+    }
+
+    static func makeDemuxerWithSummary(
+        url: URL, videoStreamIndex: Int32 = -1, titleID: String? = nil
+    ) throws -> (demuxer: any MediaDemuxing, summary: DemuxerSummary) {
+        var fallbackReason: String?
+        if titleID == nil, isEnabled, handles(url) {
+            do {
+                let demuxer = try ISOBMFFDemuxer(url: url, videoStreamIndex: videoStreamIndex)
+                return (demuxer, DemuxerSummary(
+                    name: DemuxerSummary.nativeISOBMFFName, index: demuxer.indexDescription,
+                    fallbackReason: nil))
+            } catch {
+                fallbackReason = ISOBMFFDemuxer.describe(error)
+                Logger(subsystem: "uk.tarun.vidcore", category: "ISOBMFFDemuxer").notice(
+                    "Native ISOBMFF demuxing unavailable, using libavformat: \(fallbackReason ?? "", privacy: .public)")
+            }
+        }
+        let demuxer = try FFmpegDemuxer(url: url, videoStreamIndex: videoStreamIndex, titleID: titleID)
+        return (demuxer, DemuxerSummary(name: DemuxerSummary.libavformatName, index: nil, fallbackReason: fallbackReason))
+    }
+
+    /// Local MP4/MOV files by extension, or by an `ftyp` box for misnamed files and other extensions.
+    static func handles(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let extensions: Set<String> = ["mp4", "m4v", "m4a", "m4b", "mov", "3gp", "3g2", "mp4vc"]
+        if extensions.contains(url.pathExtension.lowercased()) { return true }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 12), head.count >= 8 else { return false }
+        let bytes = [UInt8](head)
+        return bytes[4] == 0x66 && bytes[5] == 0x74 && bytes[6] == 0x79 && bytes[7] == 0x70
+    }
+}
+
+public enum NativeDemuxing {
+    public static var byteTotals: (read: Int64, payload: Int64) {
+        let matroska = NativeMatroskaDemuxing.byteTotals
+        let iso = NativeISOBMFFDemuxing.byteTotals
+        return (read: matroska.read + iso.read, payload: matroska.payload + iso.payload)
+    }
+
+    /// Native demuxer when enabled and recognised (Matroska or ISO), else libavformat.
+    static func makeDemuxer(url: URL, videoStreamIndex: Int32 = -1, titleID: String? = nil) throws -> any MediaDemuxing {
+        try makeDemuxerWithSummary(url: url, videoStreamIndex: videoStreamIndex, titleID: titleID).demuxer
+    }
+
+    static func makeDemuxerWithSummary(
+        url: URL, videoStreamIndex: Int32 = -1, titleID: String? = nil
+    ) throws -> (demuxer: any MediaDemuxing, summary: DemuxerSummary) {
+        if titleID == nil {
+            if NativeMatroskaDemuxing.isEnabled, NativeMatroskaDemuxing.handles(url) {
+                return try NativeMatroskaDemuxing.makeDemuxerWithSummary(
+                    url: url, videoStreamIndex: videoStreamIndex, titleID: titleID)
+            }
+            if NativeISOBMFFDemuxing.isEnabled, NativeISOBMFFDemuxing.handles(url) {
+                return try NativeISOBMFFDemuxing.makeDemuxerWithSummary(
+                    url: url, videoStreamIndex: videoStreamIndex, titleID: titleID)
+            }
+        }
+        let demuxer = try FFmpegDemuxer(url: url, videoStreamIndex: videoStreamIndex, titleID: titleID)
+        return (demuxer, DemuxerSummary(name: DemuxerSummary.libavformatName, index: nil, fallbackReason: nil))
     }
 }

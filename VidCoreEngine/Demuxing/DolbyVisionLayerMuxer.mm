@@ -113,7 +113,7 @@ void freeQueue(std::deque<AVPacket *> &queue) {
   queue.clear();
 }
 
-} // namespace
+}
 
 int DolbyVisionHEVCNALLengthSize(const uint8_t *extradata, int size) {
   return extradata && size >= 23 && extradata[0] == 1 ? (extradata[21] & 3) + 1 : 0;
@@ -245,7 +245,6 @@ bool DolbyVisionLayerMuxer::pop(AVPacket *out, bool draining) {
     }
   }
 
-  // Unsynced: drop leading enhancement packets strictly earlier than baseQueue.front().
   const int64_t blUS = timestampUS(baseQueue.front(), baseTimeBase);
   while (!elQueue.empty() && blUS != AV_NOPTS_VALUE) {
     const int64_t elUS = timestampUS(elQueue.front(), elTimeBase);

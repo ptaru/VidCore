@@ -1,6 +1,6 @@
 import Foundation
 
-/// A snapshot returned by MKVReader. Only the reader issues new revisions.
+/// A snapshot returned by Reader. Only the reader issues new revisions.
 public struct MCReaderCodecSettings: Codable, Equatable, Sendable {
     public var standardAV1: Bool
     public var standardVP9: Bool

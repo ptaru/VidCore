@@ -4,9 +4,8 @@ import CoreVideo
 import Foundation
 
 extension VideoPresentationTarget {
-    /// Switches the system layer between inline and PiP samples. An inline failure is set aside
-    /// while PiP feeds its own samples and restored on return, so leaving PiP does not retry a
-    /// Dolby Vision path that refused this file; drops on a new file or flush.
+    /// Switches the system layer between inline and PiP samples; inline failures are set aside during PiP and
+    /// restored on exit, so PiP does not retry a refused path. Clears on new file or flush.
     public func setPictureInPictureActive(_ active: Bool) {
         restoreRevealTask?.cancel()
         restoreRevealTask = nil
@@ -39,9 +38,8 @@ extension VideoPresentationTarget {
         updateTimebase()
         let nowAllowed = allowsNativeFeed && (allowsDirectVideo || compatibilityID != nil || standbyTakesRawFrames)
         let restoresFailure = !active && inlineFailureDuringPictureInPicture != nil
-        // Composed PiP samples and inline samples differ, so the queue is replaced either way.
-        // A restored inline failure feeds the layer nothing more, so its PiP picture must go
-        // (once Metal has drawn) rather than stay on top as a frozen frame.
+        // Composed PiP and inline samples differ, so replace the queue either way; a restored inline failure
+        // stops feeding the layer, so its PiP picture must go once Metal has drawn.
         resetNative(removingImage: !nowAllowed || restoresFailure)
         if active {
             if let nativeFailure {
@@ -61,9 +59,8 @@ extension VideoPresentationTarget {
         updateVisibility()
     }
 
-    /// Keeps the system layer playing raw frames under Metal while inline playback needs Metal,
-    /// so the system can auto-start PiP (it only does from a visible playing layer). Metal covers
-    /// it; formats the system layer cannot show are skipped rather than failed.
+    /// Keeps the system layer playing raw frames under Metal during inline Metal playback so automatic PiP
+    /// stays available (it needs a visible playing layer); unsupported formats are skipped, not failed.
     public func setPictureInPictureStandby(_ enabled: Bool) {
         guard keepsPictureInPictureStandby != enabled else { return }
         let fedNative = allowsNativeFeed
@@ -72,28 +69,22 @@ extension VideoPresentationTarget {
         settingsChanged(fedNative: fedNative)
     }
 
-    /// Raw frames go to the hidden-behind system layer during inline Metal playback: when
-    /// settings need Metal, or when the stream itself was refused (an interlaced stream would
-    /// otherwise leave the layer idle and automatic PiP unavailable).
+    /// Raw frames go to the hidden system layer during inline Metal playback when settings need Metal or the
+    /// stream was refused (an interlaced stream would leave it idle and block automatic PiP).
     var feedsPictureInPictureStandby: Bool {
         keepsPictureInPictureStandby && !isPictureInPictureActive
             && (!settingsAllowNative || nativeFailed || (!usesDirectVideo && !showsDolbyVision))
     }
 
-    /// The standby takes decoded frames as they are unless it is the healthy system Dolby
-    /// Vision path held under Metal by settings; the layer is never seen, so raw frames need
-    /// no preparation and cannot fail it.
+    /// The standby takes decoded frames as they are unless it is the healthy system Dolby Vision path held
+    /// under Metal by settings; it is never seen, so raw frames need no preparation.
     var standbyTakesRawFrames: Bool { feedsPictureInPictureStandby && (!showsDolbyVision || nativeFailed) }
 
-    /// Whether the standby's pictures could stand in for Metal's for a moment (only those the
-    /// system path would itself present).
+    /// Whether the standby's pictures could stand in for Metal's (only those the system path would present).
     private var standbyPicturesAreDisplayable: Bool { !standbyTakesRawFrames && !nativeFailed }
 
-    /// The standby needs one picture after each reset (load, seek, settings change, PiP exit,
-    /// fallback): with its timebase running, iOS treats the layer as playing and offers
-    /// automatic PiP, and PiP feeds composed frames itself once active. Later frames would only
-    /// cost decode coupling and power under Metal. Until a sample is enqueued, frames keep coming
-    /// one at a time, so a refused or skipped one does not leave the layer empty.
+    /// The standby needs one picture after each reset (load, seek, settings, PiP exit, fallback) so iOS
+    /// treats it as playing for automatic PiP; later frames would only cost decode coupling and power.
     var standbyWantsFrame: Bool {
         !feedsPictureInPictureStandby || (!standbyHasFrame && nativeQueue.isEmpty)
     }
@@ -136,9 +127,8 @@ extension VideoPresentationTarget {
         !inlineSettingsAllowNative || restoresInlineFailureOnPictureInPictureExit || (!usesDirectVideo && !showsDolbyVision)
     }
 
-    /// Pre-warms Metal and updates inline framing before AVKit's PiP zoom-back animation starts.
-    /// Invokes `ready` once Metal has drawn the current frame (or immediately if inline stays native
-    /// without standby bridging).
+    /// Pre-warms Metal and updates inline framing before AVKit's PiP zoom-back animation; `ready` runs once
+    /// Metal has drawn the current frame (or immediately if inline stays native).
     public func prepareForPictureInPictureRestore(_ ready: (@MainActor () -> Void)? = nil) {
         guard isPictureInPictureActive else {
             ready?()
@@ -172,9 +162,9 @@ extension VideoPresentationTarget {
         }
     }
 
-    /// The system layer sits above Metal except while it is the standby (or restoring with
-    /// Metal once the PiP window has landed) and Metal's picture is current, so neither switch
-    /// shows a stale picture or AVKit's fading indicator view.
+    /// The system layer sits above Metal except while it is the standby (or restoring with Metal after the
+    /// PiP window lands) and Metal's picture is current, avoiding stale pictures and AVKit's fading
+    /// indicator.
     func updateStandbyLayerOrder() {
         let bridgeWithMetal = (isRestoringFromPictureInPicture && isMetalRestoreRevealed)
             || isFinishingPictureInPictureRestore
@@ -189,8 +179,7 @@ extension VideoPresentationTarget {
         CATransaction.commit()
     }
 
-    /// Connects the iOS PiP controller's player so processed frames can include subtitles; safe
-    /// before a file loads because the presentation reads current player state.
+    /// Connects the iOS PiP controller's player so processed frames can include subtitles; safe before a file loads.
     public func attachPictureInPicture(_ player: MediaPlayer) {
         pictureInPicture.attach(player: player)
     }
@@ -201,8 +190,7 @@ extension VideoPresentationTarget {
         return pictureInPicture.snapshot(for: frame, geometry: geometry, picture: picture)
     }
 
-    /// Prepares a composed PiP sample; if GPU composition cannot run (unsupported format,
-    /// memory pressure or cancellation), falls back to the native prepared/raw picture.
+    /// Prepares a composed PiP sample, falling back to the native prepared/raw picture if GPU composition cannot run.
     func pictureInPicturePreparationTask(
         for frame: VideoFrame, snapshot: PictureInPictureSnapshot, request: VideoPictureRequest
     ) -> Task<VideoFrame?, Never> {
@@ -226,8 +214,7 @@ extension VideoPresentationTarget {
                     processing: processing, using: reconstructor, request: request
                 )
             }
-            // The system layer can't show every decoded format; a picture it would refuse
-            // must not replace the one on screen.
+            // The system layer can't show every decoded format; a refused picture must not replace the one on screen.
             guard !VideoDisplaySample.requiresMetal(frame.pixelBuffer) else { return nil }
             return frame
         }

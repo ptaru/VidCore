@@ -342,7 +342,6 @@ private struct SubtitleSearchContentView: View {
         return searchableTracks.first?.displayName ?? "Subtitles"
     }
 
-    /// Shown while the selected track is still being generated: results grow as it goes.
     private func generationStrip(_ progress: SpeechSubtitleProgress) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "waveform")

@@ -6,36 +6,6 @@ func formatPlaybackDelay(_ seconds: Double) -> String {
     return ms > 0 ? "+\(ms) ms" : "\(ms) ms"
 }
 
-struct TrackDelayControl: View {
-    let title: String
-    @Binding var delay: Double
-    let step: Double
-    let adjust: (Double) -> Void
-
-    var body: some View {
-        let formattedDelay = formatPlaybackDelay(delay)
-        HStack {
-            Stepper {
-                HStack {
-                    Text(title)
-                    Spacer()
-                    Text(formattedDelay)
-                        .monospacedDigit()
-                }
-            } onIncrement: {
-                adjust(step)
-            } onDecrement: {
-                adjust(-step)
-            }
-            .accessibilityLabel(title)
-            .accessibilityValue(formattedDelay)
-            Button("Reset") { delay = 0 }
-                .disabled(delay == 0)
-                .accessibilityLabel("Reset \(title)")
-        }
-    }
-}
-
 struct MenuSectionHeader: View {
     let title: String
 
@@ -45,6 +15,68 @@ struct MenuSectionHeader: View {
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 8)
+    }
+}
+
+struct PlayerMenuSelectionRow<Subtitle: View, Accessory: View>: View {
+    let title: String
+    let isSelected: Bool
+    var inForm = false
+    @ViewBuilder let subtitle: () -> Subtitle
+    @ViewBuilder let accessory: () -> Accessory
+
+    init(
+        title: String,
+        isSelected: Bool,
+        inForm: Bool = false,
+        @ViewBuilder subtitle: @escaping () -> Subtitle,
+        @ViewBuilder accessory: @escaping () -> Accessory
+    ) {
+        self.title = title
+        self.isSelected = isSelected
+        self.inForm = inForm
+        self.subtitle = subtitle
+        self.accessory = accessory
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                .foregroundColor(isSelected ? .accentColor : .secondary)
+                .font(.system(size: 16))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                    .foregroundColor(isSelected ? .primary : .secondary)
+                    .lineLimit(1)
+                subtitle()
+            }
+
+            Spacer(minLength: 0)
+            accessory()
+        }
+        .padding(.horizontal, inForm ? 0 : 16)
+        .padding(.vertical, inForm ? 0 : 8)
+        .contentShape(Rectangle())
+        .background(!inForm && isSelected ? Color.accentColor.opacity(0.1) : Color.clear)
+    }
+}
+
+extension PlayerMenuSelectionRow where Accessory == EmptyView {
+    init(
+        title: String,
+        isSelected: Bool,
+        inForm: Bool = false,
+        @ViewBuilder subtitle: @escaping () -> Subtitle
+    ) {
+        self.init(
+            title: title,
+            isSelected: isSelected,
+            inForm: inForm,
+            subtitle: subtitle,
+            accessory: { EmptyView() }
+        )
     }
 }
 
@@ -69,27 +101,12 @@ struct VideoTrackRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .foregroundColor(isSelected ? .accentColor : .secondary)
-                    .font(.system(size: 16))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    let displayTitle =
-                        track.selectionTitle ?? "Track \(index + 1)"
-                    Text(displayTitle)
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                        .foregroundColor(isSelected ? .primary : .secondary)
-                        .lineLimit(1)
-                        .help(displayTitle)
-
-                    Text(track.formatDetails)
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
-                }
-
-                Spacer(minLength: 0)
-
+            let displayTitle = track.selectionTitle ?? "Track \(index + 1)"
+            PlayerMenuSelectionRow(title: displayTitle, isSelected: isSelected, inForm: inForm) {
+                Text(track.formatDetails)
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+            } accessory: {
                 if fallback != nil {
                     Text("Fallback active")
                         .font(.caption2.weight(.medium))
@@ -101,13 +118,33 @@ struct VideoTrackRow: View {
                         .help(fallbackHelp)
                 }
             }
-            .padding(.horizontal, inForm ? 0 : 16)
-            .padding(.vertical, inForm ? 0 : 8)
-            .contentShape(Rectangle())
-            .background(!inForm && isSelected ? Color.accentColor.opacity(0.1) : Color.clear)
         }
         .buttonStyle(.plain)
         .accessibilityHint(fallbackHelp)
+    }
+}
+
+enum TrackDetails {
+    /// "English" for "en" or "eng"; nil when unknown.
+    static func language(_ code: String?) -> String? {
+        guard let code, !code.isEmpty, code.lowercased() != "und" else { return nil }
+        return Locale.current.localizedString(forLanguageCode: code) ?? code.uppercased()
+    }
+
+    /// "SRT", "PGS" and so on, rather than FFmpeg's codec name.
+    static func subtitleFormat(_ codec: String, bitmap: Bool) -> String {
+        switch codec.lowercased() {
+        case "subrip", "srt": "SRT"
+        case "ass", "ssa": "ASS"
+        case "webvtt": "WebVTT"
+        case "mov_text": "Timed Text"
+        case "hdmv_pgs_subtitle", "pgssub": "PGS"
+        case "dvd_subtitle", "dvdsub": "VobSub"
+        case "dvb_subtitle", "dvbsub": "DVB"
+        case "eia_608": "CEA-608"
+        case "": bitmap ? "Bitmap" : "Text"
+        default: codec.uppercased()
+        }
     }
 }
 
@@ -120,66 +157,21 @@ struct AudioTrackRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .foregroundColor(isSelected ? .accentColor : .secondary)
-                    .font(.system(size: 16))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    let displayTitle =
-                        track.title?.isEmpty == false ? track.title! : "Track \(index + 1)"
-                    Text(displayTitle)
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                        .foregroundColor(isSelected ? .primary : .secondary)
-                        .lineLimit(1)
-                        .help(displayTitle)
-
-                    HStack(spacing: 6) {
-                        let codecUpper = track.codecName.uppercased()
-                        let langPart =
-                            track.language?.isEmpty == false
-                            ? "\(track.language!.uppercased()) • " : ""
-                        Text(
-                            "\(langPart)\(codecUpper) • \(track.sampleRate / 1000) kHz • \(track.channels)ch"
-                        )
+            let displayTitle = track.title?.isEmpty == false ? track.title! : "Track \(index + 1)"
+            PlayerMenuSelectionRow(title: displayTitle, isSelected: isSelected, inForm: inForm) {
+                HStack(spacing: 6) {
+                    let parts = [TrackDetails.language(track.language), NowPlaying.codecName(track.codecName),
+                                 track.sampleRate > 0 ? NowPlaying.sampleRate(track.sampleRate) : nil,
+                                 track.channels > 0 ? NowPlaying.channels(track.channels) : nil]
+                    Text(parts.compactMap { $0 }.joined(separator: " · "))
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
 
-                        if track.isDefault {
-                            DefaultBadge()
-                        }
+                    if track.isDefault {
+                        DefaultBadge()
                     }
                 }
-
-                Spacer()
             }
-            .padding(.horizontal, inForm ? 0 : 16)
-            .padding(.vertical, inForm ? 0 : 8)
-            .contentShape(Rectangle())
-            .background(!inForm && isSelected ? Color.accentColor.opacity(0.1) : Color.clear)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-struct AddTrackRow: View {
-    let title: String
-    var symbol = "plus.circle"
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: symbol)
-                    .foregroundColor(.accentColor)
-                    .font(.system(size: 16))
-                Text(title)
-                    .font(.system(size: 13))
-                Spacer()
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -194,46 +186,27 @@ struct SubtitleRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .foregroundColor(isSelected ? .accentColor : .secondary)
-                    .font(.system(size: 16))
+            let language = track.flatMap { TrackDetails.language($0.language) }
+            let displayTitle: String = {
+                guard let track else { return "Off" }
+                return track.title?.isEmpty == false ? track.title! : (language ?? "Track \(index + 1)")
+            }()
+            PlayerMenuSelectionRow(title: displayTitle, isSelected: isSelected, inForm: inForm) {
+                if let track {
+                    HStack(spacing: 6) {
+                        // The language when the title isn't already it, then the format.
+                        let parts = [track.title?.isEmpty == false ? language : nil,
+                                     TrackDetails.subtitleFormat(track.codecName, bitmap: track.isBitmap)]
+                        Text(parts.compactMap { $0 }.joined(separator: " · "))
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    if let track = track {
-                        let displayTitle =
-                            track.title?.isEmpty == false
-                            ? track.title! : (track.language?.uppercased() ?? "Track \(index + 1)")
-                        Text(displayTitle)
-                            .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                            .foregroundColor(isSelected ? .primary : .secondary)
-                            .lineLimit(1)
-                            .help(displayTitle)
-
-                        HStack(spacing: 6) {
-                            let codecUpper = track.codecName.uppercased()
-                            let typeInfo = track.isBitmap ? "Bitmap" : "Text"
-                            Text("\(codecUpper) • \(typeInfo)")
-                                .font(.system(size: 11))
-                                .foregroundColor(.secondary)
-
-                            if track.isDefault {
-                                DefaultBadge()
-                            }
+                        if track.isDefault {
+                            DefaultBadge()
                         }
-                    } else {
-                        Text("Off")
-                            .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                            .foregroundColor(isSelected ? .primary : .secondary)
                     }
                 }
-
-                Spacer()
             }
-            .padding(.horizontal, inForm ? 0 : 16)
-            .padding(.vertical, inForm ? 0 : 8)
-            .contentShape(Rectangle())
-            .background(!inForm && isSelected ? Color.accentColor.opacity(0.1) : Color.clear)
         }
         .buttonStyle(.plain)
     }

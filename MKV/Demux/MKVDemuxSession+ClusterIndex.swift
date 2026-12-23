@@ -3,9 +3,8 @@ import MediaCore
 
 // Seek index for files without Cues. Runs on the session's serial caller, like every other read.
 extension MKVDemuxSession {
-    /// Seek index from Cluster headers when Cues are absent: every Cluster for audio tracks, and for a video
-    /// track only if one of its keyframes is among the first blocks (muxers start Clusters at video keyframes).
-    /// Subtitles are excluded so their pre-roll scans back. Known-size Clusters cost one small read; unknown-size are walked.
+    /// Cue-less index from Cluster headers: all Clusters for audio, keyframe-opening ones for video, none for
+    /// subtitles; unknown-size Clusters are walked.
     func clusterIndex() throws -> [Int: [(time: Int64, cluster: Int64)]] {
         let video = Set(tracks.filter { $0.type == .video }.map(\.number))
         let audio = tracks.filter { $0.type == .audio }.map(\.number)
@@ -65,8 +64,8 @@ extension MKVDemuxSession {
         return result
     }
 
-    /// Last Cluster starting at or before `nanoseconds`, bisecting byte position as libavformat does without Cues;
-    /// nil if none. For video, steps back up to 16 Clusters to one whose first blocks include its keyframe.
+    /// Last Cluster at/before `nanoseconds` (like libavformat without Cues); for video steps back up to 16 to
+    /// a keyframe-opening Cluster.
     func bisectCluster(toNanoseconds nanoseconds: Int64, track: Int) throws -> (offset: Int64, time: Int64)? {
         guard var cluster = try bisectCluster(toNanoseconds: nanoseconds) else { return nil }
         guard tracks.contains(where: { $0.number == track && $0.type == .video }) else { return cluster }
@@ -102,8 +101,8 @@ extension MKVDemuxSession {
     func bisectCluster(toNanoseconds nanoseconds: Int64) throws -> (offset: Int64, time: Int64)? {
         guard let first = try clusterStart(atOrAfter: firstClusterOffset) else { return nil }
         if nanoseconds <= first.time { return (first.offset, first.time) }
-        // Interpolate by time between a Cluster at/before target and a bound after it (time is roughly
-        // linear in bytes); stop once the next Cluster after best is past target, since its size locates it.
+        // Interpolate by time (roughly linear in bytes); stop once the next Cluster is past target, since its
+        // size locates it.
         var best = first
         var upper = (offset: segmentEnd, time: max(durationNanoseconds.map { first.time + $0 } ?? 0, nanoseconds + 1))
         for _ in 0..<32 {
@@ -132,8 +131,8 @@ extension MKVDemuxSession {
         return (best.offset, best.time)
     }
 
-    /// First Cluster at or after `offset` (within 16 MB) whose header and leading Timestamp parse;
-    /// Cluster-ID-like payload bytes are skipped. `end` is nil for unknown-sized Clusters.
+    /// First Cluster ≥ `offset` (within 16 MB) with a parseable timestamp; false Cluster-ID hits skipped;
+    /// `end` nil for unknown-size.
     private func clusterStart(atOrAfter offset: Int64) throws -> (offset: Int64, time: Int64, end: Int64?)? {
         let window = 256 * 1024
         let clusterID = Data([0x1F, 0x43, 0xB6, 0x75])

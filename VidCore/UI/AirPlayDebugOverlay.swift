@@ -184,8 +184,8 @@ extension AirPlayDebugMetrics {
         return lines
     }
 
-    /// One line per running rendition: output, ready lead and speed. Idle renditions show
-    /// shutdown time: "unused" after a client switch, "client idle" while selected but buffered.
+    /// One line per running rendition; idle ones show shutdown time: "unused" after a client switch, "client
+    /// idle" while selected.
     private func workLines(_ info: AirPlayHLSStreamInfo) -> [Line] {
         let order: [AirPlayRenditionDiagnostics.Kind] = [.video, .audio, .iFrames]
         let running = server.renditions

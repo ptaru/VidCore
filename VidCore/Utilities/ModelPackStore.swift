@@ -1,6 +1,5 @@
-// Optional model packs kept out of the app bundle for licensing and size, downloaded from the
-// VidCore Hugging Face repo. Each is an LZFSE Apple Archive listed in manifest.json with size
-// and SHA-256, verified and staged before moving into Models/ or Shaders/.
+// Optional model packs from VidCore's Hugging Face repo, kept out of the bundle for licensing/size:
+// Apple Archives (LZFSE or LZMA) listed in manifest.json with size and SHA-256, verified and staged into Models/ or Shaders/.
 
 import AppleArchive
 import CryptoKit
@@ -12,6 +11,7 @@ import os
 
 struct ModelPack: Codable, Identifiable, Hashable, Sendable {
     enum Destination: String, Codable, Sendable {
+        /// Video/separation models (separation carries `.stems.json`).
         case models, shaders
 
         var directory: URL {
@@ -30,30 +30,102 @@ struct ModelPack: Codable, Identifiable, Hashable, Sendable {
     let licenseURL: URL
     let homepage: URL
     let destination: Destination
-    /// Top-level files or folders the archive installs into `destination`.
+    /// Top-level files/folders installed into `destination`.
     let items: [String]
     let archive: String
     let size: Int64
     let sha256: String
-    /// Oldest VidCore version (`CFBundleShortVersionString`) that can use this pack; absent means any.
+    /// Oldest VidCore that can use this pack (`"1.0-22"` or `"1.0"`); absent means any. Builds before 22
+    /// compare only short version, and `"1.0"` sorts before `"1.0-22"`, keeping them out via build number.
     var minimumAppVersion: String?
+    /// Extra purpose (`"stemSeparation"`); string not enum so unknown kinds read as ordinary packs.
+    var kind: String?
+    /// Display stems before download (`.stems.json` runs).
+    var stems: [String]?
+    /// Platforms served (`"macOS"`, `"iOS"`); absent means all.
+    var platforms: [String]?
+
+    static let stemSeparationKind = "stemSeparation"
+
+    var isStemSeparation: Bool { kind == Self.stemSeparationKind }
+
+    static var platform: String {
+        #if os(iOS)
+        "iOS"
+        #else
+        "macOS"
+        #endif
+    }
+
+    var isForThisPlatform: Bool { platforms.map { $0.contains(Self.platform) } ?? true }
+
+    /// Downloads-list label: "Model", "Shader" or "Stem separation model".
+    var typeTitle: String {
+        if isStemSeparation { return "Stem separation model" }
+        return destination == .shaders ? "Shader" : "Model"
+    }
+
+    /// "Stems: Vocals, Instrumental" when listed.
+    var stemsTitle: String? {
+        guard let stems, !stems.isEmpty else { return nil }
+        return "Stems: " + stems.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: ", ")
+    }
+
+    /// This build in `minimumAppVersion` form: `"1.0-22"`.
+    static var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let short = info?["CFBundleShortVersionString"] as? String ?? "0"
+        let build = info?["CFBundleVersion"] as? String ?? ""
+        return build.isEmpty ? short : "\(short)-\(build)"
+    }
 
     var isCompatible: Bool {
         guard let minimumAppVersion else { return true }
-        let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
-        return current.compare(minimumAppVersion, options: .numeric) != .orderedAscending
+        return Self.appVersion.compare(minimumAppVersion, options: .numeric) != .orderedAscending
+    }
+
+    /// `minimumAppVersion` as About shows it: `"1.0 (22)"`.
+    var minimumAppVersionTitle: String? {
+        guard let minimumAppVersion else { return nil }
+        let parts = minimumAppVersion.split(separator: "-", maxSplits: 1)
+        return parts.count == 2 ? "\(parts[0]) (\(parts[1]))" : minimumAppVersion
     }
 }
 
 struct ModelPackManifest: Codable, Sendable {
     let packs: [ModelPack]
+
+    /// Skips unreadable packs (e.g. later destination) rather than losing the list.
+    init(from decoder: Decoder) throws {
+        struct Skipped: Decodable {}
+        var container = try decoder.container(keyedBy: CodingKeys.self).nestedUnkeyedContainer(forKey: .packs)
+        var packs: [ModelPack] = []
+        while !container.isAtEnd {
+            if let pack = try? container.decode(ModelPack.self) {
+                packs.append(pack)
+            } else {
+                _ = try container.decode(Skipped.self)
+            }
+        }
+        self.packs = packs
+    }
 }
 
-/// Installed pack record, kept in the support folder's `.model-packs.json`.
+/// Installed pack record stored in support folder's `.model-packs.json`.
 struct InstalledModelPack: Codable, Hashable, Sendable {
     let version: String
     let destination: ModelPack.Destination
     let items: [String]
+    /// Survives manifest removal, so pack keeps a name; nil in older records.
+    var title: String?
+}
+
+/// Installed pack absent from download list (withdrawn or list load failed).
+struct UnlistedModelPack: Identifiable, Hashable, Sendable {
+    let id: String
+    let record: InstalledModelPack
+
+    var title: String { record.title ?? record.items.joined(separator: ", ") }
 }
 
 enum ModelPackError: LocalizedError {
@@ -72,8 +144,8 @@ enum ModelPackError: LocalizedError {
     }
 }
 
-/// Downloads, installs and removes model packs. Main-actor state; file work runs off the main
-/// actor in `@concurrent` helpers. Only one operation per pack runs at a time.
+/// Downloads/installs/removes model packs. Main-actor state; file work runs in `@concurrent` helpers;
+/// only one operation per pack runs at a time.
 @MainActor @Observable
 final class ModelPackStore {
     static let shared = ModelPackStore()
@@ -85,6 +157,8 @@ final class ModelPackStore {
         case idle
         case downloading(fraction: Double)
         case installing
+        /// Compiling separation model so first use starts at once.
+        case preparing
         case failed(String)
     }
 
@@ -130,10 +204,29 @@ final class ModelPackStore {
 
     func isInstalled(_ pack: ModelPack) -> Bool { installed[pack.id] != nil }
 
-    /// Whether a path relative to Models/ or Shaders was installed by a pack.
     func owns(_ name: String, in destination: ModelPack.Destination) -> Bool {
         guard let top = name.split(separator: "/").first.map(String.init) else { return false }
         return installed.values.contains { $0.destination == destination && $0.items.contains(top) }
+    }
+
+    var unlisted: [UnlistedModelPack] { Self.unlisted(installed, manifest: manifest) }
+
+    nonisolated static func unlisted(
+        _ installed: [String: InstalledModelPack], manifest: [ModelPack]
+    ) -> [UnlistedModelPack] {
+        let listed = Set(manifest.map(\.id))
+        return installed.filter { !listed.contains($0.key) }
+            .map { UnlistedModelPack(id: $0.key, record: $0.value) }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    nonisolated static func removableItems(
+        of id: String, in installed: [String: InstalledModelPack]
+    ) -> [String] {
+        guard let record = installed[id] else { return [] }
+        let others = installed.filter { $0.key != id && $0.value.destination == record.destination }
+        let claimed = Set(others.values.flatMap(\.items))
+        return record.items.filter { isSafeItemName($0) && !claimed.contains($0) }
     }
 
     func hasUpdate(_ pack: ModelPack) -> Bool {
@@ -141,7 +234,7 @@ final class ModelPackStore {
         return record.version != pack.version
     }
 
-    /// Fetches the manifest. Installed packs stay usable when this fails.
+    /// Fetches manifest; installed packs stay usable on failure.
     func refreshManifest() async {
         guard !isLoadingManifest else { return }
         isLoadingManifest = true
@@ -156,12 +249,23 @@ final class ModelPackStore {
             let (data, response) = try await URLSession.shared.data(for: request)
             try Self.check(response)
             let decoded = try JSONDecoder().decode(ModelPackManifest.self, from: data)
-            manifest = decoded.packs
+            manifest = decoded.packs.filter(\.isForThisPlatform)
+            recordTitles()
             manifestError = nil
         } catch {
             manifestError = error.localizedDescription
             logger.error("Manifest fetch failed: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    /// Backfills titles for packs installed before records kept them.
+    private func recordTitles() {
+        var changed = false
+        for pack in manifest where installed[pack.id].map({ $0.title != pack.title }) == true {
+            installed[pack.id]?.title = pack.title
+            changed = true
+        }
+        if changed { writeInstalled() }
     }
 
     func install(_ pack: ModelPack) {
@@ -177,8 +281,12 @@ final class ModelPackStore {
                 let previous = installed[pack.id]
                 try await Self.install(pack, from: archive, replacing: previous)
                 installed[pack.id] = InstalledModelPack(
-                    version: pack.version, destination: pack.destination, items: pack.items)
+                    version: pack.version, destination: pack.destination, items: pack.items, title: pack.title)
                 writeInstalled()
+                if pack.isStemSeparation {
+                    states[pack.id] = .preparing
+                    await Self.prepareStemModels(in: pack)
+                }
                 states[pack.id] = .idle
                 NotificationCenter.default.post(name: .modelPacksDidChange, object: nil)
             } catch is CancellationError {
@@ -192,18 +300,37 @@ final class ModelPackStore {
         }
     }
 
+    /// Preloads each separation model as playback will; failure defers compilation to first playback.
+    @concurrent nonisolated private static func prepareStemModels(in pack: ModelPack) async {
+        let logger = Logger(subsystem: "VidCore", category: "ModelPacks")
+        let models = StemModelLibrary.availableModels().filter { info in
+            info.isUsable && pack.items.contains(info.name.split(separator: "/").first.map(String.init) ?? info.name)
+        }
+        for info in models {
+            let start = ContinuousClock.now
+            do {
+                try await StemModelLibrary.prepare(info)
+                logger.info("Prepared \(info.name, privacy: .public) in \((ContinuousClock.now - start).description, privacy: .public)")
+            } catch {
+                logger.error("Preparing \(info.name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
     func cancel(_ pack: ModelPack) {
         tasks[pack.id]?.cancel()
     }
 
-    func remove(_ pack: ModelPack) {
-        guard tasks[pack.id] == nil, let record = installed[pack.id] else { return }
+    func remove(_ pack: ModelPack) { remove(id: pack.id) }
+
+    func remove(id: String) {
+        guard tasks[id] == nil, let record = installed[id] else { return }
         let directory = record.destination.directory
-        for item in record.items where Self.isSafeItemName(item) {
+        for item in Self.removableItems(of: id, in: installed) {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(item))
         }
-        installed[pack.id] = nil
-        states[pack.id] = .idle
+        installed[id] = nil
+        states[id] = .idle
         writeInstalled()
         NotificationCenter.default.post(name: .modelPacksDidChange, object: nil)
     }
@@ -273,7 +400,6 @@ final class ModelPackStore {
         try extract(pack, from: archive, replacing: previous)
     }
 
-    /// Extracts into a fresh staging folder, then swaps each top-level item into place.
     nonisolated private static func extract(
         _ pack: ModelPack, from archive: URL, replacing previous: InstalledModelPack?
     ) throws {
@@ -333,11 +459,11 @@ final class ModelPackStore {
 }
 
 extension Notification.Name {
-    /// Posted on the main thread after a model pack is installed or removed.
+    /// Posted on main thread after pack install/remove.
     static let modelPacksDidChange = Notification.Name("VidCoreModelPacksDidChange")
 }
 
-/// Forwards download progress; immutable, so safe to share with URLSession's delegate queue.
+/// Forwards download progress; immutable, safe for URLSession delegate queue.
 private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate, Sendable {
     private let onProgress: @Sendable (Int64, Int64) -> Void
 

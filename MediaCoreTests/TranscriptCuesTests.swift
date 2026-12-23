@@ -2,7 +2,6 @@ import MediaCore
 import XCTest
 
 final class TranscriptCuesTests: XCTestCase {
-    /// Words spaced `step` seconds apart from `start`, each lasting `length`.
     private func words(_ text: String, start: Double = 0, step: Double = 0.3, length: Double = 0.25) -> [TranscribedWord] {
         text.split(separator: " ").enumerated().map { index, word in
             let begin = start + Double(index) * step

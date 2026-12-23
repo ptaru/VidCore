@@ -4,22 +4,18 @@ struct AVDOVIMetadata;
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Converts an HEVC P5 RPU payload to P8.1 for reconstructed BT.2020 PQ pixels. Payloads
-/// omit the NAL header and retain HEVC emulation prevention bytes.
+/// Converts an HEVC P5 RPU to P8.1 for BT.2020 PQ; payload omits NAL header and retains emulation prevention.
 FOUNDATION_EXPORT NSData * _Nullable ConvertProfile5RPUToProfile81(NSData *payload);
 
 /// Checks that FFmpeg resolved the mapping requested by a Profile 7 picture.
 FOUNDATION_EXPORT BOOL Profile7RPUHasResolvedMapping(
     NSData *payload, const struct AVDOVIMetadata *metadata);
 
-/// Converts a P7 RPU to P8.1 for the base layer alone: keeps the source mapping and drops
-/// residual. `metadata` (FFmpeg's resolution) supplies the mapping if the RPU refers to an
-/// earlier one.
+/// P7 to P8.1 for base layer alone: keeps source mapping, drops residual; `metadata` supplies reused mappings.
 FOUNDATION_EXPORT NSData * _Nullable ConvertProfile7RPUToProfile81(
     NSData *payload, const struct AVDOVIMetadata * _Nullable metadata);
 
-/// Converts a P7 RPU to P8.1 after the mapping and residual are applied: keeps display
-/// metadata and writes an identity mapping.
+/// P7 to P8.1 after mapping/residual: keeps display metadata, writes identity mapping.
 FOUNDATION_EXPORT NSData * _Nullable ConvertProfile7RPUToComposedProfile81(
     NSData *payload, const struct AVDOVIMetadata * _Nullable metadata);
 
@@ -30,21 +26,15 @@ FOUNDATION_EXPORT NSData * _Nullable OrientDolbyVisionRPU(
 FOUNDATION_EXPORT NSData * _Nullable ScaleDolbyVisionRPUActiveArea(
     NSData *payload, double scaleX, double scaleY);
 
-/// Synthesises a Dolby Vision Profile 8.1 RPU (identity mapping + DM Level 1) from HDR10+
-/// dynamic metadata (12-bit PQ values in 0..4095).
+/// Synthesises P8.1 RPU (identity mapping + DM L1) from HDR10+ 12-bit PQ values (0..4095).
 FOUNDATION_EXPORT NSData * _Nullable SynthesizeProfile81RPUFromHDR10Plus(
     uint16_t minPQ, uint16_t maxPQ, uint16_t avgPQ);
 
-/// Resolves HEVC RPUs (P5 and P7 with NLQ residual) into FFmpeg's `AVDOVIMetadata` layout
-/// for pictures VideoToolbox decodes without FFmpeg. RPUs may reuse earlier mappings or
-/// colour metadata, so feed every RPU in decode order. Not thread-safe: single owner.
+/// Resolves HEVC RPUs (P5, P7 with NLQ) into AVDOVIMetadata for VT pictures; feed in decode order, single owner.
 @interface DolbyVisionRPUParser : NSObject
-/// The `AVDOVIMetadata` (allocated layout, offsets from its start) for `payload`, or nil if
-/// invalid or referring to unseen metadata. Transactional: failure leaves cached state unchanged.
+/// AVDOVIMetadata for payload (nil if invalid/unseen); transactional: failure leaves cache unchanged.
 - (nullable NSData *)metadataFromRPU:(NSData *)payload;
-/// Forgets cached mappings and colour metadata at a timeline discontinuity (seek or flush).
-/// Later RPUs referring to earlier metadata return nil rather than resolving against another
-/// part of the stream.
+/// Forgets mappings/colour metadata at seek or flush; later referrals to them return nil.
 - (void)reset;
 @end
 

@@ -2,14 +2,9 @@ import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
-/// A slider moved by relative drags: a drag anywhere moves the value by drag distance.
-/// A mouse or trackpad click instead sets the value under the pointer and drags absolutely, as on
-/// the Mac; fingers never jump the value.
-/// The timeline adds vertical slow-down (half/quarter/eighth speed, re-anchored so the picture
-/// doesn't jump) and fling coasting like a scroll view, where touching again catches it.
-/// The view owns only gesture state; the caller owns the value and receives `begin`, `change`,
-/// `end` in that order for each drag on the main actor. A coast belongs to its drag: `end`
-/// comes when it stops; catching it continues the same drag without another `begin`.
+/// Relative-drag slider; a click sets the value under the pointer instead. Timeline adds vertical
+/// slow-down and fling coasting caught by touch. Owns only gesture state; caller owns the value and
+/// receives begin, change, end in order on the main actor; catching a coast continues the same drag.
 struct TimelineHover: Equatable {
     /// Pointer position along the track (0...1).
     let fraction: Double
@@ -22,7 +17,7 @@ struct RelativeSlider: View {
     let value: Double
     let range: ClosedRange<Double>
     var chapters: [Double] = []
-    /// Slower speeds as the finger moves up, and momentum on release.
+    /// Slower speeds as the finger moves up. Volume uses a shorter coast at full speed.
     var scrubbing = true
     let label: String
     let valueText: (Double) -> String
@@ -35,9 +30,22 @@ struct RelativeSlider: View {
     var adjust: ((Double) -> Void)?
     /// Slower speed in use (e.g. "Half-speed scrubbing"), or nil at full speed.
     var speedChanged: (String?) -> Void = { _ in }
-    /// Pointer position along the bar while hovering (snapped to a nearby chapter marker),
-    /// nil when it leaves. Pointer devices only; touch drags are unchanged.
+    /// Pointer hover position along the bar (snapped to a chapter), nil on leave; pointers only.
     var hoverChanged: ((TimelineHover?) -> Void)? = nil
+    /// Bar active/inactive state, including hover, for aligned rows following the spring.
+    var activeChanged: ((Bool) -> Void)? = nil
+    /// Vertical control only: as each press begins, whether it is a mouse or trackpad click.
+    var pressBegan: ((_ pointer: Bool) -> Void)? = nil
+    /// The audio player reserves space outside the track for speaker symbols.
+    var showsSpeakers = false
+    /// A vertical volume control supplies its own artwork and handles taps separately.
+    var verticalVolumeTap: (() -> Void)? = nil
+    /// False while the control is not ready: the finger is tracked, but movement/flings change nothing.
+    var acceptsMovement = true
+    /// The system cancelled the touch; called before `end`.
+    var cancelled: () -> Void = {}
+    /// Self-advance rate (playback rate, else 0); between updates the bar extrapolates for smoothness.
+    var advancing: Double = 0
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -46,22 +54,50 @@ struct RelativeSlider: View {
     /// Whether a finger is down. The drag outlives it while a fling coasts.
     @State private var touching = false
     @State private var coast: Task<Void, Never>?
-    /// The current press is a mouse or trackpad click.
     @State private var pointerPress = false
-    /// Where the click is now, in the bar's coordinates.
-    @State private var pointerLocation: CGPoint?
-    /// A pointer is over the bar; it looks as it does while touched.
     @State private var hovering = false
+    @State private var valueDate = Date()
+    /// Extrapolation stops this long after an update, so a stalled source doesn't run away.
+    private static let maximumExtrapolation: TimeInterval = 0.5
 
     private struct Drag {
-        var anchorX: CGFloat
-        var anchorValue: Double
+        var lastX: CGFloat
         var rate: Double
         var value: Double
     }
 
     /// Height of the touch area; the track sits at its vertical centre.
     private static let touchHeight: CGFloat = 32
+    /// Track heights at rest and while touched; the active bar stays well inside the touch area.
+    private static let idleHeight: CGFloat = 6
+    private static let activeHeight: CGFloat = 14
+    /// Fraction trimmed from each end at rest. Touching blooms the bar out to its full width.
+    private static let idleWidthInset: CGFloat = 0.024
+    private static let idleTrackOpacity = 0.22
+    private static let activeTrackOpacity = 0.32
+    private static let idleFillOpacity = 0.62
+    private static let activeFillOpacity = 1.0
+
+    /// Touch swells the bar with overshoot; release settles past rest like the system scrubber.
+    static func growthAnimation(isActive: Bool, reduceMotion: Bool) -> Animation? {
+        guard !reduceMotion else { return nil }
+        return isActive
+            ? .spring(response: 0.37, dampingFraction: 0.78)
+            : .spring(response: 0.40, dampingFraction: 0.62)
+    }
+
+    static func widthInsetFraction(for grow: Double) -> CGFloat {
+        (1 - min(1, CGFloat(grow))) * idleWidthInset
+    }
+
+    /// Brightens briskly on touch, then lingers and dims with a softer bounce; shared with aligned labels.
+    static func brightnessAnimation(isActive: Bool, reduceMotion: Bool) -> Animation? {
+        guard !reduceMotion else { return nil }
+        return isActive
+            ? .easeOut(duration: 0.14)
+            : .spring(response: 0.30, dampingFraction: 0.50).delay(0.08)
+    }
+
     /// Distance above the track at which each slower speed starts.
     private static let speeds: [(distance: CGFloat, rate: Double, name: String)] = [
         (0, 1, "Hi-speed scrubbing"),
@@ -71,36 +107,95 @@ struct RelativeSlider: View {
     ]
 
     /// Releases slower than this, in points per second, stop where they are.
-    private static let flingThreshold: CGFloat = 500
+    private static let flingThreshold: CGFloat = 180
     /// UIScrollView's fast deceleration per ms: a 1,000 pt/s flick coasts ~100 points; the normal rate five times as far.
     private static let deceleration = 0.99
     /// The furthest a coast travels, as a fraction of the bar.
-    private static let maximumCoast = 0.25
+    private var maximumCoast: Double { scrubbing ? 0.25 : 0.10 }
 
     private var span: Double { max(0.001, range.upperBound - range.lowerBound) }
 
+    private func fraction(of value: Double) -> Double {
+        min(1, max(0, (value - range.lowerBound) / span))
+    }
+
     var body: some View {
+        Group {
+            if let verticalVolumeTap {
+                GeometryReader { proxy in
+                    interaction(length: max(1, proxy.size.height), verticalTap: verticalVolumeTap)
+                }
+                // The vertical control follows contact, not the coast after release.
+                .onChange(of: touching) { _, down in
+                    if down { pressBegan?(pointerPress) }
+                    activeChanged?(down)
+                }
+                .onDisappear { activeChanged?(false) }
+                .accessibilityHidden(true)
+            } else {
+                horizontalBar
+            }
+        }
+        .onDisappear {
+            // A coast or touch must not outlive the bar; the caller would never see `end`.
+            coast?.cancel()
+            coast = nil
+            touching = false
+            finished()
+        }
+    }
+
+    private func interaction(length: CGFloat, verticalTap: (() -> Void)? = nil) -> some View {
+        ImmediateDrag(
+            changed: { location, isPointer in
+                guard isPointer else { return moved(location: location, width: length) }
+                // The vertical control moves relatively for a pointer too, as it does for a finger.
+                guard verticalTap != nil else { return pointed(at: location, width: length) }
+                if !touching { pointerPress = true }
+                moved(location: location, width: length)
+            },
+            ended: { released(velocity: $0, width: length) },
+            verticalTap: verticalTap,
+            cancelled: cancelled,
+            scrolls: verticalTap != nil && acceptsMovement
+        )
+    }
+
+    private var horizontalBar: some View {
         GeometryReader { proxy in
             let width = max(1, proxy.size.width)
-            let shown = drag?.value ?? value
-            let fraction = min(1, max(0, (shown - range.lowerBound) / span))
-            // Idle, the bar is slim and translucent; a touch or the pointer brings it forward at once.
+            let fraction = fraction(of: drag?.value ?? value)
+            let extrapolates = drag == nil && advancing > 0 && !reduceMotion
             let active = drag != nil || hovering
-            let trackView = track(width: width, fraction: fraction, active: active)
-            .frame(height: active ? 10 : 6)
+            // Values set by events glide outside a drag; the timeline follows playback directly, so it doesn't animate.
+            let glides = !scrubbing && drag == nil && !reduceMotion
+            let trackView = AnimatableValue(value: active ? 1 : 0) { grow in
+                AnimatableValue(value: active ? 1 : 0) { light in
+                    TimelineView(.animation(paused: !extrapolates)) { context in
+                        let elapsed = min(Self.maximumExtrapolation, max(0, context.date.timeIntervalSince(valueDate)))
+                        let current = extrapolates ? self.fraction(of: value + elapsed * advancing) : fraction
+                        AnimatableValue(value: current) { fraction in
+                            track(width: width, fraction: fraction, grow: grow, light: light)
+                                .overlay {
+                                    if showsSpeakers {
+                                        speakers(width: width, muted: fraction == 0, grow: grow, light: light)
+                                    }
+                                }
+                        }
+                        .animation(glides ? .smooth(duration: 0.25) : nil, value: fraction)
+                    }
+                }
+                .animation(Self.brightnessAnimation(isActive: active, reduceMotion: reduceMotion), value: active)
+            }
+            .animation(Self.growthAnimation(isActive: active, reduceMotion: reduceMotion), value: active)
             .frame(maxHeight: .infinity)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: active)
+            .onChange(of: value) { valueDate = Date() }
             .onChange(of: drag?.rate) { _, rate in
                 speedChanged(rate.flatMap { rate in rate < 1 ? Self.speeds.first { $0.rate == rate }?.name : nil })
             }
             .overlay {
                 // UIKit, not a SwiftUI drag: begins on contact instead of waiting for the video surface's recognisers.
-                ImmediateDrag(
-                    changed: { location, isPointer in
-                        isPointer ? pointed(at: location, width: width) : moved(location: location, width: width)
-                    },
-                    ended: { released(velocity: $0, width: width) }
-                )
+                interaction(length: width)
             }
             trackView.onContinuousHover(coordinateSpace: .local) { phase in
                 switch phase {
@@ -120,12 +215,8 @@ struct RelativeSlider: View {
             }
         }
         .frame(height: Self.touchHeight)
-        .onDisappear {
-            // A coast or touch must not outlive the bar; the caller would never see `end`.
-            coast?.cancel()
-            coast = nil
-            touching = false
-            finished()
+        .onChange(of: drag != nil || hovering) { _, active in
+            activeChanged?(active)
         }
         .opacity(isEnabled ? 1 : 0.4)
         .accessibilityElement()
@@ -146,7 +237,6 @@ struct RelativeSlider: View {
     private func pointed(at location: CGPoint, width: CGFloat) {
         guard isEnabled else { return }
         let target = range.lowerBound + Double(min(max(location.x / width, 0), 1)) * span
-        pointerLocation = location
         if !touching {
             touching = true
             pointerPress = true
@@ -154,7 +244,7 @@ struct RelativeSlider: View {
             coast?.cancel()
             coast = nil
             if drag == nil { begin() }
-            drag = Drag(anchorX: location.x, anchorValue: target, rate: 1, value: drag?.value ?? value)
+            drag = Drag(lastX: location.x, rate: 1, value: drag?.value ?? value)
         }
         guard var current = drag else { return }
         current.value = apply(target, from: current.value)
@@ -173,21 +263,26 @@ struct RelativeSlider: View {
                 // Catch a coasting fling: carry on from where it got to.
                 coast?.cancel()
                 coast = nil
-                drag = Drag(anchorX: location.x, anchorValue: caught.value, rate: rate, value: caught.value)
+                drag = Drag(lastX: location.x, rate: rate, value: caught.value)
             } else {
-                drag = Drag(anchorX: location.x, anchorValue: value, rate: rate, value: value)
+                drag = Drag(lastX: location.x, rate: rate, value: value)
                 begin()
             }
             return
         }
         guard var current = drag else { return }
+        guard acceptsMovement else {
+            current.lastX = location.x
+            drag = current
+            return
+        }
         if rate != current.rate {
-            current.anchorX = location.x
-            current.anchorValue = current.value
             current.rate = rate
             haptics.selectionChanged()
         }
-        let target = current.anchorValue + Double((location.x - current.anchorX) / width) * span * rate
+        // Consume every step, including across a speed boundary; reversing at a track end takes effect at once.
+        let target = current.value + Double((location.x - current.lastX) / width) * span * rate
+        current.lastX = location.x
         current.value = apply(target, from: current.value)
         drag = current
     }
@@ -202,28 +297,21 @@ struct RelativeSlider: View {
     }
 
     private func released(velocity: CGFloat, width: CGFloat) {
+        let velocity = acceptsMovement ? velocity : 0
         touching = false
         if pointerPress {
             pointerPress = false
-            // Hover doesn't resume until the pointer moves; show the preview where the button
-            // came up, as the Mac does on mouse-up.
-            if let point = pointerLocation, point.y >= 0, point.y <= Self.touchHeight,
-               point.x >= 0, point.x <= width {
-                hovering = true
-                hoverChanged?(TimelineHover(fraction: Double(point.x / width), x: point.x,
-                                           chapterTime: nearestChapter(to: point.x, width: width)))
-            }
-            pointerLocation = nil
+            // The click ended hover, which resumes only when the pointer moves over the bar again; marking
+            // hovered here could stick.
             return finished()
         }
         guard let current = drag else { return }
-        guard isEnabled, scrubbing, !reduceMotion, abs(velocity) >= Self.flingThreshold else { return finished() }
-        // Seconds of film per point at the speed the finger was using.
+        guard isEnabled, !reduceMotion, abs(velocity) >= Self.flingThreshold else { return finished() }
+        // Value per point at the speed the finger was using.
         let scale = span * current.rate / Double(width)
-        let limit = Double(width) * Self.maximumCoast
+        let limit = Double(width) * maximumCoast
         coast = Task {
-            // A coast from speed v travels v / -ln(deceleration) / 1000 points. Slow a hard flick
-            // so it would travel exactly the limit and eases to a stop there instead of hitting it.
+            // Coast from v travels v / -ln(deceleration) / 1000 points; cap speed so hard flicks stop at the limit.
             let fastest = limit * 1000 * -log(Self.deceleration)
             var speed = min(abs(Double(velocity)), fastest) * (velocity < 0 ? -1 : 1)
             var travelled = 0.0
@@ -276,23 +364,73 @@ struct RelativeSlider: View {
             .flatMap { abs($0.x - x) <= Self.chapterHoverRadius ? $0.time : nil }
     }
 
-    private func track(width: CGFloat, fraction: Double, active: Bool) -> some View {
-        // Lines within the rounded ends would sit on the curve, so leave them out.
-        let xs = chapters.compactMap { time -> CGFloat? in
-            guard time > range.lowerBound, time < range.upperBound else { return nil }
-            let x = width * (time - range.lowerBound) / span
-            return x > 3 && x < width - 3 ? x : nil
+    // Anchor glyph inner edges to the moving caps so unequal symbol widths leave equal gaps.
+    private static let speakerGap: CGFloat = 14
+    private static let speakerPointSize: CGFloat = 15
+
+    /// Pads speakers to line up with a full-width slider's resting caps; measured unmuted so muting doesn't
+    /// move the bar.
+    @MainActor static var speakerAlignedPadding: (leading: CGFloat, trailing: CGFloat) {
+        let config = UIImage.SymbolConfiguration(font: .systemFont(ofSize: speakerPointSize))
+        func ink(_ name: String) -> CGFloat {
+            guard let image = UIImage(systemName: name, withConfiguration: config) else { return 0 }
+            let insets = image.alignmentRectInsets
+            return image.size.width - insets.left - insets.right
         }
-        let filled = width * fraction
-        return Canvas { context, size in
-            let bar = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2, style: .continuous)
-            context.fill(bar, with: .color(.white.opacity(active ? 0.32 : 0.22)))
+        let left = ink("speaker.fill"), right = ink("speaker.wave.3.fill")
+        // The bar's resting inset is a fraction of its own width, so solve both sides together.
+        let total = (2 * speakerGap + left + right) / (1 - 2 * idleWidthInset)
+        return ((total + left - right) / 2, (total - left + right) / 2)
+    }
+
+    private func speakers(width: CGFloat, muted: Bool, grow: Double, light: Double) -> some View {
+        let gap = Self.speakerGap
+        let inset = width * Self.widthInsetFraction(for: grow)
+        let scale = 1 + 0.1 * CGFloat(grow)
+        return HStack(spacing: 0) {
+            Image(systemName: muted ? "speaker.slash.fill" : "speaker.fill")
+                .fixedSize()
+                .scaleEffect(scale, anchor: .trailing)
+                .frame(width: 0, alignment: .trailing)
+            Spacer(minLength: 0)
+            Image(systemName: "speaker.wave.3.fill")
+                .fixedSize()
+                .scaleEffect(scale, anchor: .leading)
+                .frame(width: 0, alignment: .leading)
+        }
+        .frame(width: width + 2 * (gap - inset))
+        .font(.system(size: Self.speakerPointSize))
+        .foregroundStyle(.white)
+        .opacity(0.76 + 0.24 * light)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func track(width: CGFloat, fraction: Double, grow: Double, light: Double) -> some View {
+        Canvas { context, size in
+            let inset = width * Self.widthInsetFraction(for: grow)
+            let barWidth = width - 2 * inset
+            let idle: CGFloat = scrubbing ? Self.idleHeight : 7
+            let expanded: CGFloat = scrubbing ? Self.activeHeight : 17
+            let barHeight = max(1, idle + (expanded - idle) * CGFloat(grow))
+            let barRect = CGRect(x: inset, y: (size.height - barHeight) / 2, width: barWidth, height: barHeight)
+            let bar = Path(roundedRect: barRect, cornerRadius: barHeight / 2, style: .continuous)
+            let trackLift = (Self.activeTrackOpacity - Self.idleTrackOpacity) * light
+            let fillLift = (Self.activeFillOpacity - Self.idleFillOpacity) * light
+            let trackOpacity = min(1, max(0, Self.idleTrackOpacity + trackLift))
+            let fillOpacity = min(1, max(0, Self.idleFillOpacity + fillLift))
+            context.fill(bar, with: .color(.white.opacity(trackOpacity)))
+            let filled = barWidth * CGFloat(fraction)
             var played = context
-            played.clip(to: Path(CGRect(x: 0, y: 0, width: filled, height: size.height)))
-            played.fill(bar, with: .color(.white.opacity(active ? 1 : 0.62)))
+            played.clip(to: Path(CGRect(x: barRect.minX, y: barRect.minY, width: filled, height: barRect.height)))
+            played.fill(bar, with: .color(.white.opacity(fillOpacity)))
             context.clip(to: bar)
-            for x in xs {
-                context.fill(Path(CGRect(x: x - 0.5, y: 0, width: 1, height: size.height)),
+            // Lines within the rounded ends would sit on the curve, so leave them out.
+            for time in chapters {
+                guard time > range.lowerBound, time < range.upperBound else { continue }
+                let x = barRect.minX + barWidth * CGFloat((time - range.lowerBound) / span)
+                guard x > barRect.minX + 3, x < barRect.maxX - 3 else { continue }
+                context.fill(Path(CGRect(x: x - 0.5, y: barRect.minY, width: 1, height: barRect.height)),
                              with: .color(.gray.opacity(0.45)))
             }
         }
@@ -300,19 +438,81 @@ struct RelativeSlider: View {
     }
 }
 
-/// Reports a single touch from touchdown: location on every change, then horizontal release
-/// velocity in points per second (0 when cancelled).
+/// Aligns a row beneath a slider to the bar's leading/trailing edges as it swells and springs back.
+struct RelativeSliderAlignedRow<Content: View>: View {
+    let active: Bool
+    let content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(active: Bool, @ViewBuilder content: @escaping () -> Content) {
+        self.active = active
+        self.content = content
+    }
+
+    var body: some View {
+        AnimatableValue(value: active ? 1 : 0) { grow in
+            TrackAlignedLayout(fraction: RelativeSlider.widthInsetFraction(for: grow)) {
+                content()
+            }
+        }
+        .animation(RelativeSlider.growthAnimation(isActive: active, reduceMotion: reduceMotion), value: active)
+    }
+}
+
+private struct TrackAlignedLayout: Layout {
+    let fraction: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        guard let width = proposal.width else { return subview.sizeThatFits(proposal) }
+        let inset = fraction * width
+        let size = subview.sizeThatFits(ProposedViewSize(width: max(0, width - 2 * inset), height: proposal.height))
+        return CGSize(width: width, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        let inset = fraction * bounds.width
+        subview.place(at: CGPoint(x: bounds.minX + inset, y: bounds.minY), anchor: .topLeading,
+                      proposal: ProposedViewSize(width: max(0, bounds.width - 2 * inset), height: bounds.height))
+    }
+}
+
+/// Re-evaluates its content with the interpolated value while SwiftUI runs an animation.
+private struct AnimatableValue<Content: View>: View, Animatable {
+    var value: Double
+    let content: (Double) -> Content
+
+    var animatableData: Double {
+        get { value }
+        set { value = newValue }
+    }
+
+    var body: some View { content(value) }
+}
+
+/// Reports one touch from touchdown: location on changes, then release velocity in pt/s (0 if cancelled).
 private struct ImmediateDrag: UIViewRepresentable {
     /// Location, and whether the touch is a mouse or trackpad click.
     let changed: (CGPoint, Bool) -> Void
     let ended: (CGFloat) -> Void
+    let verticalTap: (() -> Void)?
+    let cancelled: () -> Void
+    /// Two-finger trackpad scrolls and mouse wheels move the value as a pointer drag would.
+    var scrolls = false
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
         view.backgroundColor = .clear
         let recognizer = ContactPan(target: context.coordinator, action: #selector(Coordinator.handle(_:)))
+        recognizer.vertical = verticalTap != nil
         recognizer.delegate = context.coordinator
         view.addGestureRecognizer(recognizer)
+        let scroll = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.scroll(_:)))
+        scroll.allowedScrollTypesMask = .all
+        scroll.allowedTouchTypes = []
+        scroll.delegate = context.coordinator
+        view.addGestureRecognizer(scroll)
         return view
     }
 
@@ -322,58 +522,60 @@ private struct ImmediateDrag: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
-    /// A finger rolls a few points as it lifts; at phone widths that is seconds of film. Movement
-    /// after a rest is held briefly and dropped if the finger lifts meanwhile.
     @MainActor
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: ImmediateDrag
-        private var lastInput = 0.0
-        private var held: CGPoint?
-        private var reportedMove = false
-        private var heldGeneration = 0
-        /// Movement after the finger has rested this long is held back…
-        private static let rest = 0.08
-        /// …for this long, and dropped if the finger lifts in the meantime.
-        private static let liftWindow = 0.06
+        private var tapOrigin: CGPoint?
 
         init(parent: ImmediateDrag) { self.parent = parent }
 
-        @objc func handle(_ recognizer: ContactPan) {
-            let now = CACurrentMediaTime()
+        /// A scroll is reported as a relative pointer drag along the slider: fingers up raise it.
+        @objc func scroll(_ recognizer: UIPanGestureRecognizer) {
+            let along = -recognizer.translation(in: recognizer.view).y
             switch recognizer.state {
             case .began:
-                held = nil
-                reportedMove = false
-                lastInput = now
-                parent.changed(recognizer.isPointer ? recognizer.rawLocation : recognizer.stableLocation,
-                               recognizer.isPointer)
+                guard parent.scrolls else { return }
+                parent.changed(.zero, true)
             case .changed:
-                // A pointer doesn't roll as it lifts; follow it exactly.
-                if recognizer.isPointer { return parent.changed(recognizer.rawLocation, true) }
-                let location = recognizer.stableLocation
-                defer { lastInput = now }
-                if held != nil { held = location; return }
-                // The first movement starts the drag; only later pauses can precede a lift.
-                guard reportedMove, now - lastInput >= Self.rest else {
-                    reportedMove = true
-                    return parent.changed(location, false)
-                }
-                held = location
-                heldGeneration &+= 1
-                let generation = heldGeneration
-                DispatchQueue.main.asyncAfter(deadline: .now() + Self.liftWindow) { [weak self] in
-                    MainActor.assumeIsolated {
-                        guard let self, self.heldGeneration == generation, let location = self.held else { return }
-                        self.held = nil
-                        self.parent.changed(location, false)
-                    }
-                }
+                guard parent.scrolls else { return }
+                parent.changed(CGPoint(x: along, y: 0), true)
             case .ended, .cancelled, .failed:
-                // A lift inside the window drops the held roll, and with it any flick it implied.
-                let dropped = held != nil
-                held = nil
-                heldGeneration &+= 1
-                parent.ended(recognizer.state == .ended && !dropped ? recognizer.velocity : 0)
+                parent.ended(0)
+            default: break
+            }
+        }
+
+        @objc func handle(_ recognizer: ContactPan) {
+            let location = recognizer.locationForSlider
+            let pointer = recognizer.isPointer
+            switch recognizer.state {
+            case .began:
+                if parent.verticalTap != nil {
+                    tapOrigin = location
+                    // Touch catches a coast immediately. A pointer sets the level only on drag.
+                    if pointer { return }
+                }
+                parent.changed(location, pointer)
+            case .changed, .ended:
+                if let origin = tapOrigin {
+                    if abs(location.x - origin.x) < 3 {
+                        if recognizer.state == .ended {
+                            tapOrigin = nil
+                            if !pointer { parent.ended(0) }
+                            parent.verticalTap?()
+                        }
+                        return
+                    }
+                    tapOrigin = nil
+                }
+                if recognizer.state == .changed || recognizer.hasFinalMovement {
+                    parent.changed(location, pointer)
+                }
+                if recognizer.state == .ended { parent.ended(recognizer.velocity) }
+            case .cancelled, .failed:
+                tapOrigin = nil
+                parent.cancelled()
+                parent.ended(0)
             default: break
             }
         }
@@ -389,27 +591,28 @@ private struct ImmediateDrag: UIViewRepresentable {
 /// Begins on touch-down, unlike UIPanGestureRecognizer, which waits for movement.
 @MainActor
 private final class ContactPan: UIGestureRecognizer {
+    var vertical = false
+    /// Project screen movement onto the increasing axis of either slider.
+    private func position(_ point: CGPoint) -> CGFloat { vertical ? -point.y : point.x }
     private(set) var velocity: CGFloat = 0
     /// The touch is a mouse or trackpad click (`UIApplicationSupportsIndirectInputEvents`).
     private(set) var isPointer = false
     /// The touch exactly where it is in the view. A pointer has no slop or glass press to correct for.
-    private(set) var rawLocation = CGPoint.zero
+    private var rawLocation = CGPoint.zero
     private var startLocal = CGPoint.zero
     private var startWindow = CGPoint.zero
     private var current = CGPoint.zero
-    /// The touch in view coordinates, measured as screen movement from touchdown. Interactive
-    /// glass scales the panel while pressed, so raw view coordinates would move a resting finger.
-    var stableLocation: CGPoint {
-        CGPoint(x: startLocal.x + current.x - startWindow.x, y: startLocal.y + current.y - startWindow.y)
+    /// Screen movement since touchdown, each step divided by the view's scale at the time.
+    private var travel = CGPoint.zero
+    /// Touch in view coordinates from screen travel; dividing by scale keeps it under the finger if the view
+    /// grows while pressed.
+    var locationForSlider: CGPoint {
+        let point = isPointer ? rawLocation : CGPoint(x: startLocal.x + travel.x, y: startLocal.y + travel.y)
+        guard vertical else { return point }
+        return CGPoint(x: (view?.bounds.height ?? 0) - point.y, y: point.x)
     }
-    private var originX: CGFloat = 0
-    private(set) var hasMoved = false
-    private var firstMove: TimeInterval = 0
-    /// After movement starts, a step larger than this within the settle time is leftover slop;
-    /// a slow drag moves under a point per frame.
-    private static let slopStep: CGFloat = 3
-    private static let slopSettle: TimeInterval = 0.1
-    private var lastX: CGFloat = 0
+    private(set) var hasFinalMovement = false
+    private static let pause: TimeInterval = 0.07
     private var lastTime: TimeInterval = 0
     private var lastMotion: TimeInterval = 0
 
@@ -423,9 +626,8 @@ private final class ContactPan: UIGestureRecognizer {
         rawLocation = startLocal
         startWindow = touch.location(in: nil)
         current = startWindow
-        hasMoved = false
-        lastX = startWindow.x
-        originX = lastX
+        travel = .zero
+        hasFinalMovement = false
         lastTime = touch.timestamp
         lastMotion = touch.timestamp
         velocity = 0
@@ -434,40 +636,57 @@ private final class ContactPan: UIGestureRecognizer {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let touch = touches.first else { return }
-        let previous = current
-        current = touch.location(in: nil)
         rawLocation = touch.location(in: view)
-        if !hasMoved {
-            // UIKit reports no movement until the finger has passed its touch slop, then reports
-            // the whole few points at once. Start from here so the bar moves smoothly instead of jumping.
-            hasMoved = true
-            firstMove = touch.timestamp
-            startWindow = current
-        } else if touch.timestamp - firstMove < Self.slopSettle,
-                  abs(current.x - previous.x) > Self.slopStep {
-            // The slop sometimes arrives in two parts, the second a frame later: absorb that too.
-            startWindow.x += current.x - previous.x
-            startWindow.y += current.y - previous.y
-        }
-        let x = current.x
-        let dt = touch.timestamp - lastTime
-        if dt > 0, x != lastX {
-            let speed = (x - lastX) / max(dt, 1.0 / 240)
-            // Smooth over ~30 ms; a reversal or pause discards the old leg.
-            let weight = velocity * speed <= 0 || touch.timestamp - lastMotion > 0.07 ? 1 : 1 - exp(-dt / 0.032)
-            velocity += weight * (speed - velocity)
-            lastMotion = touch.timestamp
-        }
-        lastX = x
-        lastTime = touch.timestamp
+        record(touch.location(in: nil), at: touch.timestamp)
         state = .changed
     }
 
+    /// On-screen points per view point, including any scale effects applied above the view.
+    private var displayScale: CGFloat {
+        guard let view, view.bounds.width > 0 else { return 1 }
+        return max(0.01, view.convert(view.bounds, to: nil).width / view.bounds.width)
+    }
+
+    private func record(_ point: CGPoint, at time: TimeInterval) {
+        let scale = displayScale
+        let lastX = position(travel)
+        travel.x += (point.x - current.x) / scale
+        travel.y += (point.y - current.y) / scale
+        current = point
+        let x = position(travel)
+        let dt = time - lastTime
+        if dt > 0, x != lastX {
+            let speed = (x - lastX) / max(dt, 1.0 / 240)
+            // Smooth over ~30 ms; a reversal or pause discards the old leg.
+            let weight = velocity * speed <= 0 || time - lastMotion > Self.pause ? 1 : 1 - exp(-dt / 0.032)
+            velocity += weight * (speed - velocity)
+            lastMotion = time
+        }
+        lastTime = time
+    }
+
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        // A paused finger, or a tap that only rolled a few points, is not a flick.
-        if let touch = touches.first,
-           touch.timestamp - lastMotion > 0.07 || abs(touch.location(in: nil).x - originX) < 8 {
+        guard let touch = touches.first else {
+            state = .cancelled
+            return
+        }
+        let end = touch.location(in: nil)
+        let paused = touch.timestamp - lastMotion > Self.pause
+        // A short swipe can arrive as down/up alone; ignore sub-point lift jitter and roll-off after a pause.
+        if isPointer {
+            let point = touch.location(in: view)
+            hasFinalMovement = point != rawLocation
+            rawLocation = point
+        } else if !paused && abs(position(end) - position(current)) >= 1 {
+            record(end, at: touch.timestamp)
+            hasFinalMovement = true
+        }
+        // Reject lift jitter, then ease into full momentum for longer swipes.
+        let distance = abs(position(current) - position(startWindow))
+        if paused || distance < 4 {
             velocity = 0
+        } else {
+            velocity *= min(1, distance / 12)
         }
         state = .ended
     }

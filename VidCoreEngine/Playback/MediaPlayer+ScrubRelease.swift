@@ -48,8 +48,7 @@ extension MediaPlayer {
                 return
             }
 
-            // The preview task has stopped. Keep the clock paused while the full seek
-            // rebuilds the decoder runway, audio and subtitles behind the cached picture.
+            // Keep clock paused while full seek rebuilds decoder runway, audio and subtitles behind cached picture.
             if frameStep == nil, let session,
                 let cached = decoder.releasePreview(session, at: target, displayedPTS: renderer?.presentedFrame?.sourcePresentationTime)
             {
@@ -58,7 +57,7 @@ extension MediaPlayer {
                 try Task.checkCancellation()
             }
 
-            if frameStep == nil, isSliderScrub, let session {
+            if frameStep == nil, let session {
                 let start = ContinuousClock.now
                 if let resumed = try await decoder.finishSliderDecode(session, at: target) {
                     try Task.checkCancellation()
@@ -100,7 +99,8 @@ extension MediaPlayer {
 }
 
 extension MediaDecoder {
-    /// Preview task has exited and cleared its I/O abort; continue only a dense decode close to the target with usable playback preroll.
+    /// Preview task has exited and cleared its I/O abort; continue only a dense decode near the target with
+    /// usable preroll.
     func finishSliderDecode(_ session: DecodedScrubSession, at target: Double) async throws -> VideoFrame? {
         guard let active = session.activeSegment, active.isCommitClean, !active.isSparse,
             !active.atEnd, let last = active.frames.last?.presentationTime,
@@ -126,7 +126,7 @@ extension MediaDecoder {
                 }
             }
         } catch {
-            // A failed preview can fall back to a normal seek, never after cancellation or takeover.
+            // Failed preview may fall back to a normal seek, never after cancellation or takeover.
             try Task.checkCancellation()
         }
         return nil

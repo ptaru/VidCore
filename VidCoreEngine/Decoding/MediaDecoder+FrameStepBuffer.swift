@@ -1,8 +1,7 @@
 import Foundation
 
 extension MediaDecoder {
-    /// Owns a scrub session for reverse playback and frame steps, one decode at a time.
-    /// While the earlier GOP decodes in the background, callers show pictures from a runway copy.
+    /// Serial scrub owner for reverse/frame steps; while an earlier GOP decodes, callers show a runway copy.
     actor FrameStepBuffer {
         struct Batch: Sendable {
             // The newest picture is last, so the player can release each picture as it presents it.
@@ -43,7 +42,7 @@ extension MediaDecoder {
             }
         }
 
-        /// Runs a decode with the session to itself. A failure leaves the demuxer mid-segment.
+        /// A failure leaves the demuxer mid-segment.
         private func exclusive<T>(_ body: () async throws -> T) async throws -> T {
             await acquire()
             defer { release() }
@@ -80,11 +79,9 @@ extension MediaDecoder {
             }
         }
 
-        /// Pictures decoded ahead of a held forward step before it starts reading further.
         static let forwardReadahead = 24
 
-        /// Cached pictures from `sourceTime` in `direction`, oldest first, for held steps.
-        /// Near their end it starts decoding further: earlier GOP backward, later pictures forward.
+        /// Cached pictures from `sourceTime` in `direction`, oldest first; near the end prefetches next GOP.
         func runway(
             _ direction: FrameStepDirection, near sourceTime: Double
         ) -> (frames: [FFmpegVideoFrame], prefetching: Bool) {
@@ -129,8 +126,7 @@ extension MediaDecoder {
             }
         }
 
-        /// Waits for a background decode so another owner can take the demuxer; abandons
-        /// readahead but keeps the earlier GOP for the steps that usually follow.
+        /// Waits for background decode so another owner can take the demuxer; cancelling abandons readahead, keeps GOP.
         func finishPrefetch(cancelling: Bool) async {
             if cancelling || prefetchIsCancellable { prefetch?.cancel() }
             await prefetch?.value

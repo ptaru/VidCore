@@ -433,7 +433,7 @@ VideoFormat parseVideoFormat(const std::vector<uint8_t> &ifo, size_t offset) {
   return fmt;
 }
 
-} // namespace
+}
 
 struct Disc::Impl {
   std::unique_ptr<Volume> volume;
@@ -526,4 +526,4 @@ int Disc::titleAudioCoding(int vts, int physical) {
   return (bytes[off] >> 5) & 0x07;
 }
 
-} // namespace vidcore::dvdmenu
+}
