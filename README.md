@@ -2,7 +2,7 @@
   <img src="Assets/logo.png?ds" alt="VidCore logo" width="560">
 </p>
 
-VidCore is a media player for macOS and iOS 26+ with extensive format support, accurate colours, and deep system integration. It provides previews and thumbnails in Files/Finder, makes subtitles and metadata indexable by Spotlight, and even adds MKV support to other macOS apps like QuickTime Player and Final Cut Pro.
+VidCore is a video and music player for macOS and iOS 26+ with extensive format support, accurate colours, and deep system integration. It provides previews and thumbnails in Files/Finder, makes subtitles and metadata indexable by Spotlight, and even adds MKV support to other macOS apps like QuickTime Player and Final Cut Pro.
 
 <p align="center">
   <img src="Assets/screenshot.png" alt="VidCore playing a film with the Audio Tracks popover open" width="900">
@@ -44,6 +44,14 @@ The macOS app requires macOS 14 or later; the MKV reader extension requires macO
 - Optional HDMI passthrough for AC-3, E-AC-3 and TrueHD.
 - Supports Dolby Atmos and spatial audio for E-AC-3 and TrueHD.
 
+### Music & karaoke
+- Dedicated Now Playing screen for music with album art on both macOS and iOS.
+- Displays synchronised lyrics from embedded tags and LRC, SRT, WebVTT and ASS sidecar files. Optional online lookup via [LRCLIB](https://lrclib.net/), with manual search, alternative matches and timing adjustment.
+- Romanises lyrics for Indian languages, Korean, Japanese and Chinese.
+- Karaoke with adjustable vocal levels during playback, using an optional downloadable stem separation model that runs entirely on-device.
+- Export instrumental or vocal tracks with tags and artwork.
+- Open common audio formats directly from Finder and Files; set VidCore as the default music player on macOS.
+
 ### Subtitles
 - Supports embedded and external SRT, ASS/SSA, WebVTT, SUB, PGS and VobSub tracks, with automatic sidecar loading.
 - Show two subtitle tracks at once, each with its own delay control.
@@ -52,7 +60,7 @@ The macOS app requires macOS 14 or later; the MKV reader extension requires macO
 - Generate subtitle tracks from audio.
 
 ### Playback, trimming & export
-- Create and open playlists.
+- Create and open playlists, with Up Next, shuffle, repeat and Play Next. On iOS, play folders as playlists and restore them from Continue Watching.
 - Picture in Picture, chapters, frame stepping, reverse playback (video only), trackpad scrubbing, speed controls, file or range looping and resume playback.
 - Non-destructive trimming with Undo, press `⌘S` to save edits to a new file.
 - Export to HEVC, H.264, ProRes, stream copy or GIF.
