@@ -209,6 +209,18 @@ extension MediaPlayer {
         return .slowScan(reason: "This track isn’t indexed; scanning the whole file may take a minute.")
     }
 
+    /// Throws rather than returning part of a track, which callers would cache as all of it.
+    nonisolated private static func allSubtitlePackets(
+        in demuxer: FFmpegDemuxer, streamIndex: Int
+    ) throws -> [FFmpegDemuxerPacket] {
+        do {
+            return try demuxer.allSubtitlePackets(forStream: Int32(streamIndex))
+        } catch {
+            try Task.checkCancellation()
+            throw error
+        }
+    }
+
     @concurrent
     static func extractEmbeddedBitmapFrames(
         url: URL,
@@ -246,8 +258,8 @@ extension MediaPlayer {
                     return []
                 }
                 config = ffConfig
-                packets = await withTaskCancellationHandler {
-                    ffmpegDemuxer.allSubtitlePackets(forStream: Int32(streamIndex))
+                packets = try await withTaskCancellationHandler {
+                    try Self.allSubtitlePackets(in: ffmpegDemuxer, streamIndex: streamIndex)
                 } onCancel: {
                     if ffmpegDemuxer !== demuxer {
                         ffmpegDemuxer.requestAbortIO()
@@ -326,7 +338,7 @@ extension MediaPlayer {
                     return []
                 }
                 let decoder = try FFmpegDecoder(demuxerConfig: config)
-                let packets = ffmpegDemuxer.allSubtitlePackets(forStream: Int32(streamIndex))
+                let packets = try Self.allSubtitlePackets(in: ffmpegDemuxer, streamIndex: streamIndex)
                 try Task.checkCancellation()
 
                 var rawCues: [SubtitleTextCue] = []

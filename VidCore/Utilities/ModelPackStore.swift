@@ -229,6 +229,16 @@ final class ModelPackStore {
         return record.items.filter { isSafeItemName($0) && !claimed.contains($0) }
     }
 
+    /// Items the installed version of `pack` leaves behind when updated, other packs' items excepted.
+    nonisolated static func supersededItems(
+        of previous: InstalledModelPack?, by pack: ModelPack, in installed: [String: InstalledModelPack]
+    ) -> [String] {
+        guard let previous else { return [] }
+        return removableItems(of: pack.id, in: installed).filter {
+            previous.destination != pack.destination || !pack.items.contains($0)
+        }
+    }
+
     func hasUpdate(_ pack: ModelPack) -> Bool {
         guard let record = installed[pack.id], pack.isCompatible else { return false }
         return record.version != pack.version
@@ -279,7 +289,8 @@ final class ModelPackStore {
                 try Task.checkCancellation()
                 states[pack.id] = .installing
                 let previous = installed[pack.id]
-                try await Self.install(pack, from: archive, replacing: previous)
+                let superseded = Self.supersededItems(of: previous, by: pack, in: installed)
+                try await Self.install(pack, from: archive, replacing: previous, removing: superseded)
                 installed[pack.id] = InstalledModelPack(
                     version: pack.version, destination: pack.destination, items: pack.items, title: pack.title)
                 writeInstalled()
@@ -395,13 +406,13 @@ final class ModelPackStore {
     }
 
     @concurrent nonisolated private static func install(
-        _ pack: ModelPack, from archive: URL, replacing previous: InstalledModelPack?
+        _ pack: ModelPack, from archive: URL, replacing previous: InstalledModelPack?, removing superseded: [String]
     ) async throws {
-        try extract(pack, from: archive, replacing: previous)
+        try extract(pack, from: archive, replacing: previous, removing: superseded)
     }
 
     nonisolated private static func extract(
-        _ pack: ModelPack, from archive: URL, replacing previous: InstalledModelPack?
+        _ pack: ModelPack, from archive: URL, replacing previous: InstalledModelPack?, removing superseded: [String]
     ) throws {
         let fm = FileManager.default
         guard pack.items.allSatisfy(isSafeItemName) else { throw ModelPackError.unsafeArchive }
@@ -442,7 +453,7 @@ final class ModelPackStore {
         try fm.createDirectory(at: destination, withIntermediateDirectories: true)
         // Drop items an earlier version installed that this one no longer ships.
         if let previous {
-            for item in previous.items where isSafeItemName(item) && !pack.items.contains(item) {
+            for item in superseded {
                 try? fm.removeItem(at: previous.destination.directory.appendingPathComponent(item))
             }
         }

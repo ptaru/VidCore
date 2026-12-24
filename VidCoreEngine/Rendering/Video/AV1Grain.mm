@@ -100,7 +100,9 @@ void prepare(AV1GrainTables &t, uint8_t *blocks, const Dav1dPicture &picture) {
     t.enabled[c + 1] = t.fromLuma || g.num_uv_points[c];
     if (!t.enabled[c + 1]) continue;
     makeNoise(t, g, c + 1);
-    if (t.fromLuma) memcpy(t.scale[c + 1], t.scale[0], 1 << t.depth);
+    if (t.fromLuma && t.enabled[0]) memcpy(t.scale[c + 1], t.scale[0], 1 << t.depth);
+    // Luma without points scales to nothing, and its table holds an earlier frame's.
+    else if (t.fromLuma) memset(t.scale[c + 1], 0, 1 << t.depth);
     else curve(t.scale[c + 1], t.depth, g.uv_points[c], g.num_uv_points[c]);
   }
   for (unsigned row = 0; row < (picture.p.h + 31u) / 32; ++row) {

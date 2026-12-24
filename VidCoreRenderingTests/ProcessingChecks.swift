@@ -915,6 +915,41 @@ enum ProcessingChecks {
         try expect(!engine.processingStatistics.chain.contains("ComputeTile.metal"),
                    "ComputeTile.metal should be skipped by RPN //!WHEN when downscaling")
 
+        // A final pass that never runs leaves nothing to show, so the picture must stay as it was.
+        let unwrittenSource = """
+            //!HOOK LUMA
+            //!PASS never
+            //!WHEN OUTPUT.w 0 <
+            //!COMPUTE 8 8 8 8
+            kernel void never(
+                texture2d<float> HOOKED [[texture(0)]],
+                texture2d<float, access::write> OUTPUT [[texture(1)]],
+                texture2d<float> LUMA [[texture(2)]],
+                constant VideoHookContext &ctx [[buffer(0)]],
+                uint2 tid [[thread_position_in_grid]]
+            ) {
+                if (tid.x < OUTPUT.get_width() && tid.y < OUTPUT.get_height()) {
+                    OUTPUT.write(float4(1.0), tid);
+                }
+            }
+            """
+        try unwrittenSource.write(
+            to: directory.appendingPathComponent("Unwritten.metal"), atomically: true, encoding: .utf8)
+        var plainPic = VideoPictureAdjustments()
+        plainPic.processing.dither = .off
+        let plainPixels = try renderAndReadBGRA8(engine: engine, frame: frame, target: upscaledTarget, picture: plainPic)
+        plainPic.processing.userShaders = ["Unwritten.metal"]
+        _ = try renderAndReadBGRA8(engine: engine, frame: frame, target: upscaledTarget, picture: plainPic)
+        try expect(compilationFinished.wait(timeout: .now() + .seconds(5)) == .success,
+                   "Unwritten.metal failed to finish compiling")
+        let unwrittenPixels = try renderAndReadBGRA8(
+            engine: engine, frame: frame, target: upscaledTarget, picture: plainPic)
+        let unwrittenStats = engine.processingStatistics
+        try expect(unwrittenStats.failedShaders.isEmpty && !unwrittenStats.chain.contains("Unwritten.metal"),
+                   "A shader that wrote nothing should not count as applied, got chain='\(unwrittenStats.chain)' failed=\(unwrittenStats.failedShaders)")
+        try expect(zip(plainPixels, unwrittenPixels).allSatisfy { abs(Int($0) - Int($1)) <= 1 },
+                   "A shader that wrote nothing should leave the picture unchanged")
+
         let models = NeuralModelLibrary.availableModels()
         try expect(models.contains(where: { $0.name == "ArtCNN/ArtCNN_C4F32.mlmodelc" }),
                    "ArtCNN/ArtCNN_C4F32.mlmodelc should be discovered in bundled resources")

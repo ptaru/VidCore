@@ -66,6 +66,40 @@ final class PlaylistTests: XCTestCase {
         XCTAssertEqual(back.entries.map(\.location), doc.entries.map(\.location))
     }
 
+    func testUnusableDurationsAreDroppedAndNeverTrapOnSave() {
+        for value in ["inf", "1e300", "nan", "-inf", "0"] {
+            let doc = parse("#EXTINF:\(value),T\na.mp4\n", .m3u)
+            XCTAssertEqual(doc.entries.count, 1)
+            XCTAssertNil(doc.entries.first?.duration, value)
+            XCTAssertNil(parse("File1=a.mp4\nLength1=\(value)\n", .pls).entries.first?.duration, value)
+        }
+        for value in [Double.infinity, .nan, 1e300] {
+            let doc = PlaylistDocument(entries: [PlaylistEntry(location: playlistURL, duration: value)])
+            XCTAssertTrue(doc.m3u8(fileURL: playlistURL).contains("#EXTINF:-1,"))
+        }
+    }
+
+    func testNamesWithColonsAndBackslashesSurviveARoundTrip() {
+        let names = ["5:1 Concert.mp4", "A:B.mp4", "C:/x.mp4", "AC\\DC.mp4", "Live/AC\\DC.mp4"]
+        let doc = PlaylistDocument(entries: names.map {
+            PlaylistEntry(location: URL(fileURLWithPath: "/Volumes/Media/Shows/" + $0))
+        })
+        XCTAssertEqual(parse(doc.m3u8(fileURL: playlistURL), .m3u).entries.map(\.location), doc.entries.map(\.location))
+        XCTAssertEqual(parse("5:1 Concert.mp4\nD:/x.mkv\nD:\\x.mkv\n", .m3u).entries.map(\.location.path),
+                       ["/Volumes/Media/Shows/5:1 Concert.mp4"])
+    }
+
+    func testRecencyListEvictsTheLeastRecentlyUsed() {
+        var (order, evicted) = RecencyList.touch("a", order: ["a", "b"], existing: ["a", "b", "old"], limit: 3)
+        XCTAssertEqual(order, ["old", "b", "a"], "Entries saved before the order was kept go first")
+        XCTAssertEqual(evicted, [])
+        (order, evicted) = RecencyList.touch("c", order: order, existing: ["a", "b", "old", "c"], limit: 3)
+        XCTAssertEqual(order, ["b", "a", "c"])
+        XCTAssertEqual(evicted, ["old"])
+        (order, evicted) = RecencyList.touch("a", order: order, existing: ["a", "c"], limit: 3)
+        XCTAssertEqual(order, ["c", "a"], "Removed entries leave the order")
+    }
+
     func testHLSDetection() {
         XCTAssertTrue(PlaylistDocument.isHLS(Data("#EXTM3U\n#EXT-X-TARGETDURATION:6\nseg0.ts\n".utf8)))
         XCTAssertTrue(PlaylistDocument.isHLS(Data("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n".utf8)))

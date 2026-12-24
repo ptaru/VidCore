@@ -13,6 +13,21 @@
 @end
 
 static constexpr int64_t blockBytes = 1 << 20;
+// How long one read rides out an outage before it fails.
+static constexpr double outageSeconds = 30;
+
+static BOOL isOutage(NSError *error) {
+  if (![error.domain isEqualToString:NSURLErrorDomain]) return NO;
+  switch (error.code) {
+  case NSURLErrorNetworkConnectionLost:
+  case NSURLErrorTimedOut:
+  case NSURLErrorNotConnectedToInternet:
+  case NSURLErrorCannotConnectToHost:
+  case NSURLErrorCannotFindHost:
+  case NSURLErrorDNSLookupFailed: return YES;
+  default: return NO;
+  }
+}
 
 @implementation VCHTTPSource {
   NSURL *_url;
@@ -24,7 +39,8 @@ static constexpr int64_t blockBytes = 1 << 20;
   NSString *_validator;
   int64_t _cursor, _next, _size, _end;
   BOOL _failed, _paused;
-  unsigned _retries;
+  BOOL _unavailable; // The current request was refused with a status worth retrying.
+  double _retryAt, _retryDelay; // Set while attempts fail without delivering anything.
   int64_t _requests, _received, _served, _hits;
   double _started;
 }
@@ -65,6 +81,7 @@ static constexpr int64_t blockBytes = 1 << 20;
   [_task cancel];
   _next = offset;
   _paused = NO;
+  _unavailable = NO;
   NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:_url];
   // Stop before the next cached block, e.g. the MP4 index at the tail.
   int64_t limit = _size;
@@ -98,6 +115,9 @@ static constexpr int64_t blockBytes = 1 << 20;
     _size = total;
     _end = last + 1;
     _validator = tag;
+  } else if (task == _task && _size &&
+             (http.statusCode >= 500 || http.statusCode == 408 || http.statusCode == 429)) {
+    _unavailable = YES;
   } else if (task == _task) {
     self.useNativeProtocol = !_size && http.statusCode == 200;
     _failed = YES;
@@ -133,6 +153,8 @@ static constexpr int64_t blockBytes = 1 << 20;
       used += count;
       _next += count;
     }
+    // The limit is on time without progress, not on drops over a whole film.
+    if (used > 0) _retryAt = _retryDelay = 0;
     if (!_paused && _next - _cursor >= 16 * blockBytes) {
       [_task suspend];
       _paused = YES;
@@ -148,11 +170,11 @@ static constexpr int64_t blockBytes = 1 << 20;
     if (!_size && error.code == NSURLErrorAppTransportSecurityRequiresSecureConnection)
       self.useNativeProtocol = YES;
     _task = nil;
-    BOOL transient = error.code == NSURLErrorNetworkConnectionLost ||
-                     error.code == NSURLErrorTimedOut || (!error && _next != _end);
-    if (!_failed && _size && transient && _retries < 2) {
-      // Resume on demand from the first missing byte, preserving the validator.
-      ++_retries;
+    BOOL transient = _unavailable || isOutage(error) || (!error && _next != _end);
+    if (!_failed && _size && transient) {
+      // Resume on demand from the first missing byte, preserving the validator: at once, then less and less often.
+      _retryAt = NSProcessInfo.processInfo.systemUptime + _retryDelay;
+      _retryDelay = MIN(4, MAX(0.25, _retryDelay * 2));
     } else if (error || _next != _end) {
       _failed = YES;
     }
@@ -165,6 +187,7 @@ static constexpr int64_t blockBytes = 1 << 20;
   [_condition lock];
   int result = AVERROR(EIO);
   BOOL waited = NO;
+  double began = NSProcessInfo.processInfo.systemUptime;
   while (!_failed) {
     if (_interrupted()) { result = AVERROR_EXIT; break; }
     if (_size && _cursor >= _size) { result = AVERROR_EOF; break; }
@@ -182,7 +205,9 @@ static constexpr int64_t blockBytes = 1 << 20;
       }
       break;
     }
-    if (!_task || _paused || _cursor < _next || _cursor - _next > blockBytes) {
+    double now = NSProcessInfo.processInfo.systemUptime;
+    if (_retryAt > 0 && !_task && now - began > outageSeconds) { _failed = YES; break; }
+    if (now >= _retryAt && (!_task || _paused || _cursor < _next || _cursor - _next > blockBytes)) {
       // A new block must always be filled from its first unpopulated byte.
       [self startLockedAt:_cursor - (int64_t)index + (int64_t)block.length];
     }

@@ -1,6 +1,10 @@
 #import "DiscTitleDescriptor.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -398,6 +402,21 @@ static int64_t clipPacketForTime(NSData *data, uint8_t clockID, int pid, uint32_
     return point;
   }
   return nil;
+}
+
+- (int)finalClipError {
+  NSURL *url = self.playItems.lastObject.url;
+  if (!url)
+    return 0;
+  int descriptor = open(url.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+  if (descriptor < 0)
+    return errno;
+  struct stat info;
+  uint8_t byte;
+  int failure = fstat(descriptor, &info) != 0 ||
+      (info.st_size > 0 && pread(descriptor, &byte, 1, info.st_size - 1) < 0) ? errno : 0;
+  close(descriptor);
+  return failure;
 }
 
 + (NSArray<DiscTitleDescriptor *> *)titlesInFolder:(NSURL *)folder includingTitle:(NSString *)identifier {

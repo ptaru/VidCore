@@ -25,6 +25,30 @@ final class PlaylistModelTests: XCTestCase {
         XCTAssertEqual(loaded.last, urls[0])
     }
 
+    func testRepeatOneSurvivesLoading() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RepeatOne-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await FixtureClip.write(to: url, seconds: 1)
+        let playlist = Playlist()
+        playlist.reset([Playlist.Item(url: url)])
+        playlist.repeatMode = .one
+        let viewModel = PlayerViewModel(url: url)
+        viewModel.playlist = playlist
+        await viewModel.loadVideo()
+        XCTAssertTrue(viewModel.player.isLooping)
+        await viewModel.player.close()
+        viewModel.cleanup()
+    }
+
+    func testExtremeDurationsFormatWithoutTrapping() {
+        for value in [Double.infinity, -.infinity, .nan, 1e300, -5] {
+            XCTAssertFalse(PlaylistFormat.time(value).isEmpty)
+            _ = PlaylistFormat.duration(value)
+        }
+        XCTAssertEqual(PlaylistFormat.time(3725), "1:02:05")
+    }
+
     func testReplacingWithAFolderKeepsTheListWhenItsFirstFileOpens() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }

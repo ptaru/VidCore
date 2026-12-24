@@ -53,6 +53,16 @@ final class ModelPackManifestTests: XCTestCase {
         XCTAssertEqual(ModelPackStore.removableItems(of: "old", in: installed), ["Old"])
     }
 
+    func testUpdatingAPackKeepsItemsAnotherPackUses() throws {
+        let installed = [
+            "p": InstalledModelPack(version: "0", destination: .models, items: ["F", "Shared", "Gone"]),
+            "q": InstalledModelPack(version: "1", destination: .models, items: ["Shared"]),
+        ]
+        let update = try decode([pack()])[0]
+        XCTAssertEqual(ModelPackStore.supersededItems(of: installed["p"], by: update, in: installed), ["Gone"])
+        XCTAssertEqual(ModelPackStore.supersededItems(of: nil, by: update, in: [:]), [])
+    }
+
     func testMinimumVersionTitle() throws {
         let packs = try decode([pack(#","minimumAppVersion":"1.0-22""#)])
         XCTAssertEqual(packs[0].minimumAppVersionTitle, "1.0 (22)")

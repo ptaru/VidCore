@@ -23,7 +23,7 @@ struct PlayerControlsView: View {
                 HStack(spacing: 0) {
                     PlaybackTransportControls(
                         isPlaying: viewModel.isPlaying,
-                        isFinished: viewModel.playbackState == .finished,
+                        isFinished: viewModel.airPlay.isActive ? viewModel.airPlay.isFinished : viewModel.playbackState == .finished,
                         isDisabled: isPlaybackDisabled,
                         style: .bar,
                         onTogglePlayPause: { viewModel.togglePlayPause() },

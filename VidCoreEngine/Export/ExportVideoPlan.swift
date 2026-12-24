@@ -166,6 +166,11 @@ extension FFmpegMuxerVideoFormat {
     /// Timestamp scale shared by the muxer and the encoded samples it receives.
     static let encodedTimescale: Int32 = 90_000
 
+    /// `frameRate` in thousandths; files can declare rates no `Int32` holds.
+    static func frameRateNumerator(_ frameRate: Double) -> Int32 {
+        Int32(min(max((frameRate * 1000).rounded(), 1), Double(Int32.max)))
+    }
+
     static func encoded(
         codec: FFmpegMuxerVideoCodec, plan: ExportVideoPlan, source: ExportSource,
         frameRate: Double, rationalFrameDuration: (num: Int64, den: Int32)?
@@ -179,7 +184,7 @@ extension FFmpegMuxerVideoFormat {
             format.frameRateNumerator = rationalFrameDuration.den
             format.frameRateDenominator = Int32(clamping: rationalFrameDuration.num)
         } else if frameRate.isFinite, frameRate > 0 {
-            format.frameRateNumerator = Int32((frameRate * 1000).rounded())
+            format.frameRateNumerator = frameRateNumerator(frameRate)
             format.frameRateDenominator = 1000
         }
         format.colorPrimaries = Int32(plan.colorPrimaries)

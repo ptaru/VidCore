@@ -149,7 +149,7 @@ public enum AACAudioSpecificConfigParser {
 
     private static func nearestSampleRateIndex(for sampleRate: Double) -> Int {
         guard sampleRate > 0 else { return 3 }
-        let rounded = Int(sampleRate.rounded())
+        let rounded = Int(min(sampleRate, Double(sampleRates.max() ?? 0)).rounded())
         if let exact = sampleRates.firstIndex(of: rounded) { return exact }
 
         var bestIndex = 3

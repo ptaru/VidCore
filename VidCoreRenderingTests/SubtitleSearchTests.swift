@@ -6,6 +6,30 @@ import Testing
 
 @Suite("Subtitle Search")
 struct SubtitleSearchTests {
+    @Test("A long silence is queued as a length")
+    func longSilenceQueue() {
+        var queue = SpeechSampleQueue()
+        queue.append([1, 2])
+        queue.appendSilence(.max)
+        queue.append([3])
+        #expect(queue.read(4) == [1, 2, 0, 0])
+        #expect(queue.read(1000) == [Float](repeating: 0, count: 1000))
+
+        queue.removeAll()
+        queue.appendSilence(3)
+        queue.append([1, 2, 3])
+        queue.appendSilence(1)
+        queue.appendSilence(1)
+        queue.append([4])
+        #expect(queue.count == 9)
+        #expect(queue.read(4) == [0, 0, 0, 1])
+        #expect(queue.read(9) == [2, 3, 0, 0, 4])
+        #expect(queue.read(1) == [])
+        #expect(queue.count == 0)
+        queue.append([5])
+        #expect(queue.read(1) == [5])
+    }
+
     @Test("Matches case-insensitively and diacritic-insensitively")
     func caseAndDiacriticInsensitive() {
         let cues = [

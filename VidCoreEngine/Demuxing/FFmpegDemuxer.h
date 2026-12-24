@@ -241,8 +241,10 @@ typedef NS_ENUM(NSInteger, FFmpegDemuxReadStatus) {
                                                lookback:(double)lookback
     NS_SWIFT_NAME(subtitlePackets(from:to:lookback:));
 
-/// Reads from the start of the file; moves the demux position.
-- (NSArray<FFmpegDemuxerPacket *> *)allSubtitlePacketsForStream:(int)streamIndex
+/// Reads from the start of the file; moves the demux position. Fails when interrupted or when the file
+/// can't be read to its end; damaged data ends the list instead, as it would on every read.
+- (nullable NSArray<FFmpegDemuxerPacket *> *)allSubtitlePacketsForStream:(int)streamIndex
+                                                                    error:(NSError **)error
     NS_SWIFT_NAME(allSubtitlePackets(forStream:));
 
 /// Seeks by elapsed playback time; returns a libavformat status.

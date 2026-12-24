@@ -983,7 +983,8 @@ bool parseTitleFromVTS(const uint8_t *ifo, size_t len, int globalTitleNum, int v
     const uint8_t *ptt = ifo + pttOff;
     uint16_t nrTTU = read16BE(ptt);
     uint32_t pttEnd = read32BE(ptt + 4) + 1;
-    if (vtsTTN >= 1 && vtsTTN <= nrTTU && pttOff + 8 + size_t(vtsTTN) * 4 <= len) {
+    if (vtsTTN >= 1 && vtsTTN <= nrTTU &&
+        pttOff + 8 + size_t(vtsTTN + (vtsTTN < nrTTU ? 1 : 0)) * 4 <= len) {
       uint32_t startOff = read32BE(ptt + 8 + size_t(vtsTTN - 1) * 4);
       uint32_t endOff = (vtsTTN < nrTTU) ? read32BE(ptt + 8 + size_t(vtsTTN) * 4) : pttEnd;
       if (startOff <= endOff && pttOff + endOff <= len) {
@@ -1181,7 +1182,8 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
   size_t ttSrptOff = size_t(ttSrptSector) * kDVDSectorSize;
   if (ttSrptSector == 0 || ttSrptOff + 8 > vmgLen)
     return nil;
-  uint16_t nrTitles = read16BE(vmg + ttSrptOff);
+  // The format allows 99 titles of 9 angles; more would only be a crafted disc wasting time and memory.
+  uint16_t nrTitles = std::min<uint16_t>(read16BE(vmg + ttSrptOff), 99);
   if (ttSrptOff + 8 + size_t(nrTitles) * 12 > vmgLen)
     return nil;
 
@@ -1189,7 +1191,7 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
   std::vector<DVDParsedTitle> allTitles;
   for (uint16_t i = 0; i < nrTitles; ++i) {
     const uint8_t *entry = vmg + ttSrptOff + 8 + size_t(i) * 12;
-    int angles = std::max<int>(1, entry[1]);
+    int angles = std::clamp<int>(entry[1], 1, 9);
     int vts = entry[6];
     int vtsTTN = entry[7];
     if (vts < 1 || vts > 99 || vtsTTN < 1)
@@ -1342,7 +1344,7 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
               break;
             if (ep > sp && (ep - sp) < 10 * kDVDTimeBase)
               menuDur90k += (ep - sp);
-            if (ea == 0)
+            if (ea >= lastSec - s)
               break;
             s += ea + 1;
           }
@@ -1448,8 +1450,14 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
         ? _volume->readMenuSector(title.vts, _currentSector, _sectorBuffer)
         : _volume->readVTSSector(title.vts, _currentSector, _sectorBuffer);
     if (!ok) {
+      uint32_t available = title.isMenu ? _volume->totalMenuSectors(title.vts)
+                                        : _volume->totalVTSSectors(title.vts);
+      // A failed read inside the file is reported, not taken for the end of the cell; a retry resumes here.
+      if (_currentSector < available)
+        return totalCopied > 0 ? totalCopied : AVERROR(EIO);
       if (![self advanceToNextCell])
         break;
+      _titleElapsedPTS90k = static_cast<int64_t>(cells[_cellIndex].titleStart90k);
       continue;
     }
 
@@ -1461,16 +1469,19 @@ bool parseNAVPack(const uint8_t *sector, uint32_t &vobuStartPTS, uint32_t &vobuE
                      smlCategory, ilvuEA, ilvuSA)) {
       uint32_t navSector = _currentSector;
       uint32_t maxRemain = cell.lastSector - navSector;
-      uint32_t payloadSectors = (vobuEA > 0 && vobuEA <= maxRemain) ? vobuEA : maxRemain;
+      // An end address of 0 is a VOBU holding only its NAV pack.
+      uint32_t payloadSectors = std::min(vobuEA, maxRemain);
       uint32_t nextSec = navSector + payloadSectors + 1;
 
-      if ((smlCategory & 0x8000u) && ilvuEA > 0 && ilvuEA != 0xFFFFFFFFu) {
+      // Bit 14 marks an interleaved unit; bit 15 marks the units before one.
+      if ((smlCategory & 0x4000u) && ilvuEA > 0 && ilvuEA != 0xFFFFFFFFu) {
         _ilvuEndSector = navSector + ilvuEA;
       }
       if (cell.inAngleBlock && _ilvuEndSector > 0 &&
           navSector + payloadSectors >= _ilvuEndSector &&
           ilvuSA > 0 && ilvuSA != 0xFFFFFFFFu) {
-        nextSec = navSector + ilvuSA;
+        nextSec = static_cast<uint32_t>(
+            std::min<uint64_t>(uint64_t(navSector) + ilvuSA, uint64_t(cell.lastSector) + 1));
         _ilvuEndSector = 0;
       }
 

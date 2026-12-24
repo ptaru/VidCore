@@ -158,12 +158,12 @@ final class ISOBMFFDemuxer: MediaDemuxing, Sendable {
         let videoIndex = requested >= 0 ? requested
             : (videos.first { $0.track.model.isEnabledTrack } ?? videos.first)?.index ?? -1
         let audios = ordered.filter { $0.track.model.type == .audio }
-        // libavformat flags every enabled audio track default; last wins.
+        // libavformat flags every enabled audio track default; first wins.
         let enabledAudios = audios.filter { $0.track.model.isEnabledTrack }
-        let audioIndex = enabledAudios.last?.index ?? audios.first?.index ?? -1
+        let audioIndex = enabledAudios.first?.index ?? audios.first?.index ?? -1
         videoStreamIndex = videoIndex
-        // Same default/last-wins rule for subtitles.
-        let subtitleIndex = ordered.last {
+        // Same default/first-wins rule for subtitles.
+        let subtitleIndex = ordered.first {
             $0.track.model.type == .subtitle && $0.track.model.isEnabledTrack
         }?.index ?? -1
         selection = OSAllocatedUnfairLock(initialState: Selection(
@@ -288,7 +288,7 @@ final class ISOBMFFDemuxer: MediaDemuxing, Sendable {
         info.formatName = "QuickTime / MOV"
         info.duration = durationSeconds
         if durationSeconds > 0, fileSize > 0 {
-            info.containerBitRate = Int64(Double(fileSize) * 8 / durationSeconds)
+            info.containerBitRate = Int64(exactly: (Double(fileSize) * 8 / durationSeconds).rounded(.towardZero)) ?? 0
         }
         if let stream = streams[videoStreamIndex] {
             let model = stream.track.model

@@ -613,6 +613,85 @@ final class DemuxSessionTests: XCTestCase {
         XCTAssertEqual(try session.nextFrame()?.trackNumber, 1)
     }
 
+    /// More, larger Clusters than the read windows hold, so headers after the first frame need a real read.
+    private func largeClusterFixture(firstFrame: Int = 40_000) -> MatroskaFixture {
+        MatroskaFixture(clusters: (0..<10).map {
+            .init(time: UInt64($0) * 1000, blocks: [.init(track: 1, time: 0, frames: [bytes(7, $0 == 0 ? firstFrame : 40_000)])])
+        }, includeCues: false)
+    }
+
+    func testAFailedReadThrowsInsteadOfEndingTheStream() throws {
+        let session = try open(largeClusterFixture())
+        XCTAssertNotNil(try session.nextFrame())
+        let handle = try FileHandle(forWritingTo: try XCTUnwrap(urls.last))
+        try handle.truncate(atOffset: 45_000)
+        try handle.close()
+        XCTAssertThrowsError(try frames(session)) { error in
+            guard case MKVDemuxError.io = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    func testAnExpiredDeadlineThrowsInsteadOfEndingTheStream() throws {
+        let session = try open(largeClusterFixture())
+        XCTAssertNotNil(try session.nextFrame())
+        session.setReadDeadline(seconds: 1e-9)
+        XCTAssertThrowsError(try frames(session)) { error in
+            guard case MKVDemuxError.interrupted = error else { return XCTFail("\(error)") }
+        }
+        session.setReadDeadline(seconds: 0)
+        XCTAssertEqual(try frames(session).count, 9)
+    }
+
+    func testATimedOutRefinementLandsOnTheCueAndLeavesTheCuesUnjudged() throws {
+        // Opening reads the first 16 MB, so a first frame past that leaves the other keyframes unseen.
+        var fixture = largeClusterFixture(firstFrame: 17 << 20)
+        fixture.includeCues = true
+        fixture.cues = [(0, 1, 0)]
+        let session = try open(fixture)
+        session.setReadDeadline(seconds: 1e-9)
+        XCTAssertEqual(try session.seek(toNanoseconds: 5_000_000_000, track: 1), 0)
+        XCTAssertNil(session.cuesListEveryKeyframe[1])
+        session.setReadDeadline(seconds: 0)
+        XCTAssertEqual(try session.seek(toNanoseconds: 5_000_000_000, track: 1), 5_000_000_000)
+    }
+
+    func testAnInterruptedClusterScanIsNotCached() throws {
+        let session = try open(largeClusterFixture())
+        session.setReadDeadline(seconds: 1e-9)
+        XCTAssertThrowsError(try session.cueIndex())
+        session.setReadDeadline(seconds: 0)
+        XCTAssertEqual(try session.cueIndex()[1]?.count, 10)
+    }
+
+    func testAnInterruptedSubtitleIndexIsReadAgain() throws {
+        var fixture = largeClusterFixture()
+        fixture.clusters[0].blocks.append(.init(track: 3, time: 5, frames: [Data("hello".utf8)], duration: 900))
+        fixture.includeCues = true
+        fixture.cuesAtEnd = false
+        fixture.relativeCuePositions = true
+        fixture.cues = [(5, 3, 0)]
+        let session = try open(fixture)
+        session.setReadDeadline(seconds: 1e-9)
+        XCTAssertFalse(session.hasCuedBlocks(track: 3))
+        session.setReadDeadline(seconds: 0)
+        XCTAssertTrue(session.hasCuedBlocks(track: 3))
+    }
+
+    func testExtremeTimestampsSaturateInsteadOfTrapping() throws {
+        for time in [UInt64(Int64.max) / 1_000_000, UInt64(Int64.max), .max] {
+            var fixture = MatroskaFixture(clusters: [
+                .init(time: 0, blocks: [.init(track: 1, time: -5, frames: [bytes(1, 4)])]),
+                .init(time: time, blocks: [.init(track: 2, time: 32_767, frames: Array(repeating: bytes(2, 2), count: 4), lacing: 2)]),
+            ])
+            fixture.includeCues = false
+            let session = try open(fixture)
+            let all = try frames(session)
+            XCTAssertEqual(all.count, 5)
+            XCTAssertEqual(all.last?.timestampNanoseconds, MKVDemuxSession.timestampLimit)
+            for target in [Int64.min, .max] { _ = try session.seek(toNanoseconds: target, track: 1) }
+        }
+    }
+
     func testTruncatedTailEndsTheStream() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("demux-\(UUID().uuidString).mkv")
         urls.append(url)

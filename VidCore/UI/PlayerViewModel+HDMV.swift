@@ -334,6 +334,7 @@ final class DiscMenuController {
         guard !viewModel.didCleanup else { return }
         do {
             try await viewModel.player.load(url: viewModel.url, titleID: previous.title)
+            viewModel.updateLooping()
             if !viewModel.didCleanup {
                 if previous.time > 0 { await viewModel.player.seek(to: previous.time) }
                 if previous.playing { viewModel.play() }

@@ -1,4 +1,5 @@
 import Foundation
+import MediaCore
 import VidCoreEngine
 
 /// Saved positions and disc titles using Mac `PlaybackHistoryManager` keys: standardised path or base64
@@ -10,6 +11,9 @@ final class PhonePlaybackHistory {
     private static let resumePositionsKey = "resumePositions"
     private static let maxResumeCount = 200
     private static let lastDiscTitlesKey = "lastDiscTitles"
+    /// Keys of the two stores above, least recently saved first, so the cap drops the oldest.
+    private static let resumeOrderKey = "resumePositionsOrder"
+    private static let discTitleOrderKey = "lastDiscTitlesOrder"
     private static let legacyResumePrefix = "resume."
 
     private let defaults = UserDefaults.standard
@@ -18,6 +22,8 @@ final class PhonePlaybackHistory {
     func clearResumePositions() {
         defaults.removeObject(forKey: Self.resumePositionsKey)
         defaults.removeObject(forKey: Self.lastDiscTitlesKey)
+        defaults.removeObject(forKey: Self.resumeOrderKey)
+        defaults.removeObject(forKey: Self.discTitleOrderKey)
         clearLegacyResumeDefaults()
     }
 
@@ -33,9 +39,7 @@ final class PhonePlaybackHistory {
         var titles = defaults.dictionary(forKey: Self.lastDiscTitlesKey) as? [String: String] ?? [:]
         let key = url.standardizedFileURL.path
         titles[key] = title
-        if titles.count > Self.maxResumeCount, let first = titles.keys.first(where: { $0 != key }) {
-            titles.removeValue(forKey: first)
-        }
+        if title != nil { evictOldest(from: &titles, using: key, orderKey: Self.discTitleOrderKey) }
         defaults.set(titles, forKey: Self.lastDiscTitlesKey)
     }
 
@@ -54,12 +58,7 @@ final class PhonePlaybackHistory {
             positions.removeValue(forKey: path)
         } else {
             positions[path] = seconds
-            if positions.count > Self.maxResumeCount {
-                let overflow = positions.count - Self.maxResumeCount
-                for key in positions.keys.prefix(overflow) where key != path {
-                    positions.removeValue(forKey: key)
-                }
-            }
+            evictOldest(from: &positions, using: path, orderKey: Self.resumeOrderKey)
         }
         defaults.set(positions, forKey: Self.resumePositionsKey)
     }
@@ -74,6 +73,13 @@ final class PhonePlaybackHistory {
         guard title == nil else { return nil }
         let legacy = defaults.double(forKey: Self.legacyResumePrefix + url.path)
         return legacy > 0 ? legacy : nil
+    }
+
+    private func evictOldest<Value>(from store: inout [String: Value], using key: String, orderKey: String) {
+        let (order, evicted) = RecencyList.touch(
+            key, order: defaults.stringArray(forKey: orderKey) ?? [], existing: store.keys, limit: Self.maxResumeCount)
+        for old in evicted { store.removeValue(forKey: old) }
+        defaults.set(order, forKey: orderKey)
     }
 
     private func resumeKey(for url: URL, title: String?) -> String {

@@ -2081,7 +2081,7 @@ struct PhoneTransport: View {
 
     private func transport(large: Bool) -> some View {
         let playing = session.airPlay.isActive ? session.airPlay.isPlaying : player.isPlayingOrResuming
-        let finished = !session.airPlay.isActive && player.state == .finished
+        let finished = session.airPlay.isActive ? session.airPlay.isFinished : player.state == .finished
         return PlaybackTransportControls(
             isPlaying: playing,
             isFinished: finished,

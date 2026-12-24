@@ -478,6 +478,7 @@ class PlayerViewModel {
     func loadVideo() async {
         do {
             try await player.load(url: url)
+            updateLooping()
             applyProcessingProfile()
             rebaselineEdits()
             NowPlayingManager.shared.update(from: self)
@@ -494,6 +495,11 @@ class PlayerViewModel {
     var controlsClearance: CGFloat = 0
     /// True while the next item loads: this player keeps its last picture on screen, without controls.
     var isHandingOver = false
+
+    /// Repeat One loops in the engine, as does Repeat All with a single item. Loading a file or title clears it.
+    func updateLooping() {
+        player.isLooping = playlist?.loopsCurrentItem ?? false
+    }
 
     /// Previous restarts the item once it is a few seconds in, as music players do.
     func previousItem() {
@@ -548,6 +554,7 @@ class PlayerViewModel {
         guard !didCleanup else { return }
         do {
             try await player.load(url: url, titleID: id)
+            updateLooping()
             if !didCleanup, let resume, resume < duration {
                 await player.seek(to: resume)
             }
@@ -556,6 +563,7 @@ class PlayerViewModel {
             guard !didCleanup else { return }
             do {
                 try await player.load(url: url, titleID: previous)
+                updateLooping()
                 if !didCleanup { await player.seek(to: position) }
             } catch {
                 print("PlayerViewModel: Failed to restore disc title: \(error.localizedDescription)")

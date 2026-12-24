@@ -26,7 +26,7 @@ public:
   Disc(const Disc &) = delete;
   Disc &operator=(const Disc &) = delete;
 
-  // IFO bytes for a titleset (0 = VIDEO_TS.IFO). Empty when absent.
+  // IFO bytes for a titleset (0 = VIDEO_TS.IFO). Empty when absent or unreadable.
   const std::vector<uint8_t> &ifo(int vts);
   bool readMenuSector(int vts, uint32_t sector, uint8_t *outSector);
   uint32_t menuSectorCount(int vts);

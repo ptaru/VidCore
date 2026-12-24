@@ -15,7 +15,8 @@ extension MKVDemuxSession {
         var cursor = firstClusterOffset
         while cursor < segmentEnd {
             if isAborted { throw MKVDemuxError.interrupted }
-            guard let element = try? Self.readElementHeader(file, at: cursor) else { break }
+            // A failed read throws rather than leaving a partial index to be cached.
+            guard let element = try Self.elementHeaderIfValid(file, at: cursor) else { break }
             guard element.id == ID.cluster else {
                 guard let size = element.size else { break }
                 cursor = element.dataStart + size
@@ -25,7 +26,8 @@ extension MKVDemuxSession {
 
             // Cluster timestamp and the first blocks, from one direct read.
             let count = Int(min(Int64(probeBytes), (end ?? segmentEnd) - element.dataStart))
-            guard count > 0, let probe = try? file.readUncached(at: element.dataStart, count: count) else { break }
+            guard count > 0 else { break }
+            let probe = try file.readUncached(at: element.dataStart, count: count)
             var reader = EBMLDataReader(data: probe)
             var timestamp: Int64?
             var keyframes: [Int: Int64] = [:]
@@ -34,11 +36,11 @@ extension MKVDemuxSession {
                       !EBMLIsUnknownSizedElement(value: size.value, length: size.length) else { break }
                 let start = reader.offset
                 if id.rawID == ID.clusterTimestamp, start + Int(size.value) <= probe.count, size.value <= 8 {
-                    timestamp = Int64(clamping: probe[start..<(start + Int(size.value))].reduce(UInt64(0)) { $0 << 8 | UInt64($1) })
+                    timestamp = Self.clamped(Int64(clamping: probe[start..<(start + Int(size.value))].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }))
                 } else if id.rawID == ID.simpleBlock, let timestamp,
                           let block = Self.blockKey(probe, at: start), video.contains(block.track),
                           block.flags & 0x80 != 0, keyframes[block.track] == nil {
-                    keyframes[block.track] = (timestamp &+ block.relative) &* timestampScale
+                    keyframes[block.track] = Self.nanoseconds(timestamp + block.relative, scale: timestampScale)
                 } else if ID.topLevel.contains(id.rawID) {
                     break
                 }
@@ -46,7 +48,7 @@ extension MKVDemuxSession {
                 reader.seek(to: start + Int(size.value))
             }
             if let timestamp {
-                let time = timestamp &* timestampScale
+                let time = Self.nanoseconds(timestamp, scale: timestampScale)
                 allClusters.append((time, cursor))
                 for track in audio { result[track, default: []].append((time, cursor)) }
                 for (track, keyTime) in keyframes { result[track, default: []].append((keyTime, cursor)) }
@@ -104,7 +106,7 @@ extension MKVDemuxSession {
         // Interpolate by time (roughly linear in bytes); stop once the next Cluster is past target, since its
         // size locates it.
         var best = first
-        var upper = (offset: segmentEnd, time: max(durationNanoseconds.map { first.time + $0 } ?? 0, nanoseconds + 1))
+        var upper = (offset: segmentEnd, time: max(durationNanoseconds.map { first.time + Self.clamped($0) } ?? 0, nanoseconds + 1))
         for _ in 0..<32 {
             if isAborted { throw MKVDemuxError.interrupted }
             if let end = best.end, end < upper.offset, let next = clusterHeader(at: end) {
@@ -176,7 +178,7 @@ extension MKVDemuxSession {
               reader.offset + Int(size.value) <= probe.count else { return nil }
         let start = probe.startIndex + reader.offset
         let value = probe[start..<(start + Int(size.value))].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
-        return Int64(clamping: value) &* timestampScale
+        return Self.nanoseconds(Int64(clamping: value), scale: timestampScale)
     }
 
     /// The offset of the level-1 element ending an unknown-sized Cluster.
@@ -184,7 +186,7 @@ extension MKVDemuxSession {
         var cursor = start
         while cursor < segmentEnd {
             if isAborted { throw MKVDemuxError.interrupted }
-            guard let child = try? Self.readElementHeader(file, at: cursor) else { return segmentEnd }
+            guard let child = try Self.elementHeaderIfValid(file, at: cursor) else { return segmentEnd }
             if ID.topLevel.contains(child.id) { return cursor }
             guard let size = child.size else { return segmentEnd }
             cursor = child.dataStart + size

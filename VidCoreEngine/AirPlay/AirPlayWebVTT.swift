@@ -70,7 +70,10 @@ enum AirPlayWebVTT {
     static func segment(cues: [Cue], start: Double, end: Double) -> Data {
         // Cues are on the media timeline, which X-TIMESTAMP-MAP maps to the fMP4 segments'.
         var lines = ["WEBVTT", "X-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000", ""]
-        for cue in cues where cue.start < end && cue.end > start && cue.end > 0 {
+        let shown = cues.filter { $0.start < end && $0.end > start && $0.end > 0 }
+        // The header needs its blank line even with no cues, or receivers read it as a broken cue.
+        if shown.isEmpty { lines.append("") }
+        for cue in shown {
             lines.append("\(timestamp(max(0, cue.start))) --> \(timestamp(cue.end))" + (cue.isTop ? " line:0" : ""))
             lines.append(cue.text)
             lines.append("")

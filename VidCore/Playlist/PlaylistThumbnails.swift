@@ -139,9 +139,12 @@ extension PlaylistThumbnails {
 }
 
 enum PlaylistFormat {
+    /// Durations come from playlist files and saved state; keeps the integer conversion in range.
+    private static func bounded(_ seconds: Double) -> Double { seconds.isFinite ? min(max(seconds, 0), 1e9) : 0 }
+
     /// `43:12` or `1:02:05`.
     static func time(_ seconds: Double) -> String {
-        let total = Int(max(seconds, 0).rounded())
+        let total = Int(bounded(seconds).rounded())
         let hours = total / 3600, minutes = total / 60 % 60, secs = total % 60
         return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, secs) : String(format: "%d:%02d", minutes, secs)
     }
@@ -151,7 +154,7 @@ enum PlaylistFormat {
         let formatter = DateComponentsFormatter()
         formatter.allowedUnits = seconds >= 3600 ? [.hour, .minute] : [.minute]
         formatter.unitsStyle = .short
-        return formatter.string(from: max(seconds, 60)) ?? ""
+        return formatter.string(from: max(bounded(seconds), 60)) ?? ""
     }
 }
 

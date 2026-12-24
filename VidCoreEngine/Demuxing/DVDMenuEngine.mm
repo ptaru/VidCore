@@ -144,7 +144,7 @@ bool Engine::machineStep() {
         e.pci = pci;
         e.dsi = dsi;
         queue_.push_back(e);
-        vobuRemaining_ = dsi.vobuEa;
+        vobuRemaining_ = std::min(dsi.vobuEa, cell->lastSector - sector_);
         ++sector_;
         atVobuStart_ = vobuRemaining_ == 0;
         return true;
@@ -417,11 +417,12 @@ void Engine::endOfCell() {
     if (failed_)
       return;
   }
-  if (!cellStillConsumed_ && cell->stillTime > 0 && cell->stillTime < 255) {
+  if (!cellStillConsumed_ && cell->stillTime > 0) {
     cellStillConsumed_ = true;
     Event e;
     e.kind = EventKind::Still;
-    e.stillSeconds = cell->stillTime;
+    e.infiniteStill = cell->stillTime == 255; // Held until the viewer acts.
+    e.stillSeconds = e.infiniteStill ? 0 : cell->stillTime;
     queue_.push_back(e);
     mode_ = Mode::AtCellStill;
     return;
@@ -449,11 +450,12 @@ void Engine::endOfCell() {
 
 void Engine::endOfPgc() {
   if (!postRun_) {
-    if (!pgcStillConsumed_ && pgc_.stillTime > 0 && pgc_.stillTime < 255) {
+    if (!pgcStillConsumed_ && pgc_.stillTime > 0) {
       pgcStillConsumed_ = true;
       Event e;
       e.kind = EventKind::Still;
-      e.stillSeconds = pgc_.stillTime;
+      e.infiniteStill = pgc_.stillTime == 255;
+      e.stillSeconds = e.infiniteStill ? 0 : pgc_.stillTime;
       queue_.push_back(e);
       mode_ = Mode::AtPgcStill;
       return;

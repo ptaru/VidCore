@@ -30,8 +30,15 @@ enum ScreenshotService {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let selected = accessory.selectedFormat
         selected.saveAsPreferred(forHDR: screenshot.isHDR)
-        guard let data = encode(screenshot, as: selected) else { return }
-        try? data.write(to: url, options: .atomic)
+        do {
+            guard let data = encode(screenshot, as: selected) else { throw CocoaError(.fileWriteUnknown) }
+            try data.write(to: url, options: .atomic)
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "The Screenshot Couldn’t Be Saved"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
     }
 
     @MainActor

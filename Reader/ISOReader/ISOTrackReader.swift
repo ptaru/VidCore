@@ -207,8 +207,9 @@ final class ISOTrackReader: NSObject, METrackReader, SampleCursorTrack, @uncheck
                             wrapped = extradata
                         }
                         var eac3Entry: Data?
-                        if model.codec == "A_EAC3", let dec3 = extradata, let rate = model.sampleRate, rate > 0 {
-                            eac3Entry = EAC3.isoSampleEntry(dec3Payload: dec3, sampleRate: Int(rate.rounded()))
+                        if model.codec == "A_EAC3", let dec3 = extradata, let rate = model.sampleRate,
+                            let wholeRate = Int(exactly: rate.rounded()) {
+                            eac3Entry = EAC3.isoSampleEntry(dec3Payload: dec3, sampleRate: wholeRate)
                         }
                         description = try MediaCodecFormatBuilder.makeAudioFormatDescription(
                             from: .init(

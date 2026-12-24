@@ -120,6 +120,21 @@ extension ReaderTests {
         XCTAssertEqual(synthesized, cookie)
     }
 
+    func testImplausibleSampleRatesCountAsMissing() throws {
+        func element(_ id: [UInt8], _ data: Data) -> Data { Data(id) + Data([0x80 | UInt8(data.count)]) + data }
+        for rate in [1e300, 1e-300, Double(Int64.max), .infinity, .nan] {
+            let bits = withUnsafeBytes(of: rate.bitPattern.bigEndian) { Data($0) }
+            let audio = element([0xb5], bits) + element([0x78, 0xb5], bits)
+            let entry = element([0xd7], Data([1])) + element([0x83], Data([2]))
+                + element([0x86], Data("A_AAC".utf8)) + element([0xe1], audio)
+            let track = try XCTUnwrap(EBMLTrackParser().parseTracks(data: element([0xae], entry)).first)
+            XCTAssertNil(track.sampleRate)
+            XCTAssertNil(track.samplingFrequency)
+        }
+        XCTAssertNotNil(AACAudioSpecificConfigParser.synthesize(
+            codecName: "A_AAC", sampleRateValue: 1e300, channelsValue: 2))
+    }
+
     func testSegmentDurationUsesTimestampScaleInEitherOrder() async throws {
         func element(_ id: [UInt8], _ data: Data) -> Data {
             Data(id) + Data([0x80 | UInt8(data.count)]) + data

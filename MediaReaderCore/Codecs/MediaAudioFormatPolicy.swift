@@ -232,7 +232,9 @@ public enum MediaAudioFormatPolicy {
         let medianDelta = deltas[deltas.count / 2]
         guard medianDelta > 0 else { return nil }
 
-        let estimated = Int((medianDelta * sampleRate).rounded())
+        let samplesPerDelta = (medianDelta * sampleRate).rounded()
+        guard samplesPerDelta < 65_536 else { return nil }
+        let estimated = Int(samplesPerDelta)
         let valid = [256, 512, 768, 1536]
         guard let snapped = valid.min(by: { abs($0 - estimated) < abs($1 - estimated) }) else { return nil }
         let tolerance = max(16, snapped / 8)

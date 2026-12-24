@@ -789,6 +789,9 @@ struct EBMLTrackParser {
         return out
     }
 
+    /// Rates that convert to integers safely everywhere; anything else counts as not written.
+    private static let plausibleSampleRates = 1...Double(Int32.max)
+
     private func parseAudio(data: Data) throws -> (sampleRate: Double?, outputSampleRate: Double?, channels: UInt32?, bitDepth: UInt32?) {
         var reader = Reader(data: data)
         var sampleRate: Double?
@@ -806,10 +809,10 @@ struct EBMLTrackParser {
             switch idVINT.rawID {
             case ID.samplingFreq.rawValue:
                 let parsed = try reader.readFloat(size: size)
-                sampleRate = (parsed.isFinite && parsed > 0) ? parsed : nil
+                sampleRate = Self.plausibleSampleRates.contains(parsed) ? parsed : nil
             case ID.outputSamplingFreq.rawValue:
                 let parsed = try reader.readFloat(size: size)
-                outputSampleRate = (parsed.isFinite && parsed > 0) ? parsed : nil
+                outputSampleRate = Self.plausibleSampleRates.contains(parsed) ? parsed : nil
             case ID.channels.rawValue:
                 channels = try checkedUInt32(from: reader.readUInt(size: size), context: "Audio channels")
             case ID.bitDepth.rawValue:

@@ -215,6 +215,25 @@ final class AirPlayController {
 
     func play() {
         guard isActive, !awaitsNextItem else { return }
+        if isFinished || isAtEnd(avPlayer.currentTime().seconds),
+           let start = viewModel?.player.playbackRange.lowerBound {
+            // AVPlayer stays at the end when told to play there; start again, as local playback does.
+            Task {
+                await seek(to: start)
+                guard isActive, !awaitsNextItem else { return }
+                startPlaying()
+            }
+            return
+        }
+        startPlaying()
+    }
+
+    private func isAtEnd(_ streamSeconds: Double) -> Bool {
+        guard let duration = avPlayer.currentItem?.duration.seconds, duration.isFinite, duration > 0 else { return false }
+        return streamSeconds >= duration - 0.1
+    }
+
+    private func startPlaying() {
         avPlayer.play()
         if let rate = viewModel?.playbackRate, rate != 1.0 {
             avPlayer.rate = Float(rate)
@@ -238,8 +257,9 @@ final class AirPlayController {
 
     func seek(to absoluteSeconds: Double) async {
         guard isActive, !awaitsNextItem else { return }
-        isFinished = false
         let rel = max(0, absoluteSeconds - (active?.origin ?? 0))
+        // Seeking a finished cast to its end again plays nothing, so no new end would be reported.
+        isFinished = isFinished && isAtEnd(rel)
         let target = CMTime(seconds: rel, preferredTimescale: 600)
         await avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = absoluteSeconds

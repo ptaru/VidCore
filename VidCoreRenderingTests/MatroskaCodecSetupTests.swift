@@ -17,6 +17,18 @@ final class MatroskaCodecSetupTests: XCTestCase {
             codecID: "A_AAC", samplingFrequency: nil, outputSamplingFrequency: nil, channels: 2))
     }
 
+    /// Both subtitle tracks are flagged default; the first is the file's main one.
+    func testFirstOfSeveralDefaultTracksIsSelected() throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "hevc-srt", withExtension: "mkv"))
+        let demuxers: [any MediaDemuxing] = [
+            try MKVDemuxer(url: url, videoStreamIndex: -1),
+            try FFmpegDemuxer(url: url, videoStreamIndex: -1, titleID: nil),
+        ]
+        for demuxer in demuxers {
+            XCTAssertEqual(demuxer.getSubtitleTracks()?.map(\.isDefault), [true, false], "\(type(of: demuxer))")
+        }
+    }
+
     func testTTAHeaderNeedsADuration() {
         let header = MatroskaCodecSetup.ttaHeader(channels: 2, bitDepth: 16, sampleRate: 44100, durationNanoseconds: 1_000_000_000)
         XCTAssertEqual(header, Data("TTA1".utf8) + Data([1, 0, 2, 0, 16, 0, 0x44, 0xAC, 0, 0, 0x44, 0xAC, 0, 0, 0, 0, 0, 0]))

@@ -370,6 +370,20 @@ final class MusicSessionObservation {
 }
 
 extension SystemAudioRenderer {
+    /// Takes the unused sample renderer off the clock before the music engine plays. While it is attached,
+    /// every clock change restarts the session's AirPlay stream, which can then stay silent.
+    func removeIdleRenderer() async {
+        guard let renderer, !isRendererRemoved else { return }
+        if await synchronizer.removeRenderer(renderer, at: .invalid) { isRendererRemoved = true }
+    }
+
+    /// Puts the renderer back on the clock before anything is queued on it.
+    func restoreIdleRenderer() {
+        guard let renderer, isRendererRemoved else { return }
+        isRendererRemoved = false
+        synchronizer.addRenderer(renderer)
+    }
+
     /// Chooses music engine for this timeline; failed start falls back to PCM until next flush.
     func scheduleMusic(_ pairs: [(AVAudioPCMBuffer, AVAudioPCMBuffer?, Double)], canStart: Bool) -> Bool {
         guard !vocals.engineUnavailable, let format = pairs.first?.0.format else { return false }

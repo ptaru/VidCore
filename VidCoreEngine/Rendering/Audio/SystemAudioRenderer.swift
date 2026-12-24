@@ -52,6 +52,10 @@ public actor SystemAudioRenderer: AudioRendering {
     private var replaySamples: [AudioSample] = []
     private var spatialTimeline = 0
     let renderer: AVSampleBufferAudioRenderer?
+    #if os(iOS)
+    /// Whether `renderer` is off the clock because the music engine plays instead.
+    var isRendererRemoved = false
+    #endif
     public nonisolated let isEnabled: Bool
     private nonisolated(unsafe) let observers: [NSObjectProtocol]
     private nonisolated let automaticFlushCount = OSAllocatedUnfairLock(initialState: 0)
@@ -332,7 +336,13 @@ public actor SystemAudioRenderer: AudioRendering {
             guard generation == flushGeneration, !Task.isCancelled else { return }
         }
         #if os(iOS)
-        if scheduleMusic(frames, canStart: lastEnqueuedEndTime == nil && pendingBuffer == nil) { return }
+        let canStart = lastEnqueuedEndTime == nil && pendingBuffer == nil
+        if canStart, !vocals.engineUnavailable {
+            let generation = flushGeneration
+            await removeIdleRenderer()
+            guard generation == flushGeneration, !Task.isCancelled else { return }
+        }
+        if scheduleMusic(frames, canStart: canStart) { return }
         for (backing, voice, pts) in frames {
             if let voice { vocals.combine(voice, into: backing) }
             _enqueue(backing, pts: pts, volume: vocals.master)
@@ -352,6 +362,9 @@ public actor SystemAudioRenderer: AudioRendering {
     }
 
     private func enqueueDirect(_ buffer: AVAudioPCMBuffer, pts: Double, voice: AVAudioPCMBuffer? = nil) {
+        #if os(iOS)
+        restoreIdleRenderer()
+        #endif
         let renderBuffer = makeSystemRenderBuffer(buffer)
         let vocalBuffer = voice.map(makeSystemRenderBuffer)
         if needsFadeIn {
@@ -680,6 +693,9 @@ public actor SystemAudioRenderer: AudioRendering {
             await pending.value
             guard generation == flushGeneration, !Task.isCancelled else { return true }
         }
+        #if os(iOS)
+        restoreIdleRenderer()
+        #endif
         guard let renderer else { return false }
         flushPendingIfNeeded()
         let samples = packets.compactMap { format.makeSampleBuffer($0) }
@@ -774,6 +790,9 @@ public actor SystemAudioRenderer: AudioRendering {
             guard generation == flushGeneration, !Task.isCancelled, !waitsInterrupted else { return true }
             guard await waitUntilReady() else { return true }
         }
+        #if os(iOS)
+        restoreIdleRenderer()
+        #endif
         guard let renderer, let sample = packet.sample(format) else { return false }
         flushPendingIfNeeded()
         if spatialLayout == nil {

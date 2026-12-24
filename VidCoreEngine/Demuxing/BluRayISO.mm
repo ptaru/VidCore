@@ -274,7 +274,9 @@ void collectLanguages(const BLURAY_STREAM_INFO *streams, uint8_t count,
   }
 
   int n = bd_read(_bd, buffer, toRead);
-  if (n <= 0)
+  if (n < 0)
+    return AVERROR(EIO);
+  if (n == 0)
     return AVERROR_EOF;
 
   if (activeClip) {
@@ -302,7 +304,9 @@ void collectLanguages(const BLURAY_STREAM_INFO *streams, uint8_t count,
   if (!_bd)
     return NO;
   double clamped = std::max(0.0, std::min(seconds, self.selectedTitle.duration));
-  uint64_t ticks = static_cast<uint64_t>(std::llround(clamped * kBDTimeBase));
+  // libbluray ignores a seek to the title's end or beyond, so stop one of its 45 kHz ticks short.
+  int64_t last = std::llround(self.selectedTitle.duration * kBDTimeBase) - 2;
+  uint64_t ticks = static_cast<uint64_t>(std::max<int64_t>(0, std::min<int64_t>(std::llround(clamped * kBDTimeBase), last)));
   int64_t res = bd_seek_time(_bd, ticks);
   _virtualSpans.clear();
   _virtualPos = virtualPos;

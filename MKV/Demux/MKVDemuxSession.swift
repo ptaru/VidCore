@@ -11,6 +11,14 @@ public enum MKVDemuxError: Error, Sendable {
     case unsupported(String)
     case io(Int32)
     case interrupted
+
+    /// The file could not be read, as opposed to holding bad data.
+    var isReadFailure: Bool {
+        switch self {
+        case .io, .interrupted: true
+        default: false
+        }
+    }
 }
 
 public struct MKVDemuxTrack: Sendable {
@@ -338,8 +346,8 @@ public final class MKVDemuxSession: @unchecked Sendable {
                 sampleRate: descriptor.sampleRate, samplingFrequency: descriptor.samplingFrequency,
                 outputSamplingFrequency: descriptor.outputSamplingFrequency,
                 channels: descriptor.channels, bitDepth: descriptor.audioBitDepth,
-                codecDelayNanoseconds: descriptor.codecDelaySeconds.map { Int64(($0 * 1e9).rounded()) },
-                seekPreRollNanoseconds: descriptor.seekPreRollSeconds.map { Int64(($0 * 1e9).rounded()) },
+                codecDelayNanoseconds: descriptor.codecDelaySeconds.map { Int64(min(($0 * 1e9).rounded(), Double(Self.timestampLimit))) },
+                seekPreRollNanoseconds: descriptor.seekPreRollSeconds.map { Int64(min(($0 * 1e9).rounded(), Double(Self.timestampLimit))) },
                 videoMetadata: metadata)
         }
         subtitleTracks = Set(descriptors.filter { $0.trackType == .subtitle }.map(\.trackNumber))
@@ -431,7 +439,8 @@ public final class MKVDemuxSession: @unchecked Sendable {
     /// Seeks to the latest keyframe at/before `nanoseconds` (see `refinedKeyframe`) and skips frames until
     /// it; returns its time.
     @discardableResult
-    public func seek(toNanoseconds nanoseconds: Int64, track: Int) throws -> Int64 {
+    public func seek(toNanoseconds target: Int64, track: Int) throws -> Int64 {
+        let nanoseconds = Self.clamped(target)
         var landing: (time: Int64, cluster: Int64)
         var skipsToKeyframe = true
         // Without Cues, bisect byte position instead of scanning every Cluster: a full scan can outlast the viewer on a network share.
@@ -517,12 +526,8 @@ public final class MKVDemuxSession: @unchecked Sendable {
     func readNextBlock() throws -> Bool {
         while position < segmentEnd {
             if isAborted { throw MKVDemuxError.interrupted }
-            let element: ElementHeader
-            do {
-                element = try Self.readElementHeader(file, at: position)
-            } catch {
-                return false // A truncated tail ends the stream.
-            }
+            // A truncated tail ends the stream; a failed or interrupted read must not look like one.
+            guard let element = try Self.elementHeaderIfValid(file, at: position) else { return false }
 
             if let end = clusterEnd {
                 let leavesCluster = position >= end || (clusterUnknownSize && ID.topLevel.contains(element.id))
@@ -537,7 +542,7 @@ public final class MKVDemuxSession: @unchecked Sendable {
                 guard next <= file.size else { return false } // A truncated tail ends the stream.
                 switch element.id {
                 case ID.clusterTimestamp:
-                    clusterTimestamp = Int64(clamping: try file.readUInt(at: element.dataStart, count: Int(size)))
+                    clusterTimestamp = Self.clamped(Int64(clamping: try file.readUInt(at: element.dataStart, count: Int(size))))
                 case ID.simpleBlock:
                     position = next
                     if try queueBlock(at: element.dataStart, size: size, duration: nil, keyframe: nil) { return true }
@@ -647,9 +652,9 @@ public final class MKVDemuxSession: @unchecked Sendable {
         let payloadEnd = start + size
         let sizes = try Self.laceSizes(&reader, lacing: lacing, total: Int(size))
         var offset = start + Int64(reader.offset)
-        let timestamp = (clusterTimestamp &+ relative) &* timestampScale
+        let timestamp = Self.nanoseconds(clusterTimestamp + relative, scale: timestampScale)
         if isKeyframe, videoTracks.contains(track) { recordKeyframe(track: track, time: timestamp, cluster: clusterOffset) }
-        let blockDuration = duration.map { $0 &* timestampScale }
+        let blockDuration = duration.map { Self.nanoseconds($0, scale: timestampScale) }
         let defaultDuration = defaultDurations[track]
         let prefix = prefixes[track]
         let laced = sizes.count > 1
@@ -657,7 +662,9 @@ public final class MKVDemuxSession: @unchecked Sendable {
             guard frameSize >= 0, offset + Int64(frameSize) <= payloadEnd else {
                 throw MKVDemuxError.invalidData("Lace overruns its block")
             }
-            let frameTime: Int64? = index == 0 ? timestamp : defaultDuration.map { timestamp + Int64(index) * $0 }
+            let frameTime: Int64? = index == 0 ? timestamp : defaultDuration.map {
+                Self.clamped(timestamp + Self.nanoseconds(Int64(index), scale: $0))
+            }
             let frameDuration: Int64? = laced
                 ? (blockDuration.map { $0 / Int64(sizes.count) } ?? defaultDuration)
                 : (blockDuration ?? defaultDuration)
@@ -767,6 +774,29 @@ public final class MKVDemuxSession: @unchecked Sendable {
         return ElementHeader(id: id.rawID, size: unknown ? nil : size.value, dataStart: offset + Int64(reader.offset))
     }
 
+    /// Nil when the bytes there are not an element header; a failed or interrupted read throws.
+    static func elementHeaderIfValid(_ file: MKVDemuxFile, at offset: Int64) throws -> ElementHeader? {
+        do {
+            return try readElementHeader(file, at: offset)
+        } catch let error as MKVDemuxError where error.isReadFailure {
+            throw error
+        } catch {
+            return nil
+        }
+    }
+
+    /// Timestamps stay within ±this, so differences and small sums of any two cannot overflow.
+    static let timestampLimit = Int64.max / 4
+
+    /// `ticks` in nanoseconds, held within `timestampLimit`.
+    static func nanoseconds(_ ticks: Int64, scale: Int64) -> Int64 {
+        let (value, overflow) = ticks.multipliedReportingOverflow(by: scale)
+        if overflow { return ticks < 0 ? -timestampLimit : timestampLimit }
+        return clamped(value)
+    }
+
+    static func clamped(_ nanoseconds: Int64) -> Int64 { min(max(nanoseconds, -timestampLimit), timestampLimit) }
+
     struct Child {
         let id: Int64
         let range: Range<Int>
@@ -857,7 +887,7 @@ public final class MKVDemuxSession: @unchecked Sendable {
                 }
                 guard let time, time <= UInt64(Int64.max / scale) else { return }
                 for (track, cluster) in positions {
-                    result[track, default: []].append((Int64(time) * scale, cluster))
+                    result[track, default: []].append((clamped(Int64(time) * scale), cluster))
                 }
             }
         }

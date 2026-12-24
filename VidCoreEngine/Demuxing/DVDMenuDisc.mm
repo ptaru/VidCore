@@ -472,7 +472,11 @@ const std::vector<uint8_t> &Disc::ifo(int vts) {
   else
     snprintf(name, sizeof(name), "VTS_%02d_0.IFO", vts);
   std::vector<uint8_t> bytes;
-  impl_->volume->readFile(name, bytes);
+  // Not cached, so that a read that failed once can succeed later.
+  if (!impl_->volume->readFile(name, bytes)) {
+    static const std::vector<uint8_t> empty;
+    return empty;
+  }
   return impl_->ifoCache.emplace(vts, std::move(bytes)).first->second;
 }
 

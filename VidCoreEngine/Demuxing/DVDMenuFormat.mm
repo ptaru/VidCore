@@ -228,6 +228,10 @@ int buttonNumberInDirection(const HighlightInfo &hli, int currentNumber, Directi
 
 namespace {
 
+// Far above what discs use. The tables can point many entries at the same bytes, so the file's size is no limit.
+constexpr int kMaxCommandsPerPgc = 1024;
+constexpr int kMaxMenuPgcs = 8192;
+
 std::optional<Pgc> parsePgcSpan(const uint8_t *ifo, size_t length, size_t offset) {
   if (!rangeIn(ifo, length, offset, 0xEC))
     return std::nullopt;
@@ -259,6 +263,8 @@ std::optional<Pgc> parsePgcSpan(const uint8_t *ifo, size_t length, size_t offset
     int nrPre = read16BE(ct + 0);
     int nrPost = read16BE(ct + 2);
     int nrCellCmds = read16BE(ct + 4);
+    if (nrPre + nrPost + nrCellCmds > kMaxCommandsPerPgc)
+      return std::nullopt;
     auto readCommands = [&](int count, size_t at, std::vector<NavCommand> &dst) -> bool {
       if (!rangeIn(ifo, length, offset + cmdOff + at, size_t(count) * 8))
         return false;
@@ -322,6 +328,7 @@ std::vector<Pgc> parseMenuUt(const std::vector<uint8_t> &ifo, size_t pointerOffs
   const uint8_t *base = ifo.data();
   int nrLu = read16BE(base + table);
   int nextNumber = 1;
+  int examined = 0;
   for (int lu = 0; lu < nrLu; ++lu) {
     size_t entry = table + 8 + size_t(lu) * 8;
     if (!rangeIn(base, ifo.size(), entry, 8))
@@ -331,6 +338,8 @@ std::vector<Pgc> parseMenuUt(const std::vector<uint8_t> &ifo, size_t pointerOffs
       continue;
     int nrPgc = read16BE(base + luBase);
     for (int i = 0; i < nrPgc; ++i) {
+      if (++examined > kMaxMenuPgcs)
+        return result;
       size_t e = luBase + 8 + size_t(i) * 8;
       if (!rangeIn(base, ifo.size(), e, 8))
         break;

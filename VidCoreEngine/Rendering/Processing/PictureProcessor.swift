@@ -427,8 +427,11 @@ final class PictureProcessor: @unchecked Sendable {
                 failOffline("The shader \(hook.info.name) could not allocate its \(size.x)×\(size.y) picture.")
                 break
             }
-            guard encodeHook(hook, input: current, output: output, luma: planes[0], drawnSize: input.drawnSize,
-                             transfer: transfer, frameTimer: frameTimer, into: commandBuffer) else {
+            let result = encodeHook(
+                hook, input: current, output: output, luma: planes[0], drawnSize: input.drawnSize,
+                transfer: transfer, frameTimer: frameTimer, into: commandBuffer)
+            if result == .skipped { continue }
+            guard result == .encoded else {
                 failOffline("The shader \(hook.info.name) could not be encoded.")
                 break
             }
@@ -460,8 +463,11 @@ final class PictureProcessor: @unchecked Sendable {
                 failOffline("The shader \(hook.info.name) could not allocate its \(currentSize.x)×\(currentSize.y) picture.")
                 break
             }
-            guard encodeHook(hook, input: current, output: output, luma: planes[0], drawnSize: input.drawnSize,
-                             transfer: transfer, frameTimer: frameTimer, into: commandBuffer) else {
+            let result = encodeHook(
+                hook, input: current, output: output, luma: planes[0], drawnSize: input.drawnSize,
+                transfer: transfer, frameTimer: frameTimer, into: commandBuffer)
+            if result == .skipped { continue }
+            guard result == .encoded else {
                 failOffline("The shader \(hook.info.name) could not be encoded.")
                 break
             }

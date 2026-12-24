@@ -142,7 +142,11 @@ enum AirPlayPlaylistBuilder {
         return attributes
     }
 
+    /// A quoted string can't hold a double quote or line break, and the playlist no control characters.
     private static func quoted(_ value: String) -> String {
-        "\"\(value.replacingOccurrences(of: "\"", with: "'"))\""
+        let text = value.replacingOccurrences(of: "\"", with: "'")
+            .components(separatedBy: CharacterSet.controlCharacters.union(.newlines))
+            .filter { !$0.isEmpty }.joined(separator: " ")
+        return "\"\(text)\""
     }
 }

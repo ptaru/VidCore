@@ -1,9 +1,13 @@
 // Clean-room DVD menu tests: synthetic IFO/NAV bytes from published DVD-Video docs; no disc fixtures exist.
 #import <XCTest/XCTest.h>
 
+#import "../VidCoreEngine/Demuxing/BluRayISO.h"
 #import "../VidCoreEngine/Demuxing/DVDMenuEngine.h"
 #import "../VidCoreEngine/Demuxing/DVDMenuFormat.h"
+#import "../VidCoreEngine/Demuxing/DVDMenuDisc.h"
 #import "../VidCoreEngine/Demuxing/DVDNavigation.h"
+#import "../VidCoreEngine/Demuxing/DVDVideo.h"
+#import "../VidCoreEngine/Demuxing/DiscTitleDescriptor.h"
 
 #include <cstring>
 #include <string>
@@ -266,7 +270,8 @@ std::vector<uint8_t> buildVmgIfo() {
 
 std::vector<uint8_t> buildVtsIfo(const std::vector<NavCommand> &titlePre,
                                  uint32_t menuProhibitedOps = 0, uint16_t menuGoUp = 0,
-                                 uint32_t titleProhibitedOps = 0) {
+                                 uint32_t titleProhibitedOps = 0,
+                                 const std::vector<NavCommand> &titlePost = {}) {
   std::vector<uint8_t> ifo(5 * kSector, 0);
   putBytes(ifo, 0, "DVDVIDEO-VTS");
   put32(ifo, 0xC8, 1); // VTS_PTT_SRPT
@@ -281,7 +286,7 @@ std::vector<uint8_t> buildVtsIfo(const std::vector<NavCommand> &titlePre,
   put16(ifo, ptt + 12, 1);
   put16(ifo, ptt + 14, 1);
   // Title PGCI: one entry PGC for VTS title 1.
-  auto titlePgc = buildPgc(titlePre, {}, {}, {1}, {TestCell{0, 0, 0, 0, 1, 1}});
+  auto titlePgc = buildPgc(titlePre, titlePost, {}, {1}, {TestCell{0, 0, 0, 0, 1, 1}});
   put32(titlePgc, 0x08, titleProhibitedOps); // PGC_UOP_CTL
   size_t pgci = 2 * kSector;
   put16(ifo, pgci + 0, 1);
@@ -319,7 +324,8 @@ SyntheticDisc writeSyntheticDisc(const std::vector<NavCommand> &titlePre, NavCom
                                  NavCommand button2, int forceAction = 0,
                                  uint32_t selectionEndPtm = 90000,
                                  uint32_t menuProhibitedOps = 0,
-                                 uint16_t menuGoUp = 0, uint32_t titleProhibitedOps = 0) {
+                                 uint16_t menuGoUp = 0, uint32_t titleProhibitedOps = 0,
+                                 const std::vector<NavCommand> &titlePost = {}) {
   NSFileManager *fm = NSFileManager.defaultManager;
   std::string root = (NSTemporaryDirectory().UTF8String ?: "") +
       (std::string("DVDMenuTest-") + [NSUUID.UUID.UUIDString UTF8String]);
@@ -340,7 +346,7 @@ SyntheticDisc writeSyntheticDisc(const std::vector<NavCommand> &titlePre, NavCom
 
   writeBytes(buildVmgIfo(), videoTS + "/VIDEO_TS.IFO");
   writeBytes(std::vector<uint8_t>(kSector, 0), videoTS + "/VIDEO_TS.VOB");
-  writeBytes(buildVtsIfo(titlePre, menuProhibitedOps, menuGoUp, titleProhibitedOps), videoTS + "/VTS_01_0.IFO");
+  writeBytes(buildVtsIfo(titlePre, menuProhibitedOps, menuGoUp, titleProhibitedOps, titlePost), videoTS + "/VTS_01_0.IFO");
   writeBytes(menuVob, videoTS + "/VTS_01_0.VOB");
   writeBytes(std::vector<uint8_t>(kSector, 0), videoTS + "/VTS_01_1.VOB");
 
@@ -354,6 +360,189 @@ NavCommand jumpVtsTt(uint8_t title) { return cmd({0x30, 0x03, 0, 0, 0, title, 0,
 NavCommand rsmCommand() { return cmd({0x20, 0x01, 0, 0, 0, 0, 0, 0x10}); }
 NavCommand linkGoUpPgc() { return cmd({0x20, 0x01, 0, 0, 0, 0, 0, 0x0C}); }
 NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
+
+struct TitleCell {
+  uint32_t first = 0, last = 0;
+  uint8_t category = 0;
+};
+
+// A disc with one title made of `cells`, whose VOB is `vob`.
+NSURL *writeTitleDisc(const std::vector<TitleCell> &cells, const std::vector<uint8_t> &vob, uint8_t angles = 1) {
+  NSURL *root = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+      URLByAppendingPathComponent:[@"DVDTitleTest-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+  NSURL *videoTS = [root URLByAppendingPathComponent:@"VIDEO_TS" isDirectory:YES];
+  [NSFileManager.defaultManager createDirectoryAtURL:videoTS withIntermediateDirectories:YES attributes:nil error:nil];
+  auto vmg = buildVmgIfo();
+  vmg[kSector + 9] = angles;
+  std::vector<TestCell> pgcCells;
+  for (const auto &cell : cells)
+    pgcCells.push_back(TestCell{cell.first, cell.last});
+  auto pgc = buildPgc({}, {}, {}, {1}, pgcCells);
+  size_t cellOff = size_t(pgc[0xE8]) << 8 | pgc[0xE9];
+  for (size_t i = 0; i < cells.size(); ++i) {
+    pgc[cellOff + i * 24] = cells[i].category;
+    pgc[cellOff + i * 24 + 6] = 0x05; // Five seconds.
+  }
+  std::vector<uint8_t> vts(4 * kSector, 0);
+  putBytes(vts, 0, "DVDVIDEO-VTS");
+  put32(vts, 0xCC, 2); // VTS_PGCI
+  put16(vts, 2 * kSector, 1);
+  vts[2 * kSector + 8] = 0x81;
+  put32(vts, 2 * kSector + 12, 16);
+  memcpy(&vts[2 * kSector + 16], pgc.data(), pgc.size());
+  std::string base = videoTS.fileSystemRepresentation;
+  writeBytes(vmg, base + "/VIDEO_TS.IFO");
+  writeBytes(vts, base + "/VTS_01_0.IFO");
+  writeBytes(vob, base + "/VTS_01_1.VOB");
+  return root;
+}
+
+void appendNav(std::vector<uint8_t> &vob, uint32_t payloadSectors, uint16_t category = 0,
+               uint32_t unitEnd = 0, uint32_t nextUnit = 0) {
+  auto nav = buildNavSector({}, 0, 0, 1, 1, payloadSectors);
+  put16(nav, 0x427, category);
+  put32(nav, 0x429, unitEnd);
+  put32(nav, 0x42D, nextUnit);
+  vob.insert(vob.end(), nav.begin(), nav.end());
+}
+
+// The first byte of every sector the title delivers, then the status that ended it.
+std::pair<std::string, int> readTitle(DVDVideoSession *session) {
+  std::string sectors;
+  std::vector<uint8_t> buffer(kSector);
+  for (int i = 0; i < 64; ++i) {
+    int read = [session readBytes:buffer.data() maxLength:int(kSector)];
+    if (read <= 0)
+      return {sectors, read};
+    sectors += char(buffer[0]);
+  }
+  return {sectors, 0};
+}
+
+void append(std::vector<uint8_t> &v, uint64_t value, int bytes) {
+  for (int shift = (bytes - 1) * 8; shift >= 0; shift -= 8)
+    v.push_back(uint8_t(value >> shift));
+}
+
+void append(std::vector<uint8_t> &v, const std::vector<uint8_t> &other) {
+  v.insert(v.end(), other.begin(), other.end());
+}
+
+constexpr int kBluRaySeconds = 20;
+constexpr uint32_t kBluRayPackets = 32 * 100;
+
+// A Blu-ray folder with one 20-second title whose clip has a seek entry for every second.
+NSURL *writeBluRay() {
+  constexpr uint32_t start = 90000, end = start + kBluRaySeconds * 45000;
+  NSURL *root = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+      URLByAppendingPathComponent:[@"BluRayTest-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+  for (NSString *name in @[@"PLAYLIST", @"CLIPINF", @"STREAM"])
+    [NSFileManager.defaultManager
+        createDirectoryAtURL:[[root URLByAppendingPathComponent:@"BDMV"] URLByAppendingPathComponent:name]
+        withIntermediateDirectories:YES attributes:nil error:nil];
+  std::string base = std::string(root.fileSystemRepresentation) + "/BDMV/";
+
+  // MPLS: one play item with one H.264 stream, one chapter mark.
+  std::vector<uint8_t> item;
+  for (char c : std::string("00001M2TS"))
+    item.push_back(uint8_t(c));
+  append(item, 1, 2); // Connection condition.
+  append(item, 0, 1);
+  append(item, start, 4);
+  append(item, end, 4);
+  append(item, 0, 8); // User operations.
+  append(item, 0, 4); // Random access, still mode.
+  append(item, 30, 2); // Stream table.
+  append(item, 0, 2);
+  append(item, 1, 1);
+  append(item, 0, 8);
+  append(item, 0, 3);
+  append(item, 0x0901, 2);
+  append(item, 0x1011, 2);
+  append(item, 0, 6);
+  append(item, 0x0502620000ULL << 8, 6);
+  std::vector<uint8_t> list;
+  append(list, 0, 2);
+  append(list, 1, 2);
+  append(list, 0, 2);
+  append(list, item.size(), 2);
+  append(list, item);
+  std::vector<uint8_t> mpls(40, 0);
+  putBytes(mpls, 0, "MPLS0200");
+  put32(mpls, 8, 40);
+  put32(mpls, 12, uint32_t(44 + list.size()));
+  append(mpls, list.size(), 4);
+  append(mpls, list);
+  append(mpls, 16, 4);
+  append(mpls, 1, 2);
+  append(mpls, 0x0001, 2);
+  append(mpls, 0, 2);
+  append(mpls, start, 4);
+  append(mpls, 0xFFFF, 2);
+  append(mpls, 0, 4);
+  writeBytes(mpls, base + "PLAYLIST/00001.mpls");
+
+  // CLPI: one sequence, and an entry point map with one coarse entry per second.
+  std::vector<uint8_t> clpi(60, 0);
+  putBytes(clpi, 0, "HDMV0200");
+  put32(clpi, 8, 60);
+  put32(clpi, 16, 60 + 4 + 24);
+  put32(clpi, 56, kBluRayPackets);
+  append(clpi, 24, 4);
+  append(clpi, 0x0001, 2);
+  append(clpi, 0, 4);
+  append(clpi, 0x0100, 2);
+  append(clpi, 0x1001, 2);
+  append(clpi, 0, 4);
+  append(clpi, start, 4);
+  append(clpi, end, 4);
+  append(clpi, 0, 2);
+  constexpr int entries = kBluRaySeconds;
+  append(clpi, 2 + 2 + 12 + 4 + entries * 12, 4);
+  append(clpi, 1, 2);
+  append(clpi, 0x0001, 2);
+  append(clpi, 0x1011, 2);
+  append(clpi, 1ULL << 34 | uint64_t(entries) << 18 | entries, 6);
+  append(clpi, 14, 4);
+  append(clpi, 4 + entries * 8, 4);
+  auto time = [](int i) { return start + uint32_t(i) * 45000; };
+  auto packet = [](int i) { return kBluRayPackets / entries * uint32_t(i); };
+  for (int i = 0; i < entries; ++i) {
+    append(clpi, uint32_t(i) << 14 | ((time(i) >> 18) & 0x3FFE), 4);
+    append(clpi, packet(i) & ~0x1FFFFu, 4);
+  }
+  for (int i = 0; i < entries; ++i)
+    append(clpi, ((time(i) >> 8) & 0x7FF) << 17 | (packet(i) & 0x1FFFF), 4);
+  writeBytes(clpi, base + "CLIPINF/00001.clpi");
+
+  std::vector<uint8_t> stream(kBluRayPackets * 192, 0);
+  for (size_t i = 4; i < stream.size(); i += 192)
+    stream[i] = 0x47;
+  writeBytes(stream, base + "STREAM/00001.m2ts");
+
+  std::vector<uint8_t> index(40, 0);
+  putBytes(index, 0, "INDX0200");
+  put32(index, 8, 78);
+  append(index, 34, 4);
+  index.resize(78, 0);
+  append(index, 38, 4);
+  for (int i = 0; i < 2; ++i) {
+    append(index, 0x4000, 2);
+    append(index, 0, 10);
+  }
+  append(index, 1, 2);
+  append(index, 0x4000, 2);
+  append(index, 0, 10);
+  writeBytes(index, base + "index.bdmv");
+  std::vector<uint8_t> objects(40, 0);
+  putBytes(objects, 0, "MOBJ0200");
+  append(objects, 10, 4);
+  append(objects, 0, 4);
+  append(objects, 1, 2);
+  append(objects, 0x80000000, 4);
+  writeBytes(objects, base + "MovieObject.bdmv");
+  return root;
+}
 
 } // namespace
 
@@ -786,6 +975,98 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   [NSFileManager.defaultManager removeItemAtURL:disc.rootURL error:nil];
 }
 
+- (void)testMenuShownAfterATitleEndsStillTimesOut {
+  auto disc = writeSyntheticDisc({}, jumpVtsTt(1), rsmCommand(), 1, 45000, 0, 0, 0, {callSsVtsmRoot()});
+  NSError *error = nil;
+  DVDNavigation *nav = [[DVDNavigation alloc] initWithURL:disc.rootURL error:&error];
+  XCTAssertNotNil(nav, @"%@", error);
+  [nav clickAtX:55.0 / 720.0 y:25.0 / 480.0];
+  XCTAssertEqualObjects(nav.titleID, @"Title 1");
+  [nav notifyPlaybackFinished];
+  XCTAssertEqualObjects(nav.titleID, @"menu:1:0:3");
+
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.65]];
+  [nav advanceToTime:0];
+  XCTAssertNil(nav.failure);
+  XCTAssertEqualObjects(nav.titleID, @"Title 1");
+  [NSFileManager.defaultManager removeItemAtURL:disc.rootURL error:nil];
+}
+
+- (void)testAngleTitleSkipsTheOtherAnglesUnits {
+  // Sectors 0-1 and 4-5 are angle 1, 2-3 and 6-7 angle 2.
+  std::vector<uint8_t> vob;
+  for (int unit = 0; unit < 4; ++unit) {
+    appendNav(vob, 1, 0x4000, 1, unit < 2 ? 4 : 0xFFFFFFFF);
+    vob.insert(vob.end(), kSector, unit % 2 == 0 ? 'A' : 'B');
+  }
+  NSURL *root = writeTitleDisc({{0, 5, 0x50}, {2, 7, 0xD0}}, vob, 2);
+  DVDVideoSession *first = [DVDVideoSession openURL:root titleID:@"Title 1" error:nil];
+  XCTAssertNotNil(first);
+  XCTAssertEqual(readTitle(first).first, "AA");
+  DVDVideoSession *second = [DVDVideoSession openURL:root titleID:@"Title 1#2" error:nil];
+  XCTAssertNotNil(second);
+  XCTAssertEqual(readTitle(second).first, "BB");
+  [NSFileManager.defaultManager removeItemAtURL:root error:nil];
+}
+
+- (void)testNavOnlyUnitDoesNotSwallowTheCell {
+  std::vector<uint8_t> vob;
+  appendNav(vob, 0);
+  appendNav(vob, 1);
+  vob.insert(vob.end(), kSector, 'A');
+  NSURL *root = writeTitleDisc({{0, 2}}, vob);
+  DVDVideoSession *session = [DVDVideoSession openURL:root titleID:nil error:nil];
+  XCTAssertNotNil(session);
+  XCTAssertEqual(readTitle(session).first, "A");
+  [NSFileManager.defaultManager removeItemAtURL:root error:nil];
+}
+
+- (void)testUnreadableSectorFailsInsteadOfSkippingTheCell {
+  std::vector<uint8_t> vob;
+  appendNav(vob, 2);
+  vob.insert(vob.end(), 2 * kSector, 'A');
+  appendNav(vob, 1);
+  vob.insert(vob.end(), kSector, 'B');
+  NSURL *root = writeTitleDisc({{0, 2}, {3, 4}}, vob);
+  DVDVideoSession *session = [DVDVideoSession openURL:root titleID:nil error:nil];
+  XCTAssertNotNil(session);
+  // The sizes are known by now, so reads past the new end fail inside the title.
+  NSURL *file = [root URLByAppendingPathComponent:@"VIDEO_TS/VTS_01_1.VOB"];
+  XCTAssertEqual(truncate(file.fileSystemRepresentation, 2 * kSector), 0);
+  auto [sectors, status] = readTitle(session);
+  XCTAssertEqual(sectors, "A");
+  XCTAssertEqual(status, -EIO);
+  [NSFileManager.defaultManager removeItemAtURL:root error:nil];
+}
+
+- (void)testIfoThatFailedToReadIsReadAgain {
+  auto synthetic = writeSyntheticDisc({}, jumpVtsTt(1), rsmCommand());
+  auto disc = Disc::open(synthetic.rootURL);
+  XCTAssertTrue(disc != nullptr);
+  NSURL *ifo = [synthetic.videoTSURL URLByAppendingPathComponent:@"VTS_01_0.IFO"];
+  NSURL *aside = [synthetic.videoTSURL URLByAppendingPathComponent:@"aside"];
+  XCTAssertTrue([NSFileManager.defaultManager moveItemAtURL:ifo toURL:aside error:nil]);
+  XCTAssertFalse(disc->vtsPgc(1, 1).has_value());
+  XCTAssertTrue([NSFileManager.defaultManager moveItemAtURL:aside toURL:ifo error:nil]);
+  XCTAssertTrue(disc->vtsPgc(1, 1).has_value());
+  [NSFileManager.defaultManager removeItemAtURL:synthetic.rootURL error:nil];
+}
+
+- (void)testOverlappingMenuTablesStayBounded {
+  // Every language unit points at one table whose entries all point at one PGC: billions of menus in 1 MB.
+  const size_t table = kSector, unit = table + 8 + 65535 * 8, pgc = unit + 8 + 65535 * 8;
+  std::vector<uint8_t> ifo(pgc + 0xEC, 0);
+  put32(ifo, 0xD0, 1);
+  put16(ifo, table, 65535);
+  put16(ifo, unit, 65535);
+  for (size_t i = 0; i < 65535; ++i) {
+    put32(ifo, table + 8 + i * 8 + 4, uint32_t(unit - table));
+    put32(ifo, unit + 8 + i * 8 + 4, uint32_t(pgc - unit));
+  }
+  XCTAssertTrue(vtsMenuPgcByNumber(ifo, 1).has_value());
+  XCTAssertFalse(vtsMenuPgcByNumber(ifo, 1 << 24).has_value());
+}
+
 - (void)testSyntheticDiscHonoursButtonProhibition {
   // PGC_UOP_CTL bit 17 forbids button selection and activation.
   auto disc = writeSyntheticDisc({}, jumpVtsTt(1), rsmCommand(), 0, 90000, 1u << 17);
@@ -981,6 +1262,91 @@ NavCommand callSsVtsmRoot() { return cmd({0x30, 0x08, 0, 0, 0, 0x83, 0, 0}); }
   XCTAssertEqualObjects(nav.titleID, @"menu:1:0:3");
 
   [NSFileManager.defaultManager removeItemAtURL:disc.rootURL error:nil];
+}
+
+- (void)testInfiniteStillHoldsInsteadOfRunningPostCommands {
+  auto disc = writeSyntheticDisc({}, jumpVtsTt(1), rsmCommand());
+  std::string base = disc.videoTSURL.fileSystemRepresentation;
+  auto ifo = buildVtsIfo({});
+  std::fill(ifo.begin() + 3 * kSector, ifo.begin() + 4 * kSector, 0);
+  buildMenuUt(ifo, 3 * kSector, 0x80, 0x83,
+              buildPgc({}, {jumpVtsTt(1)}, {}, {1}, {TestCell{0, 3, 255, 0, 1, 1}}));
+  std::vector<uint8_t> menu;
+  appendNav(menu, 3); // No buttons, so only the still holds the menu.
+  menu.insert(menu.end(), 3 * kSector, 0);
+  writeBytes(ifo, base + "/VTS_01_0.IFO");
+  writeBytes(menu, base + "/VTS_01_0.VOB");
+
+  auto opened = Disc::open(disc.rootURL);
+  XCTAssertTrue(opened != nullptr);
+  Engine engine(std::move(opened));
+  engine.start();
+  XCTAssertTrue([self runToStill:engine]);
+  XCTAssertTrue(engine.isMenuDomain());
+  [NSFileManager.defaultManager removeItemAtURL:disc.rootURL error:nil];
+}
+
+- (void)testMenuUnitCannotRunPastItsCell {
+  auto disc = writeSyntheticDisc({}, jumpVtsTt(1), rsmCommand());
+  std::vector<uint8_t> menu;
+  appendNav(menu, 0x7FFFFFFF);
+  menu.insert(menu.end(), 3 * kSector, 0);
+  writeBytes(menu, std::string(disc.videoTSURL.fileSystemRepresentation) + "/VTS_01_0.VOB");
+  auto opened = Disc::open(disc.rootURL);
+  XCTAssertTrue(opened != nullptr);
+  Engine engine(std::move(opened));
+  engine.start();
+  XCTAssertTrue([self runToStill:engine]);
+  [NSFileManager.defaultManager removeItemAtURL:disc.rootURL error:nil];
+}
+
+/// Whether the engine reaches an endless still before it fails, stops or plays a title.
+- (BOOL)runToStill:(Engine &)engine {
+  for (int i = 0; i < 64; ++i) {
+    Event event = engine.next();
+    if (event.kind == EventKind::Still)
+      return event.infiniteStill;
+    if (event.kind == EventKind::Failed || event.kind == EventKind::Stopped || engine.isTitleDomain())
+      return NO;
+  }
+  return NO;
+}
+
+- (void)testTitleAnglesStopAtTheFormatLimit {
+  std::vector<uint8_t> vob;
+  appendNav(vob, 1);
+  vob.insert(vob.end(), kSector, 'A');
+  NSURL *root = writeTitleDisc({{0, 1}}, vob, 255);
+  DVDVideoSession *session = [DVDVideoSession openURL:root titleID:nil error:nil];
+  XCTAssertNotNil(session);
+  XCTAssertLessThanOrEqual(session.titles.count, 9u);
+  [NSFileManager.defaultManager removeItemAtURL:root error:nil];
+}
+
+- (void)testBluRaySeekToTheEndLeavesTheOldPosition {
+  NSURL *root = writeBluRay();
+  NSError *error = nil;
+  BluRayISOSession *session = [BluRayISOSession openURL:root titleID:nil error:&error];
+  XCTAssertNotNil(session, @"%@", error);
+  XCTAssertEqualWithAccuracy(session.selectedTitle.duration, kBluRaySeconds, 0.01);
+  std::vector<uint8_t> buffer(6144);
+  XCTAssertGreaterThan([session readBytes:buffer.data() maxLength:6144], 0);
+  XCTAssertTrue([session seekToTime:session.selectedTitle.duration nextVirtualPos:0]);
+  size_t remaining = 0;
+  for (int read; (read = [session readBytes:buffer.data() maxLength:6144]) > 0;)
+    remaining += size_t(read);
+  XCTAssertLessThan(remaining, size_t(kBluRayPackets) * 192 / 4);
+  [session close];
+  [NSFileManager.defaultManager removeItemAtURL:root error:nil];
+}
+
+- (void)testBluRayFolderReportsItsLastClipGoingAway {
+  NSURL *root = writeBluRay();
+  DiscTitleDescriptor *title = [DiscTitleDescriptor titlesInFolder:root includingTitle:nil].firstObject;
+  XCTAssertNotNil(title);
+  XCTAssertEqual([title finalClipError], 0);
+  [NSFileManager.defaultManager removeItemAtURL:root error:nil];
+  XCTAssertEqual([title finalClipError], ENOENT);
 }
 
 @end

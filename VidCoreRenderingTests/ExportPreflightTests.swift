@@ -34,6 +34,13 @@ final class ExportPreflightTests: XCTestCase {
         return url
     }
 
+    func testDeclaredFrameRatesOutsideTheMuxersRangeAreClamped() {
+        XCTAssertEqual(FFmpegMuxerVideoFormat.frameRateNumerator(23.976), 23_976)
+        XCTAssertEqual(FFmpegMuxerVideoFormat.frameRateNumerator(1e9), .max)
+        XCTAssertEqual(FFmpegMuxerVideoFormat.frameRateNumerator(1e300), .max)
+        XCTAssertEqual(FFmpegMuxerVideoFormat.frameRateNumerator(1e-9), 1)
+    }
+
     private func settings() -> ExportSettings {
         var settings = ExportSettings()
         settings.container = .mkv

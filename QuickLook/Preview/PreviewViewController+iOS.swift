@@ -52,8 +52,8 @@ final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
     private static func remuxPreview(url: URL, duration: Double?, hardware: HardwareCodecs) async throws -> URL {
         let previewDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("VidCoreQLPreview", isDirectory: true)
-        try? FileManager.default.removeItem(at: previewDir)
         try FileManager.default.createDirectory(at: previewDir, withIntermediateDirectories: true)
+        removeOldPreviews(in: previewDir)
         let outputURL = previewDir.appendingPathComponent("\(UUID().uuidString).mp4")
 
         let fileSize = Double(contentSize(of: url) ?? 0)
@@ -87,6 +87,17 @@ final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
             _ = try await exporter.run { _ in }
         }
         return outputURL
+    }
+
+    /// Previews can overlap in one process, so recent files may still be being written or shown.
+    private static func removeOldPreviews(in directory: URL) {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for file in files {
+            let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            if let modified, modified.timeIntervalSinceNow > -3600 { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     /// Totals a disc folder's files (it has no size of its own) so the remux budget applies.

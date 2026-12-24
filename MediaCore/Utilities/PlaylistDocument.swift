@@ -88,7 +88,7 @@ public struct PlaylistDocument: Sendable, Equatable {
                     let info = line.dropFirst("#EXTINF:".count)
                     let comma = info.firstIndex(of: ",")
                     let seconds = Double(info[..<(comma ?? info.endIndex)].split(separator: " ").first ?? "")
-                    duration = seconds.flatMap { $0 > 0 ? $0 : nil }
+                    duration = usableDuration(seconds)
                     if let comma {
                         let name = info[info.index(after: comma)...].trimmingCharacters(in: .whitespaces)
                         title = name.isEmpty ? nil : name
@@ -124,7 +124,7 @@ public struct PlaylistDocument: Sendable, Equatable {
                 switch store {
                 case 0: files[index] = value
                 case 1: titles[index] = value
-                default: lengths[index] = Double(value).flatMap { $0 > 0 ? $0 : nil }
+                default: lengths[index] = usableDuration(Double(value))
                 }
             }
         }
@@ -169,7 +169,7 @@ public struct PlaylistDocument: Sendable, Equatable {
         parser.parse()
         let entries = reader.tracks.compactMap { track -> PlaylistEntry? in
             guard let raw = track.location, let location = resolve(raw, base: base) else { return nil }
-            return PlaylistEntry(location: location, title: track.title, duration: track.milliseconds.map { $0 / 1000 })
+            return PlaylistEntry(location: location, title: track.title, duration: usableDuration(track.milliseconds.map { $0 / 1000 }))
         }
         return PlaylistDocument(name: reader.title, entries: entries)
     }
@@ -184,13 +184,31 @@ public struct PlaylistDocument: Sendable, Equatable {
             return url.standardizedFileURL
         }
         // A Windows drive path cannot be found on this Mac.
-        if value.count > 2, value.dropFirst().first == ":" { return nil }
-        let path = value.replacingOccurrences(of: "\\", with: "/")
+        if isWindowsDrivePath(value) { return nil }
+        let path = usesWindowsSeparators(value, base: base) ? value.replacingOccurrences(of: "\\", with: "/") : value
         if path.hasPrefix("/") { return URL(fileURLWithPath: path).standardizedFileURL }
         if path.hasPrefix("~/") {
             return URL(fileURLWithPath: NSString(string: path).expandingTildeInPath).standardizedFileURL
         }
         return URL(fileURLWithPath: path, relativeTo: base).absoluteURL.standardizedFileURL
+    }
+
+    /// `C:\…` or `C:/…`. Finder shows a `:` in a name as `/`, so "5:1 Concert.mp4" is an ordinary file.
+    private static func isWindowsDrivePath(_ path: String) -> Bool {
+        let start = Array(path.unicodeScalars.prefix(3))
+        return start.count == 3 && start[0].isASCII && start[0].properties.isAlphabetic
+            && start[1] == ":" && (start[2] == "\\" || start[2] == "/")
+    }
+
+    /// A path with a `/` already is not a Windows one, so its backslashes belong to names, as they do when a file has that name.
+    private static func usesWindowsSeparators(_ path: String, base: URL) -> Bool {
+        path.contains("\\") && !path.contains("/")
+            && !FileManager.default.fileExists(atPath: base.appendingPathComponent(path).path)
+    }
+
+    /// A duration worth showing: positive, finite and under about 30 years, so whole-second conversions cannot trap.
+    private static func usableDuration(_ seconds: Double?) -> Double? {
+        seconds.flatMap { $0 > 0 && $0 < 1e9 ? $0 : nil }
     }
 
     // MARK: - Writing
@@ -201,13 +219,15 @@ public struct PlaylistDocument: Sendable, Equatable {
         if let name, !name.isEmpty { lines.append("#PLAYLIST:\(Self.singleLine(name))") }
         let base = fileURL.deletingLastPathComponent().standardizedFileURL
         for entry in entries {
-            let seconds = entry.duration.map { String(Int($0.rounded())) } ?? "-1"
+            let seconds = Self.usableDuration(entry.duration).map { String(Int($0.rounded())) } ?? "-1"
             let title = Self.singleLine(entry.title ?? entry.location.deletingPathExtension().lastPathComponent)
             lines.append("#EXTINF:\(seconds),\(title)")
             if let bookmark = entry.bookmark { lines.append(Self.bookmarkTag + bookmark.base64EncodedString()) }
             let path = Self.relativePath(of: entry.location.standardizedFileURL, from: base)
-            // A line starting with "#" reads back as a comment, and "~/" as the home folder.
-            lines.append(path.hasPrefix("#") || path.hasPrefix("~") ? "./" + path : path)
+            // A line starting with "#" reads back as a comment, "~/" as the home folder, and a bare "\" or "C:/" as Windows.
+            let isAmbiguous = path.hasPrefix("#") || path.hasPrefix("~") || Self.isWindowsDrivePath(path)
+                || (path.contains("\\") && !path.contains("/"))
+            lines.append(isAmbiguous ? "./" + path : path)
         }
         return lines.joined(separator: "\n") + "\n"
     }

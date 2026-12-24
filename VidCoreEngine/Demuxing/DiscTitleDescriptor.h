@@ -24,6 +24,8 @@ NS_ASSUME_NONNULL_BEGIN
                           duration:(double)duration
                              angle:(NSInteger)angle;
 - (nullable DiscSeekPoint *)seekPointAtTime:(double)seconds videoPID:(int)pid;
+/// The errno that stops the title's last clip from being read, or 0.
+- (int)finalClipError;
 + (NSArray<DiscTitleDescriptor *> *)titlesInFolder:(NSURL *)folder includingTitle:(nullable NSString *)identifier;
 @end
 

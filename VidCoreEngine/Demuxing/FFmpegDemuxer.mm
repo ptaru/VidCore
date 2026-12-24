@@ -352,6 +352,7 @@ static void ReleasePacketBackedBlockMemory(
 - (BOOL)shouldInterruptIO;
 - (BOOL)attachNetworkIOForPath:(const char *)path;
 - (void)updateStreamDiscard;
+- (int)readTitlePacket:(AVPacket *)packet;
 
 - (void)ensureExtradata;
 @end
@@ -841,7 +842,9 @@ static const AVInputFormat *sidecarInputFormat(NSURL *url) {
     if (!_subtitlesOnly && _formatContext->streams[i]->codecpar->codec_type ==
         AVMEDIA_TYPE_AUDIO) {
       [_audioStreamIndices addObject:@(i)];
-      if (_formatContext->streams[i]->disposition & AV_DISPOSITION_DEFAULT) {
+      // Several tracks can be flagged default; the first is the file's main one.
+      if (defaultAudioStream < 0 &&
+          (_formatContext->streams[i]->disposition & AV_DISPOSITION_DEFAULT)) {
         defaultAudioStream = i;
       }
     }
@@ -864,7 +867,8 @@ static const AVInputFormat *sidecarInputFormat(NSURL *url) {
     if (_formatContext->streams[i]->codecpar->codec_type ==
         AVMEDIA_TYPE_SUBTITLE) {
       [_subtitleStreamIndices addObject:@(i)];
-      if (_formatContext->streams[i]->disposition & AV_DISPOSITION_DEFAULT) {
+      if (defaultSubtitleStream < 0 &&
+          (_formatContext->streams[i]->disposition & AV_DISPOSITION_DEFAULT)) {
         defaultSubtitleStream = i;
       }
     }
@@ -1082,7 +1086,7 @@ static const AVDOVIDecoderConfigurationRecord *doviConfigForStream(const AVStrea
   const int64_t deadline = av_gettime_relative() + 150000;
   for (int i = 0; i < 256 && bytesRead < 16 * 1024 * 1024 &&
                   av_gettime_relative() < deadline; i++) {
-    int ret = av_read_frame(_formatContext, pkt);
+    int ret = [self readTitlePacket:pkt];
     if (ret < 0)
       break;
 
@@ -1785,12 +1789,33 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   return YES;
 }
 
+// FFmpeg keeps an I/O context's last error and reports it again at the real end of the file.
+- (void)forgetIOErrorIfInterruptedOnly:(BOOL)interruptedOnly {
+  for (AVFormatContext *context : {_formatContext, _indexedClip}) {
+    AVIOContext *io = context ? context->pb : NULL;
+    if (io && io->error < 0 && (!interruptedOnly || io->error == AVERROR_EXIT)) {
+      io->error = 0;
+      io->eof_reached = 0;
+    }
+  }
+}
+
+// The concat demuxer takes a clip it can no longer read for a finished one, as when a network volume goes away.
+- (int)statusAtTitleEnd {
+  int failure = _discTitle ? [_discTitle finalClipError] : 0;
+  return failure ? AVERROR(failure) : AVERROR_EOF;
+}
+
 // Separate MPEG-TS demuxer for indexed clip, resuming title after edit; stream indices stay title's.
 - (int)readTitlePacket:(AVPacket *)packet {
   if (_indexedEndOfTitle)
     return AVERROR_EOF;
+  if (![self shouldInterruptIO])
+    [self forgetIOErrorIfInterruptedOnly:YES];
   if (!_indexedClip) {
     int result = av_read_frame(_formatContext, packet);
+    if (result == AVERROR_EOF)
+      result = [self statusAtTitleEnd];
     if (result >= 0 && _blurayISOSession) {
       [_blurayISOSession rebasePacket:packet stream:_formatContext->streams[packet->stream_index]];
     } else if (result >= 0 && _dvdSession) {
@@ -1839,16 +1864,21 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   if (result != AVERROR_EOF)
     return result;
   int64_t next = _indexedPoint.titleEndUS;
+  BOOL ended = next >= llround(_discTitle.duration * AV_TIME_BASE);
+  // Keep the clip until the title has moved past it, or a read after a failed seek would resume at the wrong place.
+  result = ended ? [self statusAtTitleEnd]
+                 : avformat_seek_file(_formatContext, -1, INT64_MIN, next, next, 0);
+  if (result < 0 && result != AVERROR_EOF)
+    return result;
   avformat_close_input(&_indexedClip);
   _indexedPoint = nil;
   if (_layerMuxer)
     _layerMuxer->reset();
-  if (next >= llround(_discTitle.duration * AV_TIME_BASE)) {
+  if (result == AVERROR_EOF) {
     _indexedEndOfTitle = YES;
     return AVERROR_EOF;
   }
-  result = avformat_seek_file(_formatContext, -1, INT64_MIN, next, next, 0);
-  return result < 0 ? result : av_read_frame(_formatContext, packet);
+  return av_read_frame(_formatContext, packet);
 }
 
 - (BOOL)openIndexedClip:(DiscSeekPoint *)point reference:(int)reference {
@@ -2052,6 +2082,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   if ([self shouldInterruptIO]) {
     return AVERROR_EXIT;
   }
+  [self forgetIOErrorIfInterruptedOnly:NO];
 
   if (_blurayISOSession || _dvdSession) {
     avformat_flush(_formatContext);
@@ -2262,7 +2293,7 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   return packets;
 }
 
-- (NSArray<FFmpegDemuxerPacket *> *)allSubtitlePacketsForStream:(int)streamIndex {
+- (NSArray<FFmpegDemuxerPacket *> *)allSubtitlePacketsForStream:(int)streamIndex error:(NSError **)error {
   if (!_formatContext || streamIndex < 0 || streamIndex >= (int)_formatContext->nb_streams) return @[];
   if (_formatContext->streams[streamIndex]->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) return @[];
 
@@ -2271,11 +2302,21 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   }
 
   NSMutableArray<FFmpegDemuxerPacket *> *packets = [NSMutableArray array];
-  if ([self seekToTime:0] >= 0) {
+  int failure = [self seekToTime:0];
+  if (failure >= 0) {
     while (![self shouldInterruptIO]) {
       int result = [self readTitlePacket:_packet];
       if (result == AVERROR(EAGAIN)) continue;
-      if (result < 0) break;
+      if (result < 0) {
+        // Some demuxers report a failed read as the end of the file; the I/O context keeps the cause.
+        const AVIOContext *io = _indexedClip ? _indexedClip->pb : _formatContext->pb;
+        if (io) {
+          if (io->error < 0 && io->error != AVERROR_EOF) failure = io->error;
+        } else if (result != AVERROR_EOF && result != AVERROR_INVALIDDATA) {
+          failure = result;
+        }
+        break;
+      }
       if (_packet->stream_index == streamIndex) {
         if (_discTitle && !applyDiscClipRange(_packet, _formatContext->streams[streamIndex])) {
           av_packet_unref(_packet);
@@ -2288,6 +2329,16 @@ static BOOL applyDiscClipRange(AVPacket *packet, const AVStream *stream) {
   }
 
   [self updateStreamDiscard];
+  if ([self shouldInterruptIO]) failure = AVERROR_EXIT;
+  if (failure < 0) {
+    if (error)
+      *error = [NSError errorWithDomain:@"FFmpegDemuxer"
+                                   code:failure
+                               userInfo:@{NSLocalizedDescriptionKey : [NSString
+                                   stringWithFormat:@"The subtitles could not be read: %@",
+                                                    [FFmpegDemuxer messageForErrorCode:failure]]}];
+    return nil;
+  }
   return packets;
 }
 

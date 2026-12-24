@@ -111,10 +111,16 @@ extension MKVDemuxSession {
         }
         guard target - best.time > Self.keyframeScanThreshold, cuesListEveryKeyframe[track] != true else { return best }
         let knownBefore = observedKeyframes[track]?.count ?? 0
-        try scanHeaders(track: track, from: best.cluster, through: min(target, best.time + Self.keyframeScanSpan))
+        var completed = true
+        do {
+            try scanHeaders(track: track, from: best.cluster, through: min(target, best.time + Self.keyframeScanSpan))
+        } catch MKVDemuxError.interrupted where !isAborted {
+            // Out of time: use the best keyframe so far, but learn nothing about the Cues.
+            completed = false
+        }
         if let known = Self.latest(in: observedKeyframes[track] ?? [], atOrBefore: target), known.time > best.time {
             best = known
-        } else if cuesListEveryKeyframe[track] == nil, (observedKeyframes[track]?.count ?? 0) <= knownBefore + 1 {
+        } else if completed, cuesListEveryKeyframe[track] == nil, (observedKeyframes[track]?.count ?? 0) <= knownBefore + 1 {
             // Nothing between known keyframe and target: long GOPs, not sparse Cues.
             cuesListEveryKeyframe[track] = true
         }

@@ -5,6 +5,18 @@ import XCTest
 @testable import VidCoreEngine
 
 final class AirPlaySubtitleTests: XCTestCase {
+    func testTrackNamesCannotBreakThePlaylist() throws {
+        let info = AirPlayHLSStreamInfo(
+            videoVariants: [Self.video], audioRenditions: [],
+            subtitleRenditions: [AirPlayHLSSubtitleRendition(
+                id: "s0", trackID: 0, language: "en", name: "One\r\n#EXT-X-ENDLIST\u{2028}\"Two\"\u{0}", isDefault: true,
+                isForced: false, isHearingImpaired: false)])
+        let base = try XCTUnwrap(URL(string: "http://127.0.0.1:8000/s/"))
+        let text = AirPlayPlaylistBuilder.multivariantPlaylist(info: info, iFrameVariants: [], baseURL: base)
+        XCTAssertTrue(text.contains("NAME=\"One #EXT-X-ENDLIST 'Two'\""), text)
+        XCTAssertFalse(text.split(whereSeparator: \.isNewline).contains("#EXT-X-ENDLIST"), text)
+    }
+
     private static let video = AirPlayHLSVideoVariant(
         id: "v0", width: 1920, height: 1080, frameRate: 24, bandwidth: 8_000_000, averageBandwidth: 6_000_000,
         codec: "hvc1.2.4.L120.B0", supplementalCodecs: nil, videoRange: "SDR", isStreamCopy: true)
@@ -87,7 +99,7 @@ final class AirPlaySubtitleTests: XCTestCase {
         XCTAssertTrue(second.contains("Across") && !second.contains("First"), second)
         // A window with no cues is still a valid WebVTT file.
         let empty = try segment(6, 8)
-        XCTAssertEqual(empty, "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000\n")
+        XCTAssertEqual(empty, "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000\n\n")
     }
 
     /// Only the embedded text track the container indexes is offered; segments read each window, not the whole file.

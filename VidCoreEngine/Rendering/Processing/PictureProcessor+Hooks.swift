@@ -9,15 +9,21 @@ import os
 extension PictureProcessor {
     // MARK: - Hooks
 
-    @discardableResult
+    enum HookResult {
+        /// Every pass that writes the output was skipped by its `//!WHEN`: keep the input picture.
+        case skipped
+        case encoded, failed
+    }
+
     func encodeHook(
         _ hook: UserShaderCache.Shader, input: MTLTexture, output: MTLTexture, luma: MTLTexture? = nil,
         drawnSize: SIMD2<Int>, transfer: UInt32, frameTimer: PassTimer.Frame?, into commandBuffer: MTLCommandBuffer
-    ) -> Bool {
+    ) -> HookResult {
         let inputSize = SIMD2(input.width, input.height)
         let lumaSize = luma.map { SIMD2($0.width, $0.height) } ?? inputSize
         let vars = UserShaderExpression.Variables(hooked: inputSize, output: drawnSize, luma: lumaSize)
         var saved: [String: MTLTexture] = [:]
+        var wroteOutput = false
         for (passIndex, pass) in hook.info.passes.enumerated() {
             guard passIndex < hook.pipelines.count else { break }
             if let condition = pass.condition, !condition.matches(with: vars) {
@@ -32,7 +38,7 @@ extension PictureProcessor {
                     "pass:\(hook.info.name):\(pass.saves[0])", size: passSize, format: pass.pixelFormat)
                 else {
                     failOffline("The shader \(hook.info.name) could not allocate its \(passSize.x)×\(passSize.y) pass texture.")
-                    return false
+                    return .failed
                 }
                 passOutput = first
                 saved[pass.saves[0]] = first
@@ -41,7 +47,7 @@ extension PictureProcessor {
                         "pass:\(hook.info.name):\(extraName)", size: passSize, format: pass.pixelFormat)
                     else {
                         failOffline("The shader \(hook.info.name) could not allocate its \(passSize.x)×\(passSize.y) pass texture.")
-                        return false
+                        return .failed
                     }
                     extraOutputs.append(extra)
                     saved[extraName] = extra
@@ -55,7 +61,7 @@ extension PictureProcessor {
                 : hook.info.name
             guard let encoder = frameTimer.makeEncoder(commandBuffer, name: passLabel) else {
                 failOffline("The shader \(hook.info.name) could not be encoded.")
-                return false
+                return .failed
             }
             encoder.label = passLabel
             encoder.setComputePipelineState(pipeline)
@@ -86,7 +92,7 @@ extension PictureProcessor {
                 } else {
                     failOffline("The shader \(hook.info.name) could not allocate its working buffer.")
                     encoder.endEncoding()
-                    return false
+                    return .failed
                 }
                 encoder.setBuffer(mtlBuf, offset: 0, index: 1 + bufIndex)
             }
@@ -95,7 +101,7 @@ extension PictureProcessor {
                 guard requestedThreads <= pipeline.maxTotalThreadsPerThreadgroup else {
                     failOffline("The shader \(hook.info.name) requested \(requestedThreads) threads per threadgroup (maximum \(pipeline.maxTotalThreadsPerThreadgroup)).")
                     encoder.endEncoding()
-                    return false
+                    return .failed
                 }
                 let groups = MTLSize(
                     width: (passOutput.width + compute.blockWidth - 1) / compute.blockWidth,
@@ -107,8 +113,9 @@ extension PictureProcessor {
                 dispatch(encoder, pipeline, size: SIMD2(passOutput.width, passOutput.height))
             }
             encoder.endEncoding()
+            if pass.saves.isEmpty { wroteOutput = true }
         }
-        return true
+        return wroteOutput ? .encoded : .skipped
     }
 
     /// Runs LUMA/CHROMA hooks; Cb/Cr merge first so hooked planes return biplanar. `sampleScale`
@@ -178,8 +185,11 @@ extension PictureProcessor {
                 failOffline("The shader \(hook.info.name) could not allocate its \(size.x)×\(size.y) picture.")
                 continue
             }
-            guard encodeHook(hook, input: input, output: output, luma: luma, drawnSize: drawnSize,
-                             transfer: transfer, frameTimer: frameTimer, into: commandBuffer) else {
+            switch encodeHook(hook, input: input, output: output, luma: luma, drawnSize: drawnSize,
+                              transfer: transfer, frameTimer: frameTimer, into: commandBuffer) {
+            case .encoded: break
+            case .skipped: continue
+            case .failed:
                 failOffline("The shader \(hook.info.name) could not be encoded.")
                 continue
             }

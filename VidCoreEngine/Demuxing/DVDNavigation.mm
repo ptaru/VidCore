@@ -564,6 +564,8 @@ void decodeSPUField(const uint8_t *spu, size_t spuSize, uint16_t startOff, uint1
       if (event.infiniteStill) {
         _inInfiniteStill = YES;
         _stillDeadline = 0;
+        if (_engine->isMenuDomain())
+          [self pauseInMenu]; // A forced button still counts down.
       } else {
         _inInfiniteStill = NO;
         _stillDeadline = NSProcessInfo.processInfo.systemUptime + event.stillSeconds;
@@ -602,6 +604,25 @@ void decodeSPUField(const uint8_t *spu, size_t spuSize, uint16_t startOff, uint1
   return hli && !hli->buttons.empty();
 }
 
+/// Pauses on the menu now shown and starts its cell still or forced-button countdown.
+- (void)pauseInMenu {
+  _vmPaused = YES;
+  NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+  int still = _engine->currentCellStillSeconds();
+  if (still > 0) {
+    _stillDeadline = now + still;
+    _inInfiniteStill = NO;
+  }
+  double forceDelay = _engine->forceActionDelaySeconds();
+  if (forceDelay > 0 && _engine->forceActionNumber() > 0 &&
+      !_engine->forceActionConsumed() && !_forceActionPending &&
+      (_stillDeadline == 0 || now + forceDelay < _stillDeadline)) {
+    _stillDeadline = now + forceDelay;
+    _forceActionPending = YES;
+    _inInfiniteStill = NO;
+  }
+}
+
 - (void)advanceToTime:(double)seconds {
   if (!_engine || _failure)
     return;
@@ -630,21 +651,7 @@ void decodeSPUField(const uint8_t *spu, size_t spuSize, uint16_t startOff, uint1
       if (_vmPaused || _inInfiniteStill)
         break;
       if ([self menuReadyToPause]) {
-        _vmPaused = YES;
-        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-        int still = _engine->currentCellStillSeconds();
-        if (still > 0) {
-          _stillDeadline = now + still;
-          _inInfiniteStill = NO;
-        }
-        double forceDelay = _engine->forceActionDelaySeconds();
-        if (forceDelay > 0 && _engine->forceActionNumber() > 0 &&
-            !_engine->forceActionConsumed() && !_forceActionPending &&
-            (_stillDeadline == 0 || now + forceDelay < _stillDeadline)) {
-          _stillDeadline = now + forceDelay;
-          _forceActionPending = YES;
-          _inInfiniteStill = NO;
-        }
+        [self pauseInMenu];
         break;
       }
     }
@@ -666,7 +673,7 @@ void decodeSPUField(const uint8_t *spu, size_t spuSize, uint16_t startOff, uint1
     if (_vmPaused || _inInfiniteStill)
       break;
     if ([self menuReadyToPause]) {
-      _vmPaused = YES;
+      [self pauseInMenu];
       break;
     }
   }

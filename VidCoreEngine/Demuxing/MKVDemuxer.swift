@@ -65,7 +65,7 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
         for (position, track) in session.tracks.enumerated() where track.type != .other {
             let index = Int32(position)
             let codecID = MatroskaCodecParameters.codecID(
-                forMatroskaCodec: track.codecID, bitDepth: Int32(track.bitDepth ?? 0), codecPrivate: track.codecPrivate)
+                forMatroskaCodec: track.codecID, bitDepth: Int32(clamping: track.bitDepth ?? 0), codecPrivate: track.codecPrivate)
             guard codecID != 0 else {
                 throw MKVDemuxError.unsupported("Codec \(track.codecID) is left to libavformat")
             }
@@ -90,8 +90,12 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
             }
             var stream = Stream(index: index, track: track, codecID: codecID, extradata: extradata)
             stream.restoresProResHeader = track.codecID == "V_PRORES"
-            stream.sampleRate = Int32(track.sampleRate ?? 0)
-            stream.channels = Int32(track.channels ?? 0)
+            guard let sampleRate = Int32(exactly: (track.sampleRate ?? 0).rounded(.towardZero)),
+                  let channels = Int32(exactly: track.channels ?? 0) else {
+                throw MKVDemuxError.unsupported("Audio sample rate or channel count out of range")
+            }
+            stream.sampleRate = sampleRate
+            stream.channels = channels
             streams[index] = stream
             streamIndexByTrack[track.number] = index
         }
@@ -170,12 +174,12 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
         }
         let videoIndex = requested >= 0 ? requested
             : (videos.first { $0.track.isEnabled } ?? videos.first)?.index ?? -1
-        // libavformat flags every Matroska track default unless FlagDefault is 0; the last wins.
+        // libavformat flags every Matroska track default unless FlagDefault is 0; the first wins.
         let audios = ordered.filter { $0.track.type == .audio }
-        let audioIndex = audios.last { $0.track.isDefault }?.index ?? audios.first?.index ?? -1
+        let audioIndex = audios.first { $0.track.isDefault }?.index ?? audios.first?.index ?? -1
         videoStreamIndex = videoIndex
         audioStreamIndex = audioIndex
-        subtitleStreamIndex = ordered.last { $0.track.type == .subtitle && $0.track.isDefault }?.index ?? -1
+        subtitleStreamIndex = ordered.first { $0.track.type == .subtitle && $0.track.isDefault }?.index ?? -1
         guard videoIndex >= 0 || audioIndex >= 0 else {
             throw MKVDemuxError.invalidData("No video or audio stream found")
         }
@@ -210,6 +214,18 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
 
     func getVideoInfo() -> FFmpegDemuxerVideoInfo? { videoInfo }
 
+    /// Seconds from the media origin; chapter times are unbounded, so the difference saturates.
+    private func elapsedSeconds(_ nanoseconds: Int64) -> Double {
+        let (difference, overflow) = nanoseconds.subtractingReportingOverflow(origin)
+        return Double(overflow ? (nanoseconds < 0 ? .min : .max) : difference) / Self.nanosecondsPerSecond
+    }
+
+    /// Segment time in nanoseconds for `seconds` (finite) from the media origin, saturating.
+    private func mediaTime(_ seconds: Double, _ rule: FloatingPointRoundingRule) -> Int64 {
+        let limit = Double(Int64.max / 2)
+        return origin + Int64(min(max((seconds * Self.nanosecondsPerSecond).rounded(rule), -limit), limit))
+    }
+
     private var durationSeconds: Double {
         guard let duration = session.durationNanoseconds else { return 0 }
         return max(0, Double(duration) / Self.nanosecondsPerSecond)
@@ -228,7 +244,7 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
         info.formatName = "Matroska / WebM"
         info.duration = durationSeconds
         if durationSeconds > 0, fileSize > 0 {
-            info.containerBitRate = Int64(Double(fileSize) * 8 / durationSeconds)
+            info.containerBitRate = Int64(exactly: (Double(fileSize) * 8 / durationSeconds).rounded(.towardZero)) ?? 0
         }
         if let stream = streams[videoStreamIndex] {
             let colour = colourParameters(of: stream)
@@ -289,7 +305,7 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
         session.chapters.map { chapter in
             let info = FFmpegChapterInfo()
             info.chapterID = Int64(bitPattern: chapter.uid)
-            info.startTime = max(0, Double(chapter.startNanoseconds - origin) / Self.nanosecondsPerSecond)
+            info.startTime = max(0, elapsedSeconds(chapter.startNanoseconds))
             info.title = chapter.title
             return info
         }
@@ -509,12 +525,13 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
     }
 
     private static func frameRate(of track: MKVDemuxTrack, times: [Int64]) -> Double {
-        if let duration = track.defaultDurationNanoseconds, duration > 0 {
+        // Under a millisecond is a muxing mistake, not a frame rate.
+        if let duration = track.defaultDurationNanoseconds, duration >= 1_000_000 {
             return nanosecondsPerSecond / Double(duration)
         }
         // The commonest gap between sorted presentation times.
         let sorted = times.sorted()
-        let gaps = zip(sorted.dropFirst(), sorted).map { $0 - $1 }.filter { $0 > 0 }
+        let gaps = zip(sorted.dropFirst(), sorted).map { $0 - $1 }.filter { $0 >= 1_000_000 }
         let counts = Dictionary(gaps.map { ($0, 1) }, uniquingKeysWith: +)
         guard let gap = counts.max(by: { $0.value < $1.value || ($0.value == $1.value && $0.key > $1.key) })?.key else {
             return 0
@@ -624,7 +641,7 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
             let isAudio = index == audioStreamIndex
             let isSubtitle = index == subtitleStreamIndex || index == secondarySubtitleStreamIndex
             if !videoOnly, !skipAudio, isAudio, audioEndFloor.isFinite, let time = frame.timestampNanoseconds {
-                let start = Double(time - origin) / Self.nanosecondsPerSecond
+                let start = elapsedSeconds(time)
                 let duration = max(0, Double(frame.durationNanoseconds ?? 0) / Self.nanosecondsPerSecond)
                 if start + duration < audioEndFloor { continue }
             }
@@ -683,7 +700,7 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
             packet.pts = ticks
             // Video may be reordered; libavcodec works from presentation times.
             packet.dts = isVideo ? MatroskaCodecParameters.noTimestamp : ticks
-            packet.presentationTime = Double(time - origin) / Self.nanosecondsPerSecond
+            packet.presentationTime = elapsedSeconds(time)
         }
         if let duration = frame.durationNanoseconds {
             packet.duration = duration / scale
@@ -712,7 +729,7 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
             return MatroskaCodecParameters.errorInvalidArgument
         }
         do {
-            let target = origin + Int64((seconds * Self.nanosecondsPerSecond).rounded(.down))
+            let target = mediaTime(seconds, .down)
             try session.seek(toNanoseconds: target, track: reference.track.number)
             return 0
         } catch MKVDemuxError.interrupted {
@@ -725,9 +742,9 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
 
     func nextKeyframeTime(after seconds: Double) -> Double {
         guard let video = streams[videoStreamIndex], seconds.isFinite else { return .nan }
-        let wanted = origin + Int64(((seconds + 0.001) * Self.nanosecondsPerSecond).rounded(.up))
+        let wanted = mediaTime(seconds + 0.001, .up)
         guard let time = session.knownKeyframe(track: video.track.number, atOrAfter: wanted) else { return .nan }
-        let elapsed = Double(time - origin) / Self.nanosecondsPerSecond
+        let elapsed = elapsedSeconds(time)
         return elapsed > seconds ? elapsed : .nan
     }
 
@@ -768,7 +785,7 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
         var cues: [SubtitleSearchCue] = []
         cues.reserveCapacity(blocks.count)
         for block in blocks {
-            let start = Double(block.timestampNanoseconds - origin) / Self.nanosecondsPerSecond
+            let start = elapsedSeconds(block.timestampNanoseconds)
             guard start.isFinite else { continue }
             let end = block.durationNanoseconds.map { start + Double($0) / Self.nanosecondsPerSecond }
             let text = SubtitlePlainText.lines(from: block.payload, codec: codec).joined(separator: "\n")
@@ -803,7 +820,7 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
             if !block.payload.isEmpty, let dest = packet.mutablePayload {
                 block.payload.copyBytes(to: dest.assumingMemoryBound(to: UInt8.self), count: block.payload.count)
             }
-            let start = Double(block.timestampNanoseconds - origin) / Self.nanosecondsPerSecond
+            let start = elapsedSeconds(block.timestampNanoseconds)
             packet.presentationTime = start.isFinite ? max(0, start) : .nan
             packet.durationSeconds = block.durationNanoseconds.map { Double($0) / Self.nanosecondsPerSecond } ?? 0
             packet.isSubtitle = true
@@ -842,7 +859,7 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
         var bytes = 0
         while bytes < byteLimit, let frame = try? session.nextFrame() {
             bytes += frame.size
-            let time = frame.timestampNanoseconds.map { Double($0 - origin) / Self.nanosecondsPerSecond } ?? .nan
+            let time = frame.timestampNanoseconds.map(elapsedSeconds) ?? .nan
             if wanted.contains(frame.trackNumber), let index = streamIndexByTrack[frame.trackNumber] {
                 if !time.isFinite || time <= end + 0.25,
                    let packet = try? makePacket(frame, index: index, isVideo: false, isAudio: false, isSubtitle: true) {
@@ -859,9 +876,9 @@ final class MKVDemuxer: MediaDemuxing, @unchecked Sendable {
     private func indexedScanStart(for stream: Stream, time: Double, lookback: Double) -> Double {
         let cues = session.cueTimes(track: stream.track.number)
         guard !cues.isEmpty else { return .nan }
-        let wanted = origin + Int64(((time + 0.25) * Self.nanosecondsPerSecond).rounded(.down))
+        let wanted = mediaTime(time + 0.25, .down)
         guard let latest = cues.lastIndex(where: { $0 <= wanted }) else { return -.infinity }
-        func elapsed(_ index: Int) -> Double { Double(cues[index] - origin) / Self.nanosecondsPerSecond }
+        func elapsed(_ index: Int) -> Double { elapsedSeconds(cues[index]) }
         if elapsed(latest) < time - lookback { return -.infinity }
         return max(elapsed(max(0, latest - 1)), time - lookback) - 0.5
     }

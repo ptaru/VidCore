@@ -135,7 +135,9 @@ final class NeuralModelCache: @unchecked Sendable {
                 }
                 if shouldPrune {
                     var activeKeys = Set(cachedFingerprints)
-                    for url in prunableURLs where url.pathExtension.lowercased() != "mlmodelc" {
+                    // Separation models share the folder and the compiled cache.
+                    let stemURLs = StemModelLibrary.availableModels(in: directory).map(\.url)
+                    for url in prunableURLs + stemURLs where url.pathExtension.lowercased() != "mlmodelc" {
                         activeKeys.insert(NeuralModelCompilationCache.key(for: url))
                     }
                     NeuralModelCompilationCache.prune(keeping: activeKeys)

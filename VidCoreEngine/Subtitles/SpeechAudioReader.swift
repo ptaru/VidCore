@@ -20,8 +20,7 @@ actor SpeechAudioReader {
     /// Media time of the next sample `read` will return.
     private(set) var position = 0.0
     private(set) var reachedEnd = false
-    private var pending: [Float] = []
-    private var pendingStart = 0
+    private var pending = SpeechSampleQueue()
     /// Source time before which decoded audio is dropped (after a seek lands early).
     private var skipBefore = 0.0
     /// Media time the next decoded source sample should have; gaps are filled with silence.
@@ -67,8 +66,7 @@ actor SpeechAudioReader {
         await decoder.decoderActor?.flushCodecBuffers()
         converter?.reset()
         decimationInput.removeAll(keepingCapacity: true)
-        pending.removeAll(keepingCapacity: true)
-        pendingStart = 0
+        pending.removeAll()
         position = max(0, time)
         reachedEnd = false
         skipBefore = position
@@ -78,7 +76,7 @@ actor SpeechAudioReader {
     /// Up to `seconds` of samples from `position`; fewer only at end of audio.
     func read(seconds: Double) async throws -> [Float] {
         let wanted = Int(seconds * Self.sampleRate)
-        while pending.count - pendingStart < wanted, !reachedEnd {
+        while pending.count < wanted, !reachedEnd {
             try Task.checkCancellation()
             let packets = try await decoder.demuxNextPackets(maxCount: 64)
             if packets.isEmpty {
@@ -92,15 +90,8 @@ actor SpeechAudioReader {
                 }
             }
         }
-        let count = min(wanted, pending.count - pendingStart)
-        let out = Array(pending[pendingStart..<(pendingStart + count)])
-        pendingStart += count
-        // Compact occasionally rather than shifting the buffer on every read.
-        if pendingStart > 1 << 20 || pendingStart == pending.count {
-            pending.removeFirst(pendingStart)
-            pendingStart = 0
-        }
-        position += Double(count) / Self.sampleRate
+        let out = pending.read(wanted)
+        position += Double(out.count) / Self.sampleRate
         return out
     }
 
@@ -109,25 +100,40 @@ actor SpeechAudioReader {
         var mono = monoSamples(pcm)
         var start = pts
         if start < skipBefore {
-            let drop = min(mono.count, Int(((skipBefore - start) * rate).rounded()))
+            let drop = Self.sampleCount(skipBefore - start, rate: rate, limit: mono.count)
             mono.removeFirst(drop)
             start += Double(drop) / rate
         }
         guard !mono.isEmpty else { return }
-        if let expected = nextSourceTime {
-            let gap = start - expected
-            if gap > 0.02 {
-                mono.insert(contentsOf: [Float](repeating: 0, count: Int((gap * rate).rounded())), at: 0)
-            } else if gap < -0.02 {
-                let overlap = min(mono.count, Int((-gap * rate).rounded()))
-                mono.removeFirst(overlap)
-            }
-        } else if start > skipBefore + 0.02 {
-            // Audio starts after the seek target: pad so sample times stay true.
-            mono.insert(contentsOf: [Float](repeating: 0, count: Int(((start - skipBefore) * rate).rounded())), at: 0)
+        // The first audio after a seek is placed from the target, so sample times stay true.
+        var next = nextSourceTime ?? skipBefore
+        let gap = start - next
+        if gap > 0.02 {
+            appendSilence(gap, rate: rate)
+            next += gap
+        } else if gap < -0.02 {
+            mono.removeFirst(Self.sampleCount(-gap, rate: rate, limit: mono.count))
         }
-        nextSourceTime = (nextSourceTime ?? skipBefore) + Double(mono.count) / rate
+        nextSourceTime = next + Double(mono.count) / rate
         resample(mono, rate: rate)
+    }
+
+    /// Short gaps go through the resampler. Longer ones, which can span hours, are queued as a length only,
+    /// after enough silence to flush the filter.
+    private func appendSilence(_ gap: Double, rate: Double) {
+        let filtered = min(gap, 1)
+        let samples = Self.sampleCount(filtered, rate: rate, limit: .max)
+        resample([Float](repeating: 0, count: samples), rate: rate)
+        if gap > filtered {
+            pending.appendSilence(Self.sampleCount(gap - filtered, rate: Self.sampleRate, limit: SpeechSampleQueue.maximumSilence))
+        }
+    }
+
+    /// Samples in `seconds`, from 0 to `limit`; damaged files have times no `Int` holds.
+    private static func sampleCount(_ seconds: Double, rate: Double, limit: Int) -> Int {
+        let samples = (seconds * rate).rounded()
+        guard samples > 0 else { return 0 }
+        return samples < Double(limit) ? Int(samples) : limit
     }
 
     /// The centre channel when wanted and present, otherwise the mean of all channels.
@@ -162,7 +168,7 @@ actor SpeechAudioReader {
 
     private func resample(_ mono: [Float], rate: Double) {
         if rate == Self.sampleRate {
-            pending.append(contentsOf: mono)
+            pending.append(mono)
         } else if rate == 48_000 {
             decimate(mono)
         } else {
@@ -176,13 +182,10 @@ actor SpeechAudioReader {
         let taps = Self.decimationFilter.count
         guard decimationInput.count >= taps else { return }
         let outputs = (decimationInput.count - taps) / 3 + 1
-        let first = pending.count
-        pending.append(contentsOf: repeatElement(0, count: outputs))
-        pending.withUnsafeMutableBufferPointer { out in
-            vDSP_desamp(
-                decimationInput, 3, Self.decimationFilter, out.baseAddress! + first,
-                vDSP_Length(outputs), vDSP_Length(taps))
-        }
+        var output = [Float](repeating: 0, count: outputs)
+        vDSP_desamp(
+            decimationInput, 3, Self.decimationFilter, &output, vDSP_Length(outputs), vDSP_Length(taps))
+        pending.append(output)
         decimationInput.removeFirst(outputs * 3)
     }
 
@@ -225,9 +228,71 @@ actor SpeechAudioReader {
                 return nil
             }
             if output.frameLength > 0, let data = output.floatChannelData {
-                pending.append(contentsOf: UnsafeBufferPointer(start: data[0], count: Int(output.frameLength)))
+                pending.append(UnsafeBufferPointer(start: data[0], count: Int(output.frameLength)))
             }
             if status != .haveData { break }
         }
+    }
+}
+
+/// Samples waiting to be read, with long silences held as lengths until they are.
+struct SpeechSampleQueue {
+    /// About two years at 16 kHz.
+    static let maximumSilence = 1 << 40
+
+    private var samples: [Float] = []
+    private var head = 0
+    /// Silences in order, each with the number of queued samples before it (after the previous silence).
+    private var silences: [(samplesBefore: Int, count: Int)] = []
+    /// Samples queued after the last silence.
+    private var tail = 0
+    private(set) var count = 0
+
+    mutating func append(_ new: some Collection<Float>) {
+        samples.append(contentsOf: new)
+        tail += new.count
+        count += new.count
+    }
+
+    mutating func appendSilence(_ length: Int) {
+        let length = min(length, Self.maximumSilence - min(count, Self.maximumSilence))
+        guard length > 0 else { return }
+        silences.append((tail, length))
+        tail = 0
+        count += length
+    }
+
+    mutating func removeAll() {
+        samples.removeAll(keepingCapacity: true)
+        silences.removeAll()
+        (head, tail, count) = (0, 0, 0)
+    }
+
+    /// Up to `wanted` samples, fewer only when the queue runs out.
+    mutating func read(_ wanted: Int) -> [Float] {
+        let total = min(max(wanted, 0), count)
+        var out: [Float] = []
+        out.reserveCapacity(total)
+        while out.count < total {
+            let needed = total - out.count
+            let take = min(needed, silences.first?.samplesBefore ?? tail)
+            if take > 0 {
+                out += samples[head..<(head + take)]
+                head += take
+                if silences.isEmpty { tail -= take } else { silences[0].samplesBefore -= take }
+            } else {
+                let silent = min(needed, silences[0].count)
+                out += repeatElement(0, count: silent)
+                silences[0].count -= silent
+                if silences[0].count == 0 { silences.removeFirst() }
+            }
+        }
+        count -= total
+        // Compact occasionally rather than shifting the buffer on every read.
+        if head > 1 << 20 || head == samples.count {
+            samples.removeFirst(head)
+            head = 0
+        }
+        return out
     }
 }

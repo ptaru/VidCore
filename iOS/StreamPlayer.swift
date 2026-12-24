@@ -139,6 +139,25 @@ final class PhoneAirPlayController {
 
     func play() {
         guard isActive, !awaitsNextItem else { return }
+        if isFinished || isAtEnd(avPlayer.currentTime().seconds),
+           let start = session?.player.playbackRange.lowerBound {
+            // AVPlayer stays at the end when told to play there; start again, as local playback does.
+            Task {
+                await seek(to: start)
+                guard isActive, !awaitsNextItem else { return }
+                startPlaying()
+            }
+            return
+        }
+        startPlaying()
+    }
+
+    private func isAtEnd(_ streamSeconds: Double) -> Bool {
+        guard let duration = avPlayer.currentItem?.duration.seconds, duration.isFinite, duration > 0 else { return false }
+        return streamSeconds >= duration - 0.1
+    }
+
+    private func startPlaying() {
         avPlayer.play()
         if let rate = session?.player.playbackRate, rate != 1.0 {
             avPlayer.rate = Float(rate)
@@ -160,8 +179,9 @@ final class PhoneAirPlayController {
 
     func seek(to absoluteSeconds: Double) async {
         guard isActive, !awaitsNextItem else { return }
-        isFinished = false
         let relative = max(0, absoluteSeconds - (active?.origin ?? 0))
+        // Seeking a finished cast to its end again plays nothing, so no new end would be reported.
+        isFinished = isFinished && isAtEnd(relative)
         let target = CMTime(seconds: relative, preferredTimescale: 600)
         await avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = absoluteSeconds
@@ -867,11 +887,13 @@ struct PhoneAirPlayOverlay: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            if airPlay.isExternalPlaybackActive {
+            // The receiver shows nothing until playback starts, so a paused cast isn't still connecting.
+            let waitsForPlay = !airPlay.isExternalPlaybackActive && !airPlay.isPlaying
+            if airPlay.isExternalPlaybackActive || waitsForPlay {
                 Image(systemName: "airplay.video")
                     .font(.system(size: 48))
                     .foregroundStyle(.secondary)
-                Text(airPlay.receiverName.map { "Playing on \($0)" } ?? "Playing on AirPlay")
+                Text("\(waitsForPlay ? "Ready to play on" : "Playing on") \(airPlay.receiverName ?? "AirPlay")")
                     .font(.headline)
             } else {
                 ProgressView()
@@ -879,7 +901,7 @@ struct PhoneAirPlayOverlay: View {
                 Text(airPlay.receiverName.map { "Connecting to \($0)…" } ?? "Connecting to AirPlay…")
                     .font(.headline)
             }
-            Button(airPlay.isExternalPlaybackActive ? "Disconnect" : "Cancel") { airPlay.disconnect() }
+            Button(airPlay.isExternalPlaybackActive || waitsForPlay ? "Disconnect" : "Cancel") { airPlay.disconnect() }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
         }

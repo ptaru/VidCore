@@ -314,7 +314,7 @@ struct PlayerWindowView: View {
                 NowPlayingManager.shared.update(from: viewModel)
             }
         }
-        .onChange(of: playlist.count) { updateLooping() }
+        .onChange(of: playlist.count) { viewModel?.updateLooping() }
         .onChange(of: [playlist.nextItem?.id, playlist.previousItem?.id]) {
             if let viewModel { NowPlayingManager.shared.update(from: viewModel) }
         }
@@ -410,14 +410,8 @@ struct PlayerWindowView: View {
             return viewModel.confirmDiscardingEdits(for: "playing another item")
         }
         playlist.onRepeatChange = { [weak context] _ in
-            guard let context else { return }
-            context.viewModel?.player.isLooping = context.playlist.loopsCurrentItem
+            context?.viewModel?.updateLooping()
         }
-    }
-
-    /// Repeat One loops in the engine, as does Repeat All with a single item.
-    private func updateLooping() {
-        viewModel?.player.isLooping = playlist.loopsCurrentItem
     }
 
     private func currentItemFinished() {
@@ -513,7 +507,6 @@ struct PlayerWindowView: View {
         vm.playlist = playlist
         if let outgoing { vm.takeOverAirPlay(from: outgoing) }
         self.viewModel = vm
-        updateLooping()
         if !suppressHistory, await vm.discMenu.startIfSupported(for: vm) {
             guard !Task.isCancelled, viewModel === vm, !vm.didCleanup else { return }
             finishHandOver()

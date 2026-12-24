@@ -35,10 +35,14 @@ extension MKVDemuxSession {
             )
         }.map(\.number))
         var blocks: [Int: [CuedSubtitleBlockLocation]] = [:]
-        if !searchableTracks.isEmpty, let cuesOffset, let element = try? Self.readElementHeader(file, at: cuesOffset),
-           element.id == ID.cues, let size = element.size, size <= Int64(Self.metadataLimit),
-           let payload = try? file.read(at: element.dataStart, count: Int(size)) {
-            blocks = (try? Self.parseCuedBlocks(payload, segmentDataStart: segmentDataStart, scale: timestampScale, tracks: searchableTracks)) ?? [:]
+        do {
+            if !searchableTracks.isEmpty, let cuesOffset, let element = try Self.elementHeaderIfValid(file, at: cuesOffset),
+               element.id == ID.cues, let size = element.size, size <= Int64(Self.metadataLimit) {
+                let payload = try file.read(at: element.dataStart, count: Int(size))
+                blocks = (try? Self.parseCuedBlocks(payload, segmentDataStart: segmentDataStart, scale: timestampScale, tracks: searchableTracks)) ?? [:]
+            }
+        } catch {
+            return [:] // Not cached, so a failed or interrupted read is tried again.
         }
         cuedTextBlockCache = blocks
         return blocks
@@ -206,7 +210,7 @@ extension MKVDemuxSession {
                     }
                 }
                 guard let time, time <= UInt64(Int64.max / max(1, scale)) else { return }
-                let timestampNanoseconds = Int64(time) * scale
+                let timestampNanoseconds = clamped(Int64(time) * scale)
                 for pos in positions {
                     result[pos.track, default: []].append(CuedSubtitleBlockLocation(
                         cluster: pos.cluster, relative: pos.relative, timestampNanoseconds: timestampNanoseconds))
